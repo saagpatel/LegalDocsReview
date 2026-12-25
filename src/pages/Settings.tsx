@@ -61,7 +61,8 @@ function Settings() {
       );
       return;
     }
-    // A second click while this runs does nothing. What was changed since then stays "Not saved".
+    // For a double click. After that the button waits until this save is done, and what was changed
+    // since then stays "Not saved".
     if (busy.current) return;
     busy.current = true;
     const next = { provider: aiProvider, ollamaUrl, ollamaModel };
@@ -203,10 +204,11 @@ function Settings() {
 
       <button
         onClick={handleSave}
-        className="mt-6 flex items-center gap-2 bg-brand-600 text-white px-6 py-2.5 rounded-lg font-medium hover:bg-brand-700 transition-colors text-sm"
+        disabled={saving !== null}
+        className="mt-6 flex items-center gap-2 bg-brand-600 text-white px-6 py-2.5 rounded-lg font-medium hover:bg-brand-700 disabled:opacity-50 transition-colors text-sm"
       >
         <Save className="h-4 w-4" aria-hidden="true" />
-        Save Settings
+        {saving ? "Saving..." : "Save Settings"}
       </button>
     </div>
   );

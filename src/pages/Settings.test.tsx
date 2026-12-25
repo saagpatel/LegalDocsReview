@@ -151,7 +151,9 @@ it("says that both may apply while a save runs, and starts no second one", async
   // The box stays with what is being saved, also when something else is chosen meanwhile.
   await change("AI Provider", "openai");
   expect(await box()).toHaveTextContent(during);
-  save();
+  const waiting = screen.getByRole("button", { name: "Saving..." });
+  expect(waiting).toBeDisabled();
+  fireEvent.click(waiting);
   expect(saves()).toHaveLength(1);
 
   // A page that is left and opened again waits, or it would show the choice from before.
@@ -161,6 +163,26 @@ it("says that both may apply while a save runs, and starts no second one", async
   finish();
   expect(await box()).toHaveTextContent("In use now: Anthropic.");
   expect(saves()).toHaveLength(1);
+});
+
+it("saves what was changed during a save once the button is free again", async () => {
+  let finish = () => {};
+  onItsWay = new Promise((resolve) => (finish = resolve));
+  render(<Settings />);
+  await change("AI Provider", "claude");
+  save();
+  await screen.findByRole("button", { name: "Saving..." });
+  await change("AI Provider", "ollama");
+  finish();
+  await screen.findByRole("button", { name: "Save Settings" });
+  expect(await box()).toHaveTextContent(
+    "Not saved. After saving: this Mac only. Until then: Anthropic.",
+  );
+  save();
+  await vi.waitFor(async () =>
+    expect(await box()).toHaveTextContent("In use now: this Mac only."),
+  );
+  expect(stored.provider).toBe("ollama");
 });
 
 it("promises nothing about this Mac until the switch back to it is saved", async () => {
