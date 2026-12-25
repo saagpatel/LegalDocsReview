@@ -46,7 +46,6 @@ pub async fn compose_report(
         .filter(|(_, k)| k.confirmed)
         .map(|(c, _)| c.clone())
         .collect();
-    for_summary.raw_json = String::new();
     let summary = provider.generate_summary(&for_summary, &risk).await?;
     Ok(build_report_content(&extraction, &checks, &risk, &summary))
 }
@@ -193,7 +192,6 @@ mod tests {
             termination_date: None,
             clauses: vec![],
             contract_type: "lease".into(),
-            raw_json: String::new(),
             coverage,
             unconfirmed_types: vec![],
         }
@@ -205,7 +203,7 @@ mod tests {
 
     #[test]
     fn the_report_opens_with_the_coverage_line() {
-        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true };
+        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![] };
         let part = Coverage { read_pages: vec![1, 2, 3], complete: false, ..full.clone() };
         let a = build_report_content(&extraction(Some(full)), &[], &risk(), "s");
         let b = build_report_content(&extraction(Some(part)), &[], &risk(), "s");

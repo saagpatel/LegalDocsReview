@@ -9,10 +9,11 @@ LegalDocsReview is a native desktop app built on Tauri + React + Rust. Upload PD
 ## Features
 
 - **PDF ingestion** — upload and store PDFs locally; text extracted in Rust
-- **Clause extraction** — key clauses and fields identified automatically
+- **Clause extraction** — key clauses and fields identified automatically. The contract is read page by page, in windows if it is longer than the model's memory, and every analysis and report says how much was read ("Read all N pages" or "Read pages X of N")
+- **Quote checking** — every extracted quote is checked against the contract's own text: "In the contract" (green, with the page) or "Not confirmed" (grey). A clause that is not confirmed never counts as evidence, and a clause is only called missing after a full reading. "Show in contract" opens the text beside the clause, scrolled to the highlight
 - **Risk scoring** — risk distribution per document with visual breakdowns
-- **Document comparison** — diff two contracts to surface changed or missing clauses
-- **Analysis templates** — store, list, and delete contract-text templates for different document types
+- **Document comparison** — every changed word between two versions, found with no AI and no network (headers, footers, page numbers and line breaks are ignored). An AI provider, if one answers, only explains each change
+- **Baseline documents** — mark a document as the standard to compare others with. Templates from earlier versions became baseline documents
 - **Review reports** — exportable reports summarizing findings
 - **Tri-provider AI support** — OpenAI Chat Completions, Anthropic Claude Messages API, or local Ollama (API key stored locally for cloud providers)
 
@@ -58,11 +59,11 @@ AI-assisted features require an OpenAI or Anthropic API key, or a locally runnin
 
 ## Architecture
 
-Document storage and analysis orchestration live in the Rust backend. PDFs are stored in the app data directory; extracted text and analysis results are persisted in a local SQLite database. AI calls are made directly to the configured provider from the Rust layer — the frontend receives parsed analysis results rather than raw provider responses. Templates are stored in SQLite; document comparison currently accepts two documents, not templates.
+Document storage and analysis orchestration live in the Rust backend. PDFs are stored in the app data directory; extracted text and analysis results are persisted in a local SQLite database. AI calls are made directly to the configured provider from the Rust layer — the frontend receives parsed analysis results rather than raw provider responses. Contract text is also stored page by page, which is what the reader, the quote check and the comparison use. The `templates` table from earlier versions is kept, unused; its rows were turned into baseline documents.
 
 ## Current State
 
-All core sprints (1–6) are complete — AI integration (OpenAI, Claude, local Ollama), risk scoring, document comparison, template management, report generation, and SQLite storage. Template comparison and the report Open File action are not implemented; the app is pending code-signing and distribution before a public release.
+All core sprints (1–6) are complete — AI integration (OpenAI, Claude, local Ollama), risk scoring, exact document comparison, baseline documents, report generation, and SQLite storage. The report Open File action is not implemented; the app is pending code-signing and distribution before a public release.
 
 ## Roadmap
 

@@ -1,5 +1,8 @@
-mod risk_rules;
+pub(crate) mod risk_rules;
 pub(crate) mod reading;
+pub(crate) mod compare;
+#[cfg(test)]
+mod compare_tests;
 pub(crate) mod verify;
 pub(crate) mod report;
 #[cfg(test)]
@@ -135,7 +138,6 @@ pub async fn run_risk_assessment(
         .map(|(c, _)| c.clone())
         .collect();
     for_scoring.unconfirmed_types = unconfirmed.clone();
-    for_scoring.raw_json = String::new();
 
     let mut risk_result = provider.score_risk(&for_scoring, &contract_type).await?;
 

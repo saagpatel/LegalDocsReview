@@ -23,14 +23,24 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
   if (!coverage.paged) {
     return coverage.complete ? "Read the whole text" : "Read part of the text";
   }
-  if (coverage.complete) {
+  const empty = coverage.empty_pages ?? [];
+  if (coverage.complete && empty.length === 0) {
     const n = coverage.page_count;
     return `Read all ${n} ${n === 1 ? "page" : "pages"}`;
   }
-  return `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
+  const base = `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
+  if (empty.length === 1) {
+    return `${base}. Page ${empty[0]} has no text; it may be a scan.`;
+  }
+  if (empty.length > 1) {
+    return `${base}. Pages ${pageRanges(empty)} have no text; they may be scans.`;
+  }
+  return base;
 }
 
 /** True only when the whole contract is known to have been read. */
 export function isComplete(coverage: Coverage | null | undefined): boolean {
-  return !!coverage && coverage.complete;
+  return (
+    !!coverage && coverage.complete && (coverage.empty_pages ?? []).length === 0
+  );
 }

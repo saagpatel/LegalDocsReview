@@ -6,7 +6,7 @@ use async_trait::async_trait;
 
 use super::*;
 use crate::ai::{
-    AiProvider, ComparisonResponse, ExtractedClause, RiskAssessmentResponse, RiskFlag,
+    AiProvider, ExtractedClause, RiskAssessmentResponse, RiskFlag,
 };
 use crate::analysis::reading::ReadPage;
 use crate::analysis::verify::{check_clauses, ClauseCheck};
@@ -108,7 +108,6 @@ impl AiProvider for Scripted {
             termination_date: None,
             clauses: self.clauses.clone(),
             contract_type: format!("{ct:?}").to_lowercase(),
-            raw_json: String::new(),
             coverage: None,
             unconfirmed_types: vec![],
         })
@@ -124,7 +123,7 @@ impl AiProvider for Scripted {
             summary: "ok".into(),
         })
     }
-    async fn compare_documents(&self, _a: &str, _b: &str, _ct: &ContractType) -> AppResult<ComparisonResponse> {
+    async fn explain_change(&self, _a: &str, _b: &str, _ca: &str, _cb: &str, _c: &ContractType) -> AppResult<String> {
         unreachable!()
     }
     async fn generate_summary(&self, e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> {

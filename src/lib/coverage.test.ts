@@ -28,6 +28,20 @@ describe("coverageLine", () => {
     expect(isComplete(null)).toBe(false);
   });
 
+  it("says which pages have no text and never calls that complete", () => {
+    const c = {
+      ...base,
+      complete: false,
+      read_pages: [1, 2, 3, 5, 6],
+      empty_pages: [4],
+      page_count: 6,
+    };
+    expect(coverageLine(c)).toBe(
+      "Read pages 1-3, 5-6 of 6. Page 4 has no text; it may be a scan.",
+    );
+    expect(isComplete({ ...c, complete: true })).toBe(false);
+  });
+
   it("handles text without pages", () => {
     expect(coverageLine({ ...base, paged: false })).toBe("Read the whole text");
     expect(coverageLine({ ...base, paged: false, complete: false })).toBe(

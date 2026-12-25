@@ -90,7 +90,6 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
         termination_date: None,
         clauses: Vec::new(),
         contract_type: contract_type_name(contract_type),
-        raw_json: String::new(),
         coverage: None,
         unconfirmed_types: Vec::new(),
     };
@@ -136,10 +135,18 @@ pub async fn read_contract(
     if pages.is_empty() {
         return Err(AppError::Validation("Document text not yet extracted".to_string()));
     }
+    let paged = pages.iter().all(|p| p.number != 0);
+    // A page with no letters (a scan inside a normal PDF) is never sent and never counted as read.
+    let (with_text, blank): (Vec<ReadPage>, Vec<ReadPage>) =
+        pages.iter().cloned().partition(|p| !paged || p.text.chars().any(|c| c.is_alphabetic()));
+    let empty_pages: Vec<i32> = blank.iter().map(|p| p.number as i32).collect();
+    if with_text.is_empty() {
+        return Err(AppError::Validation("No page has any text. The PDF may be a scan.".to_string()));
+    }
+    let all_pages = pages;
+    let pages = &with_text[..];
     let budget = provider.text_budget_bytes(contract_type).await?;
     let windows = plan_windows(pages, budget, max_windows);
-
-    let paged = pages.iter().all(|p| p.number != 0);
     let mut parts = Vec::new();
     let mut read: Vec<i32> = Vec::new();
     let mut last_error: Option<AppError> = None;
@@ -166,8 +173,12 @@ pub async fn read_contract(
 
     let windows_ok = parts.len() as i32;
     let mut merged = merge(parts, contract_type);
-    let page_count = if paged { pages.len() as i32 } else { 0 };
-    let complete = if paged { read.len() == pages.len() } else { windows_ok as usize == windows.len() };
+    let page_count = if paged { all_pages.len() as i32 } else { 0 };
+    let complete = if paged {
+        read.len() == all_pages.len()
+    } else {
+        windows_ok as usize == windows.len()
+    };
     merged.coverage = Some(Coverage {
         page_count,
         read_pages: if paged { read } else { Vec::new() },
@@ -175,6 +186,7 @@ pub async fn read_contract(
         windows_ok,
         paged,
         complete,
+        empty_pages,
     });
     Ok(merged)
 }
@@ -263,7 +275,6 @@ mod tests {
             termination_date: None,
             clauses,
             contract_type: "lease".into(),
-            raw_json: "{}".into(),
             coverage: None,
             unconfirmed_types: vec![],
         }
@@ -282,7 +293,6 @@ mod tests {
         let m = merge(vec![a, b], &ContractType::Lease);
         assert_eq!(m.clauses.len(), 2);
         assert_eq!(m.parties, vec!["Acme Ltd", "Bolt Inc"]);
-        assert!(m.raw_json.is_empty());
     }
 
     #[test]

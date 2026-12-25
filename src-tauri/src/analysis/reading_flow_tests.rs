@@ -227,7 +227,6 @@ async fn the_risk_call_has_the_same_guard() {
             importance: "high".into(),
         }],
         contract_type: "lease".into(),
-        raw_json: String::new(),
         coverage: None,
         unconfirmed_types: vec![],
     };
@@ -269,10 +268,45 @@ fn coverage_lines() {
         windows_ok: 1,
         paged: true,
         complete,
+        empty_pages: vec![],
     };
     assert_eq!(c(&[1, 2, 3], 3, true).line(), "Read all 3 pages");
     assert_eq!(c(&[1], 1, true).line(), "Read all 1 page");
     assert_eq!(c(&[1, 2, 3, 5, 7, 8], 12, false).line(), "Read pages 1-3, 5, 7-8 of 12");
     let unpaged = Coverage { paged: false, page_count: 0, ..c(&[], 0, true) };
     assert_eq!(unpaged.line(), "Read the whole text");
+}
+
+fn blank_page_case(blank_at: usize) -> Vec<Vec<String>> {
+    let mut lines = lease_lines(6, &[(0, PLANT_FIRST)]);
+    lines[blank_at] = vec![];
+    lines
+}
+
+#[tokio::test]
+async fn a_blank_page_in_the_middle_is_not_read_and_nothing_is_flagged_missing() {
+    let server = MockOllama::start(Some(131072), handler());
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "blank-mid", &blank_page_case(3), "lease");
+    let (_, risk) = run_full_analysis(&db, provider(&server.url), &id).await.unwrap();
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert_eq!(cov.empty_pages, vec![4]);
+    assert_eq!(cov.line(), "Read pages 1-3, 5-6 of 6. Page 4 has no text; it may be a scan.");
+    let flags: Vec<RiskFlag> = serde_json::from_str(&risk.flags).unwrap();
+    assert!(flags.iter().all(|f| !risk_rules::claims_missing(&f.description)), "{flags:?}");
+    for req in server.generate_requests() {
+        assert!(!req["prompt"].as_str().unwrap().contains("[Page 4]"));
+    }
+}
+
+#[tokio::test]
+async fn a_blank_last_page_is_not_read_either() {
+    let server = MockOllama::start(Some(131072), handler());
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "blank-last", &blank_page_case(5), "lease");
+    run_full_analysis(&db, provider(&server.url), &id).await.unwrap();
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert_eq!(cov.line(), "Read pages 1-5 of 6. Page 6 has no text; it may be a scan.");
 }

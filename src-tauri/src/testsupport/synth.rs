@@ -94,7 +94,7 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
             continue;
         }
         let room = width.saturating_sub(cur.len() + 1);
-        if word.len() > 9 && room >= 4 && lines.len() % 3 == 0 && word.chars().all(|c| c.is_ascii_alphabetic()) {
+        if word.len() > 9 && room >= 4 && lines.len().is_multiple_of(3) && word.chars().all(|c| c.is_ascii_alphabetic()) {
             let cut = room.min(word.len() - 3);
             if !cur.is_empty() {
                 cur.push(' ');

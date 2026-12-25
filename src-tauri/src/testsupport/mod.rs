@@ -3,6 +3,7 @@
 
 pub(crate) mod pdfgen;
 pub(crate) mod contracts;
+pub(crate) mod edits;
 pub(crate) mod synth;
 pub(crate) mod mock_ollama;
 

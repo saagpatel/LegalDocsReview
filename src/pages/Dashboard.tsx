@@ -45,7 +45,14 @@ function DocumentRow({ doc }: { doc: Document }) {
       <div className="flex items-center gap-3">
         <FileText className="h-5 w-5 text-gray-400" />
         <div>
-          <p className="text-sm font-medium text-gray-900">{doc.filename}</p>
+          <p className="text-sm font-medium text-gray-900">
+            {doc.filename}
+            {doc.is_baseline && (
+              <span className="ml-2 text-xs font-normal px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                Baseline
+              </span>
+            )}
+          </p>
           <p className="text-xs text-gray-500">
             {CONTRACT_TYPE_LABELS[doc.contract_type]} &middot;{" "}
             {new Date(doc.created_at).toLocaleDateString()}

@@ -102,6 +102,17 @@ pub async fn get_document_pages(
 }
 
 #[tauri::command]
+pub async fn set_baseline(
+    db: State<'_, Database>,
+    document_id: String,
+    is_baseline: bool,
+) -> AppResult<Document> {
+    let conn = db.conn.lock().expect("db lock poisoned");
+    crate::db::baselines::set(&conn, &document_id, is_baseline)?;
+    documents::get_by_id(&conn, &document_id)
+}
+
+#[tauri::command]
 pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     documents::list_all(&conn)

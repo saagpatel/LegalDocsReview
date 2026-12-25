@@ -99,6 +99,18 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
 
+        CREATE TABLE IF NOT EXISTS document_baselines (
+            document_id TEXT PRIMARY KEY,
+            source_template_id TEXT UNIQUE,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
+        -- Templates already turned into baseline documents, so a deleted one does not come back.
+        CREATE TABLE IF NOT EXISTS migrated_templates (
+            template_id TEXT PRIMARY KEY
+        );
+
         CREATE INDEX IF NOT EXISTS idx_extractions_document ON extractions(document_id);
         CREATE INDEX IF NOT EXISTS idx_risk_document ON risk_assessments(document_id);
         CREATE INDEX IF NOT EXISTS idx_comparisons_doc_a ON comparisons(document_a_id);

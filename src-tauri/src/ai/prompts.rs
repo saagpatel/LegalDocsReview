@@ -122,26 +122,28 @@ pub fn risk_user_prompt(
     )
 }
 
-pub fn comparison_system_prompt() -> &'static str {
-    "You are a legal document comparison expert. Compare two contract versions and categorize differences. \
-     You MUST respond with valid JSON only — no markdown, no explanations, no preamble."
+pub fn explain_change_system_prompt() -> &'static str {
+    "You explain one change between two versions of a contract passage. Use only the text given. \
+     Do not add facts, advice or opinions about fairness. Reply in plain text, at most two sentences."
 }
 
-pub fn comparison_user_prompt(text_a: &str, text_b: &str, contract_type: &ContractType) -> String {
+pub fn explain_change_user_prompt(
+    passage_a: &str,
+    passage_b: &str,
+    changed_a: &str,
+    changed_b: &str,
+    contract_type: &ContractType,
+) -> String {
+    let or_none = |s: &str| if s.trim().is_empty() { "(none)".to_string() } else { s.to_string() };
     format!(
-        "Compare these two versions of a {} and identify all differences.\n\n\
-         RULES:\n\
-         1. Categorize each difference as \"substantive\" or \"formatting\"\n\
-         2. Rate significance as \"high\", \"medium\", or \"low\"\n\
-         3. Quote exact text from each document\n\
-         4. Respond with ONLY the JSON object below — no other text\n\n\
-         JSON Schema:\n{}\n\n\
-         DOCUMENT A:\n---\n{}\n---\n\n\
-         DOCUMENT B:\n---\n{}\n---",
+        "This is a {}. One passage changed between the old and the new version. Say what changed and what it does to the meaning.\n\n\
+         OLD PASSAGE:\n{}\n\nNEW PASSAGE:\n{}\n\n\
+         WORDS AROUND THE CHANGE, OLD:\n{}\n\nWORDS AROUND THE CHANGE, NEW:\n{}",
         contract_type.display_name(),
-        COMPARISON_SCHEMA,
-        text_a,
-        text_b
+        or_none(passage_a),
+        or_none(passage_b),
+        or_none(changed_a),
+        or_none(changed_b)
     )
 }
 
@@ -240,18 +242,4 @@ const RISK_ASSESSMENT_SCHEMA: &str = r#"{
     }
   ],
   "summary": "2-3 sentence risk overview"
-}"#;
-
-const COMPARISON_SCHEMA: &str = r#"{
-  "differences": [
-    {
-      "category": "parties|payment|term|liability|indemnification|confidentiality|termination|other",
-      "diff_type": "substantive|formatting",
-      "description": "What changed and why it matters",
-      "text_a": "Exact text from document A or null",
-      "text_b": "Exact text from document B or null",
-      "significance": "high|medium|low"
-    }
-  ],
-  "summary": "Overall comparison summary"
 }"#;

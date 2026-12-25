@@ -327,13 +327,11 @@ fn tokens(s: &[char]) -> Vec<String> {
             let numeric = c.is_ascii_digit();
             while j < s.len() {
                 let d = s[j];
-                if d.is_alphanumeric() {
-                    j += 1;
-                } else if numeric
+                let inner_mark = numeric
                     && matches!(d, ',' | '.' | '/' | ':' | '-')
                     && j + 1 < s.len()
-                    && s[j + 1].is_ascii_digit()
-                {
+                    && s[j + 1].is_ascii_digit();
+                if d.is_alphanumeric() || inner_mark {
                     j += 1;
                 } else {
                     break;
@@ -409,8 +407,7 @@ fn best_in_region(region: &[char], pat: &[char], max_cost: usize) -> Option<Cand
         std::mem::swap(&mut prev, &mut cur);
     }
     let mut best: Option<Candidate> = None;
-    for j in 0..=n {
-        let (cost, start) = prev[j];
+    for (j, &(cost, start)) in prev.iter().enumerate() {
         if cost as usize <= max_cost && best.as_ref().is_none_or(|b| (cost as usize) < b.cost) {
             best = Some(Candidate { cost: cost as usize, start: start as usize, end: j });
         }

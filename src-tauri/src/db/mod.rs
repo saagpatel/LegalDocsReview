@@ -2,11 +2,11 @@ pub(crate) mod migrations;
 pub(crate) mod documents;
 pub(crate) mod extractions;
 pub(crate) mod risk_assessments;
-pub(crate) mod templates;
 pub(crate) mod comparisons;
 pub(crate) mod reports;
 pub(crate) mod settings;
 pub(crate) mod pages;
+pub(crate) mod baselines;
 #[cfg(test)]
 mod fixture_tests;
 

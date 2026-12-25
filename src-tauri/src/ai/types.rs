@@ -38,7 +38,6 @@ pub struct ExtractionResponse {
     pub termination_date: Option<String>,
     pub clauses: Vec<ExtractedClause>,
     pub contract_type: String,
-    pub raw_json: String,
     /// How much of the contract was read. Missing in results made before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<Coverage>,
@@ -61,6 +60,10 @@ pub struct Coverage {
     pub paged: bool,
     /// True when every page (or, unpaged, the whole text) was read.
     pub complete: bool,
+    /// Pages with no letters in them (a scanned page inside a normal PDF). They are never sent
+    /// to the model, so they are never counted as read.
+    #[serde(default)]
+    pub empty_pages: Vec<i32>,
 }
 
 impl Coverage {
@@ -73,11 +76,17 @@ impl Coverage {
                 "Read part of the text".to_string()
             };
         }
-        if self.complete {
+        if self.complete && self.empty_pages.is_empty() {
             let n = self.page_count;
             return format!("Read all {n} {}", if n == 1 { "page" } else { "pages" });
         }
-        format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
+        let mut line = format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count);
+        match self.empty_pages.as_slice() {
+            [] => {}
+            [p] => line.push_str(&format!(". Page {p} has no text; it may be a scan.")),
+            many => line.push_str(&format!(". Pages {} have no text; they may be scans.", page_ranges(many))),
+        }
+        line
     }
 }
 
@@ -129,18 +138,22 @@ pub struct RiskFlag {
     pub suggestion: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComparisonResponse {
-    pub differences: Vec<Difference>,
-    pub summary: String,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Difference {
-    pub category: String,
-    pub diff_type: String,
-    pub description: String,
-    pub text_a: Option<String>,
-    pub text_b: Option<String>,
-    pub significance: String,
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_stored_by_an_older_build_still_reads() {
+        let old = r#"{"parties":["A"],"effective_date":null,"termination_date":null,
+            "clauses":[{"clause_type":"rent_and_payment","title":"Rent","text":"Rent is due.","section_reference":null,"importance":"high"}],
+            "contract_type":"lease","raw_json":"{\"clauses\":[]}"}"#;
+        let e: ExtractionResponse = serde_json::from_str(old).unwrap();
+        assert_eq!(e.clauses.len(), 1);
+        assert!(e.coverage.is_none());
+        assert!(e.unconfirmed_types.is_empty());
+        // And what is written now no longer carries raw_json.
+        assert!(!serde_json::to_string(&e).unwrap().contains("raw_json"));
+    }
 }
