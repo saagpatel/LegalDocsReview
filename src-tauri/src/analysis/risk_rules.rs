@@ -1,7 +1,20 @@
 use crate::ai::{ContractType, ExtractionResponse, RiskFlag};
 
-/// True when a flag's text says a clause is missing. Used to drop such flags from model answers
-/// on a part reading, where absence proves nothing.
+/// Put in front of a model flag that sounds like a missing clause, on a part reading.
+pub const PART_PREFIX: &str = "On the part that was read: ";
+
+/// On a part reading nothing is deleted. A flag whose wording says something is missing is kept,
+/// with a prefix that says it only holds for the part that was read, because absence proves nothing
+/// about the rest. The wording check is a guess, so it only labels.
+pub fn label_missing_claims(flags: &mut [RiskFlag]) {
+    for f in flags.iter_mut() {
+        if claims_missing(&f.description) && !f.description.starts_with(PART_PREFIX) {
+            f.description = format!("{PART_PREFIX}{}", f.description);
+        }
+    }
+}
+
+/// True when a flag's text sounds like it says a clause is missing. A guess from wording.
 pub fn claims_missing(description: &str) -> bool {
     let d = description.to_lowercase();
     ["missing", "absent", "not found", "not included", "not present", "not specified", "not defined", "lacks", "lacking", "does not contain", "does not include", "no clause", "no provision"]
