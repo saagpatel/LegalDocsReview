@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
-use super::http::client_for;
+use super::http::{client_for, error_message, request_failed, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -43,7 +44,7 @@ struct ClaudeContent {
 impl ClaudeProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: client_for(API_URL),
+            client: client_for(API_URL, ONLINE_ANSWER),
             api_key,
             model: model.unwrap_or_else(|| "claude-sonnet-4-5-20250929".to_string()),
         }
@@ -60,6 +61,7 @@ impl ClaudeProvider {
             }],
         };
 
+        let since = Instant::now();
         let response = self
             .client
             .post(API_URL)
@@ -69,18 +71,18 @@ impl ClaudeProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| AppError::AiProvider(format!("Claude API connection failed: {e}")))?;
+            .map_err(|e| request_failed("Claude API connection failed", &e, since, ONLINE_ANSWER))?;
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = error_message("Claude API", response, since, ONLINE_ANSWER).await?;
             return Err(AppError::AiProvider(format!(
                 "Claude API returned {status}: {body}"
             )));
         }
 
         let claude_resp: ClaudeResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse Claude response: {e}")))?;
+            .map_err(|e| request_failed("Failed to parse Claude response", &e, since, ONLINE_ANSWER))?;
 
         claude_resp
             .content
