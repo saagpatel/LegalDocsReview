@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import toast from "react-hot-toast";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
@@ -105,9 +105,10 @@ it("marks a document as a baseline and takes the mark away again", async () => {
   expect(button).toHaveAccessibleName("Remove baseline mark");
   fireEvent.click(button, { detail: 2 });
   expect(asked()).toHaveLength(1);
-  // Neither does a key that is held down. The first press of a key does.
+  // Neither does Enter held down. Its first press does, and a held Tab goes on.
   expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
   expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Tab", repeat: true })).toBe(true);
 
   fireEvent.click(button);
   await vi.waitFor(() =>
@@ -183,4 +184,39 @@ it("still shows the mark when taking it away is refused", async () => {
     ),
   );
   expect(button).toHaveAccessibleName("Remove baseline mark");
+});
+
+// A label that gets shorter lets the next button slide under the pointer, and the second click of a
+// double click then hits it. Once that was Delete. So both labels are always there and give the width.
+it("keeps both labels in each button that changes, the unused one unseen", async () => {
+  const never = new Promise(() => {});
+  open({
+    get_risk_assessments: Promise.resolve([
+      { extraction_id: "e1", overall_score: 1, risk_level: "low", flags: "[]" },
+    ]),
+    analyze_document: never,
+    generate_report: never,
+  });
+  for (const [before, after] of [
+    ["Use as baseline", "Remove baseline mark"],
+    ["Generate Report", "Generating..."],
+    ["Run AI Analysis", "Analyzing..."],
+  ] as const) {
+    const button = await screen.findByRole("button", { name: before });
+    const label = (text: string) => within(button).getByText(text);
+    const unseen = (text: string) => {
+      expect(label(text)).toHaveAttribute("aria-hidden", "true");
+      expect(label(text)).toHaveClass("invisible");
+    };
+    const seen = (text: string) => {
+      expect(label(text)).toHaveAttribute("aria-hidden", "false");
+      expect(label(text)).not.toHaveClass("invisible");
+    };
+    seen(before);
+    unseen(after);
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(button).toHaveAccessibleName(after));
+    seen(after);
+    unseen(before);
+  }
 });
