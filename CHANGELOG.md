@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a document or template is deleted, its records and all freed space in the app's database are overwritten. Before, the text stayed readable there until the space was used again. Saved comparisons with a template keep what they quote from it. When cleaning up has to wait, the app says so
 - A document is deleted in the database before its PDF is removed, so a delete that fails leaves both
 - A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
+- On macOS and Linux the app takes its lock in the data folder that it has opened. A link or a pipe in place of the lock file is refused
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
 - When an upload ends after you have gone to another page, the app stays there
