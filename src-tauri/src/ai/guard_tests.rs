@@ -241,3 +241,21 @@ async fn a_source_build_reporting_0_0_0_is_not_refused_as_too_old() {
     let p = OllamaProvider::new(src.url.clone(), "m".into());
     assert!(p.extract_clauses("A short lease.", &ContractType::Lease).await.is_ok());
 }
+
+#[tokio::test]
+async fn the_text_budget_comes_from_the_models_own_limit() {
+    let small = MockOllama::start(Some(8192), reply());
+    let big = MockOllama::start(Some(131072), reply());
+    let a = OllamaProvider::new(small.url.clone(), "m".into());
+    let b = OllamaProvider::new(big.url.clone(), "m".into());
+    let (x, y) = (
+        a.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(),
+        b.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(),
+    );
+    assert!(x > 0 && y > x * 10, "{x} {y}");
+    // A model that reports nothing gets the conservative 8192 default.
+    let none = MockOllama::start(None, reply());
+    let c = OllamaProvider::new(none.url.clone(), "m".into());
+    assert_eq!(c.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(), x);
+}
+

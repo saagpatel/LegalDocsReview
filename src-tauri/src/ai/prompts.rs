@@ -116,7 +116,12 @@ pub fn summary_system_prompt() -> &'static str {
      Respond with plain text only — no JSON, no markdown headers."
 }
 
-pub fn summary_user_prompt(extraction_json: &str, risk_json: &str) -> String {
+pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &str, risk_json: &str) -> String {
+    let part = if extraction.coverage.as_ref().is_some_and(|c| !c.complete) {
+        "Only part of the contract was read. Say so in the first sentence. Do NOT say that any clause is missing, absent or not specified.\n\n"
+    } else {
+        ""
+    };
     format!(
         "Write a 2-3 paragraph executive summary of this contract review for a client.\n\n\
          Include:\n\
@@ -124,9 +129,9 @@ pub fn summary_user_prompt(extraction_json: &str, risk_json: &str) -> String {
          2. Notable clauses and their implications\n\
          3. Risk highlights and recommended actions\n\n\
          Keep it professional, concise, and actionable.\n\n\
-         EXTRACTED CLAUSES:\n{}\n\n\
+         {}EXTRACTED CLAUSES:\n{}\n\n\
          RISK ASSESSMENT:\n{}",
-        extraction_json, risk_json
+        part, extraction_json, risk_json
     )
 }
 
@@ -241,7 +246,7 @@ mod tests {
     }
 
     fn coverage(complete: bool) -> Coverage {
-        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![] }
+        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![], split_edges: vec![], }
     }
 
     #[test]
@@ -262,5 +267,16 @@ mod tests {
         let json = prompt_json(&extraction(None)).unwrap();
         assert!(!json.contains("the model's own answer"));
         assert!(!json.contains("raw_json") || json.contains("\"raw_json\": \"\""));
+    }
+
+    #[test]
+    fn the_summary_prompt_says_only_part_was_read_on_a_part_reading() {
+        let say = "Only part of the contract was read";
+        let part = summary_user_prompt(&extraction(Some(coverage(false))), "{}", "{}");
+        let full = summary_user_prompt(&extraction(Some(coverage(true))), "{}", "{}");
+        let none = summary_user_prompt(&extraction(None), "{}", "{}");
+        assert!(part.contains(say) && part.contains("Do NOT say that any clause is missing"));
+        assert!(!full.contains(say));
+        assert!(!none.contains(say), "providers that send no coverage are not told this");
     }
 }

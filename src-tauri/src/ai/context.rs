@@ -5,6 +5,9 @@
 
 pub const BYTES_PER_TOKEN: usize = 3;
 
+/// Limit assumed when the model does not report one (the llama3 default).
+pub const FALLBACK_LIMIT: usize = 8192;
+
 /// Smallest `num_ctx` ever sent.
 const MIN_CTX: usize = 512;
 
@@ -43,6 +46,12 @@ pub fn plan_unknown(prompt_bytes: usize, num_predict: usize) -> ContextPlan {
     ContextPlan { need, num_ctx: with_headroom(need).max(MIN_CTX), fits: true }
 }
 
+/// Bytes of contract text one window may carry, after the fixed prompt and the reply allowance.
+pub fn text_budget_bytes(model_limit: usize, num_predict: usize, scaffold_bytes: usize) -> usize {
+    let fixed = estimate_tokens(scaffold_bytes) + num_predict;
+    model_limit.saturating_sub(fixed) * BYTES_PER_TOKEN
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -74,4 +83,10 @@ mod tests {
         assert!(p.fits);
     }
 
+    #[test]
+    fn text_budget_leaves_room_for_prompt_and_reply() {
+        // 8192 limit, 4096 reply, 3000 byte scaffold: 8192 - 1000 - 4096 = 3096 tokens.
+        assert_eq!(text_budget_bytes(8192, 4096, 3000), 3096 * 3);
+        assert_eq!(text_budget_bytes(2000, 4096, 3000), 0);
+    }
 }

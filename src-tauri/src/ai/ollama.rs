@@ -435,6 +435,13 @@ impl AiProvider for OllamaProvider {
         "ollama"
     }
 
+    async fn text_budget_bytes(&self, contract_type: &ContractType) -> AppResult<Option<usize>> {
+        let limit = self.model_limit().await.unwrap_or(context::FALLBACK_LIMIT);
+        let scaffold = prompts::extraction_system_prompt(contract_type).len()
+            + prompts::extraction_user_prompt("", contract_type).len();
+        Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
+    }
+
     async fn extract_clauses(
         &self,
         text: &str,
@@ -481,7 +488,7 @@ impl AiProvider for OllamaProvider {
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize risk: {e}")))?;
-        let prompt = prompts::summary_user_prompt(&extraction_json, &risk_json);
+        let prompt = prompts::summary_user_prompt(extraction, &extraction_json, &risk_json);
         self.generate_text(&system, &prompt).await
     }
 }

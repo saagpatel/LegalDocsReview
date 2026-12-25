@@ -49,7 +49,7 @@ pub struct ExtractionResponse {
 }
 
 /// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Coverage {
     /// Pages in the contract. 0 when unknown.
     pub page_count: i32,
@@ -65,6 +65,68 @@ pub struct Coverage {
     /// to the model, so they are never counted as read.
     #[serde(default)]
     pub empty_pages: Vec<i32>,
+    /// Page edges (page n into page n + 1) where a clause could be cut in two without any window
+    /// seeing it whole.
+    #[serde(default)]
+    pub split_edges: Vec<i32>,
+}
+
+impl Coverage {
+    /// The one line that heads every analysis and report.
+    pub fn line(&self) -> String {
+        if !self.paged {
+            // Without stored pages nobody can say which parts were read, so it is never "complete".
+            return if self.windows_ok < self.windows_total {
+                "Read part of the stored text; pages could not be checked".to_string()
+            } else {
+                "Read the stored text; pages could not be checked".to_string()
+            };
+        }
+        let mut line = if self.complete && self.empty_pages.is_empty() {
+            let n = self.page_count;
+            format!("Read all {n} {}", if n == 1 { "page" } else { "pages" })
+        } else {
+            format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
+        };
+        match self.empty_pages.as_slice() {
+            [] => {}
+            [p] => line = add_sentence(&line, &format!("Page {p} has no text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have no text; they may be scans.", page_ranges(many))),
+        }
+        if !self.split_edges.is_empty() {
+            line = add_sentence(&line, &format!(
+                "A clause running over the edge after page {} may have been cut in two.",
+                page_ranges(&self.split_edges)
+            ));
+        }
+        line
+    }
+}
+
+fn add_sentence(line: &str, sentence: &str) -> String {
+    format!("{}. {sentence}", line.trim_end_matches('.'))
+}
+
+/// `[1,2,3,5,7,8]` becomes `1-3, 5, 7-8`.
+pub fn page_ranges(pages: &[i32]) -> String {
+    let mut sorted: Vec<i32> = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let mut j = i;
+        while j + 1 < sorted.len() && sorted[j + 1] == sorted[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j == i { sorted[i].to_string() } else { format!("{}-{}", sorted[i], sorted[j]) });
+        i = j + 1;
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
