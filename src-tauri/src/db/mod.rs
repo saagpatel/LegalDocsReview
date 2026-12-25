@@ -12,11 +12,14 @@ pub(crate) mod pages;
 mod fixture_tests;
 
 use rusqlite::{Connection, ErrorCode};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::error::AppResult;
+use crate::data_folder::DataFolder;
+use crate::error::{AppError, AppResult};
 use crate::only_one::InUse;
+
+const FILE: &str = "legal_docs_review.db";
 
 /// Writes the database anew, without anything that was deleted. secure_delete alone is not enough: when
 /// SQLite moves a row to another page, a copy can stay in the old one. To be called after the delete is
@@ -45,19 +48,71 @@ pub struct Database {
     _in_use: Option<InUse>,
 }
 
+/// Whether the file that SQLite has opened is not the one its path leads to now.
+#[cfg(unix)]
+fn has_moved(conn: &Connection) -> AppResult<bool> {
+    use rusqlite::ffi;
+    let mut moved: std::os::raw::c_int = 0;
+    // SAFETY: the connection is open, and for this question SQLite writes one int to the address.
+    let answer = unsafe { ffi::sqlite3_file_control(conn.handle(), c"main".as_ptr(), ffi::SQLITE_FCNTL_HAS_MOVED, (&raw mut moved).cast()) };
+    if answer == ffi::SQLITE_OK { Ok(moved != 0) } else { Err(rusqlite::Error::SqliteFailure(ffi::Error::new(answer), None).into()) }
+}
+
+#[cfg(not(unix))]
+fn has_moved(_conn: &Connection) -> AppResult<bool> {
+    Ok(false)
+}
+
+/// The path of the database as SQLite says it: without links, so it can lead out of the folder.
+#[cfg(unix)]
+fn path_of(conn: &Connection) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the connection is open. SQLite's text ends in a zero byte and is copied at once.
+    let path = unsafe {
+        let path = rusqlite::ffi::sqlite3_db_filename(conn.handle(), c"main".as_ptr());
+        if path.is_null() { return PathBuf::new() }
+        std::ffi::CStr::from_ptr(path)
+    };
+    std::ffi::OsStr::from_bytes(path.to_bytes()).into()
+}
+
+#[cfg(not(unix))]
+fn path_of(_conn: &Connection) -> PathBuf {
+    PathBuf::new()
+}
+
+/// Whether the path still leads to the open folder, and SQLite has opened the database in it. It does
+/// not notice another disk that is mounted there only for the moment of the opening, if the two files
+/// have the same number, nor that the database is also that of another folder with a lock of its own.
+pub fn is_in_place(folder: &DataFolder, conn: &Connection) -> AppResult<bool> {
+    Ok(folder.is_in_place()? && folder.has(FILE, &path_of(conn))? && !has_moved(conn)?)
+}
+
 impl Database {
     /// There is no open database without the lock that keeps other copies of the app away.
-    pub fn open(path: &Path, in_use: InUse) -> AppResult<Self> {
-        Self::start(path, Some(in_use))
+    /// SQLite opens its files by their paths. So the app looks whether another folder is there by now,
+    /// before SQLite makes a file and again before its first statement.
+    pub fn open(in_use: InUse) -> AppResult<Self> {
+        Self::open_with(in_use, |path| Connection::open(path))
+    }
+
+    /// `open` is SQLite's opening. A test can exchange the folder there.
+    fn open_with(in_use: InUse, open: impl FnOnce(&Path) -> rusqlite::Result<Connection>) -> AppResult<Self> {
+        if in_use.folder.is_in_place()? {
+            let conn = open(&in_use.folder.path.join(FILE))?;
+            if is_in_place(&in_use.folder, &conn)? {
+                return Self::start(conn, Some(in_use));
+            }
+        }
+        Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
     }
 
     #[cfg(test)]
     pub fn new(path: &Path) -> AppResult<Self> {
-        Self::start(path, None)
+        Self::start(Connection::open(path)?, None)
     }
 
-    fn start(path: &Path, in_use: Option<InUse>) -> AppResult<Self> {
-        let conn = Connection::open(path)?;
+    fn start(conn: Connection, in_use: Option<InUse>) -> AppResult<Self> {
         // secure_delete overwrites what is deleted or replaced. Without it, that text stays readable in
         // the database file until its space is used again.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
@@ -105,7 +160,32 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::only_one;
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_exchanged_while_sqlite_opens_the_database_stops_the_start() {
+        use std::fs::rename;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, other, away] = ["first", "other", "away"].map(|name| dir.path().join(name));
+        drop(only_one::open(&first).unwrap());
+        drop(only_one::open(&other).unwrap());
+        let status = |sql: &str| Connection::open(other.join(FILE)).unwrap().query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();
+        // An analysis under way is set back at every start, so it shows whether anybody has written there.
+        let new = "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
+            VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing') RETURNING processing_status";
+        assert_eq!(status(new), "analyzing");
+        let exchanged = Database::open_with(only_one::lock(&first).unwrap(), |path| {
+            rename(&first, &away).and_then(|()| rename(&other, &first)).unwrap();
+            Connection::open(path)
+        });
+        let refused = exchanged.err().map(|error| error.to_string()).unwrap_or_default();
+        rename(&first, &other).unwrap();
+        assert_eq!(status("SELECT processing_status FROM documents"), "analyzing");
+        assert!(refused.contains("was moved"), "{refused}");
+    }
 
     /// The names of the files in the folder that contain these words.
     fn files_with(folder: &Path, words: &str) -> Vec<String> {
