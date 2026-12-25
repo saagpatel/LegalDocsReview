@@ -17,6 +17,7 @@ from lease_pile import __main__ as tool
 from lease_pile.booklet import MADE_UP, choose, fingerprint, names_a_company, page
 from lease_pile.count import count
 from lease_pile.labels import Demand, read
+from lease_pile.split import split
 from lease_pile.store import Pile
 from tests import planted, sample
 
@@ -31,6 +32,11 @@ class Page(HTMLParser):
     def __init__(self, text: str) -> None:
         super().__init__()
         self.quotes: list[str] = []
+        self.marked: list[str] = []
+        """The words that are marked in each whole clause."""
+        self.whole: list[str] = []
+        self.wholes: list[int] = []
+        """The whole clauses, and how deep inside one the reader is."""
         self.links: list[str] = []
         self.tags: set[str] = set()
         self.inside = ""
@@ -41,14 +47,24 @@ class Page(HTMLParser):
         self.inside = tag
         if tag == "blockquote":
             self.quotes.append("")
+        if tag == "details":
+            self.whole.append("")
+            self.marked.append("")
+        self.wholes += [1] if tag == "details" else []
         self.links += [value or "" for name, value in attrs if name in {"href", "src"}]
 
     def handle_endtag(self, tag: str) -> None:
         self.inside = ""
+        if tag == "details":
+            self.wholes.pop()
 
     def handle_data(self, data: str) -> None:
         if self.inside == "blockquote":
             self.quotes[-1] += data
+        if self.wholes and self.inside != "summary":
+            self.whole[-1] += data
+        if self.inside == "mark":
+            self.marked[-1] += data
 
 
 def odd_pile(seed: int) -> str:
@@ -61,8 +77,9 @@ def odd_pile(seed: int) -> str:
         url = f"https://example.test/{lease}"
         for number in range(1, 5):
             body = f"{number}. Terms."
-            for _ in range(2):
-                named = dice.random() < 0.2
+            named_clause = dice.random() < 0.2
+            for turn in range(2):
+                named = named_clause and turn == 1
                 word = "".join(dice.choices("abcdefgh", k=7))
                 sentence = f"Tenant shall {dice.choice(NAMED if named else PLAIN)} for {word} each year."
                 body += f" {sentence}"
@@ -70,7 +87,7 @@ def odd_pile(seed: int) -> str:
                 quote = sentence if dice.random() < 0.5 else f"for {word} each year"
                 fixed = {"who": "tenant", "duty": "must", "what": f"do {word} each year", "limit": "", "trigger": ""}
                 lines.append(json.dumps({"lease": url, "clause": str(number), "quote": quote, **fixed, "odd": odd}))
-                if odd and not named:
+                if odd and not named_clause:
                     wanted.append((-odd, fixed["what"], word))
             pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (?, ?, '', '', ?, ?)", (lease, str(number), len(text) + 1, body))
             text += f"\n{body}"
@@ -88,6 +105,8 @@ def odd_pile(seed: int) -> str:
         return "not the strangest twelve"
     if any(quote not in leases[url] or not quote.startswith("Tenant shall") for quote, url in zip(seen.quotes, seen.links, strict=True)):
         return "a quote is not whole or not in the lease of its link"
+    if seen.marked != seen.quotes or any(whole not in leases[url] for whole, url in zip(seen.whole, seen.links, strict=True)):
+        return "the whole clause is not the one of the lease, or its quote is not marked"
     return "names somebody" if re.search("zorvex|acme|quill", " ".join(seen.quotes), re.IGNORECASE) else ""
 
 
@@ -125,7 +144,7 @@ class Booklet(unittest.TestCase):
         self.assertEqual(set(seen.quotes), {sentence for _, sentence in planted.ODD.values()})
         self.assertTrue(all(quote in leases[link] for quote, link in zip(seen.quotes, seen.links, strict=True)))
         self.assertEqual(text.count("Made-up lease for number"), 12)
-        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "(made up)</title>"):
+        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "(made up)</title>"):
             self.assertIn(words, text)
         self.assertFalse(seen.tags & {"script", "img", "link", "iframe", "form", "svg"})
         self.assertNotRegex(text, r"url\(|@import")
@@ -178,18 +197,20 @@ class Booklet(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose(groups, pile)
 
-    def printed(self, clause: str, words: str, what: str = "keep a goat on the roof", front: str = "") -> tuple[list[str], list[str], str]:
-        """The quotes on the page, why clauses were left out, and the page, for one clause and the words of its label."""
+    def printed(self, lines: list[str], number: str, words: str, what: str = "keep a goat on the roof", front: str = "LEASE") -> tuple[Page, list[str], str]:
+        """The page for one label, why the clause was left out, and the text of the page. The clauses come out of the real splitter."""
         pile = Pile(":memory:")
-        lease = f"{front}\n{clause}" if front else clause
-        pile.db.execute("INSERT INTO leases VALUES (1, 'https://example.test/1', 'lease', ?, 'kept', '')", (lease,))
-        pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, '1', 'Use', '', ?, ?)", (lease.index(clause), clause))
+        lines = [front, *lines]
+        pile.db.execute("INSERT INTO leases VALUES (1, 'https://example.test/1', 'lease', ?, 'kept', '')", ("\n".join(lines),))
+        for one in split(lines).clauses:
+            row = (one.number, one.heading, one.article, one.start, one.text)
+            pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, ?, ?, ?, ?, ?)", row)
         fixed = {"who": "tenant", "duty": "must", "what": what, "limit": "", "trigger": "", "odd": 9}
-        found = read([json.dumps({"lease": "https://example.test/1", "clause": "1", "quote": words, **fixed})], pile)
+        found = read([json.dumps({"lease": "https://example.test/1", "clause": number, "quote": words, **fixed})], pile)
         self.assertEqual(found.refused, [])
         entries, left = choose(count(found, 1), pile)
         text = page(entries, 1, 1, TODAY)
-        return Page(text).quotes, [reason for _, reason in left], text
+        return Page(text), [reason for _, reason in left], text
 
     def test_a_quote_keeps_what_turns_its_sense(self) -> None:
         goat = "keep a goat on the roof"
@@ -197,23 +218,65 @@ class Booklet(unittest.TestCase):
             (f"Tenant shall {goat}; provided, however, that Tenant need not do so if Landlord objects.", f"Tenant shall {goat};", None),
             (f"Tenant shall not: (a) smoke; (b) {goat}; or (c) sing.", f"(b) {goat};", None), (f"Tenant shall not:\n(a) smoke;\n(b) {goat}; or\n(c) sing.", f"(b) {goat}; or", None),
             (f"Tenant shall not:\n(a) smoke.\n(b) {goat}.\n(c) sing.", f"(b) {goat}.", f"Tenant shall not:\n(a) smoke.\n(b) {goat}."),
-            ("Tenant shall pay the U.S. Treasury for a goat on the roof.", "Treasury for a goat on the roof.", None),
+            (f"Tenant shall not:\n(b)(i) {goat}.\n(aa) sing.\n• {goat} at noon.", f"{goat} at noon.", None),
+            ("Tenant shall pay the U.S. Treasury for a goat on the roof.", "Treasury for a goat on the roof.", None), ("Tenant shall by Sept. 5 buy a goat for Bldg. C.", "5 buy a goat for Bldg.", None),
             (f"Tenant shall {goat}. However, Landlord may object.", f"Tenant shall {goat}.", None), (f"Tenant shall {goat}. The preceding sentence is void.", f"Tenant shall {goat}.", None),
             (f"Tenant pays. Tenant shall {goat}. Landlord pays.", goat, f"Tenant shall {goat}."),
         ):  # fmt: skip
-            quotes, left, text = self.printed(f"1. Use. {clause}", words)
-            self.assertEqual((quotes, left), ([wanted or clause], []))
-            around = [there for there, cut in (("before", not clause.startswith(quotes[0])), ("after", not clause.endswith(quotes[0]))) if cut]
-            self.assertEqual("The clause says more" in text, bool(around), clause)
-            self.assertIn(f"says more {' and '.join(around)} this" if around else "Read what stands before and after it", text)
-        self.assertEqual(self.printed(f"1. Use. and {goat} at noon.", goat)[1], ["begins in the middle of a sentence"])
-        self.assertEqual(self.printed(f"1. Use. Tenant shall {goat}; {'very ' * 200} much.", goat)[1], ["too long for the page"])
+            seen, left, text = self.printed(f"1. Use. {clause}".split("\n"), "1", words)
+            self.assertEqual((seen.quotes, left), ([wanted or clause], []))
+            self.assertEqual((seen.whole, seen.marked), ([f"1. Use. {clause}"], seen.quotes))
+            self.assertIn('<p class="soft">Clause 1. Use</p>', text)
+        for clause, reason in (
+            (f"and {goat} at noon.", "middle of a sentence"), (f"10 days a year Tenant shall {goat}.", "middle of a sentence"),
+            (f"Tenant shall {goat}; {'very ' * 200} much.", "too long"), (f"Tenant shall {goat}\n12\nat noon.", "page number"),
+        ):  # fmt: skip
+            self.assertIn(reason, "; ".join(self.printed(f"1. Use. {clause}".split("\n"), "1", goat)[1]))
+
+    def test_what_stands_above_a_clause_is_never_silent(self) -> None:
+        more = "Tenant pays for the damage and for the hay that such an animal eats in a year, and for its bed."
+        for lead_in in ("Tenant shall not do any of the following at any time:", "Nothing in this Lease requires Tenant to do what follows."):
+            lines = [f"1. Term. {more}", f"2. Covenants. {lead_in}", f"2.1 Smoke in the hall. {more}", f"2.2 Keep a goat on the roof. {more}"]
+            for words in ("Keep a goat on the roof", "Keep a goat on the roof."):
+                seen, left, text = self.printed(lines, "2.2", words)
+                self.assertEqual((seen.quotes, left), (["Keep a goat on the roof."], []))
+                self.assertIn(f"Part of 2. Covenants, which begins: “{lead_in}”", text)
+                self.assertEqual(seen.whole, [f"2. Covenants. {lead_in}{lines[3]}"])
+        lines[1] = f"2. Covenants. {lead_in} {'And so on. ' * 90}"
+        self.assertEqual(self.printed(lines, "2.2", "Keep a goat on the roof.")[1], ["what stands above it is too long for the page"])
+        lines = [f"1. Term. {more}", f"2. No goats on the roof. {more}", "3. Prohibited Uses. (a) Smoking in the hall. (b) Goats on the roof."]
+        self.assertEqual(self.printed(lines, "2", "No goats on the roof")[0].quotes, ["No goats on the roof."])
+        seen, _, text = self.printed(lines, "3", "(b) Goats on the roof.")
+        self.assertEqual(seen.quotes, ["(a) Smoking in the hall. (b) Goats on the roof."])
+        self.assertIn("Clause 3. Prohibited Uses<", text)
+        lines = [f"1. Term. {more}", "ARTICLE 2", "PROHIBITED USES", f"2.1 Goats. Goats on the roof at any hour. {more}"]
+        self.assertIn("Part of PROHIBITED USES<", self.printed(lines, "2.1", "Goats on the roof at any hour.")[2])
+
+    def test_a_very_long_clause_says_how_much_is_left_out(self) -> None:
+        words = [f"Word{n}" for n in range(2000)]
+        goat = "Tenant shall keep a goat."
+        clause = f"1. Use. {' '.join(words[:1000])}. {goat} {' '.join(words[1000:])}."
+        seen, _, text = self.printed([clause], "1", goat)
+        self.assertEqual((seen.quotes, seen.marked), ([goat], [goat]))
+        self.assertEqual(len(re.findall(r"\[\d+ words are left out here", text)), 2)
+        shown = len(re.findall(r"Word\d+", seen.whole[0]))
+        self.assertEqual(shown + sum(map(int, re.findall(r"\[(\d+) words", text))), 2000)
+        for there in ("Word0 ", "Word999.", "Word1000 ", "Word1999."):
+            self.assertIn(there, seen.whole[0])
 
     def test_the_summary_line_is_escaped_and_names_nobody(self) -> None:
-        self.assertIn("Tenant must keep a &lt;b&gt;goat", self.printed("1. Use. Tenant shall keep a goat.", "Tenant shall keep a goat.", "keep a <b>goat</b>")[2])
+        self.assertIn("Tenant must keep a &lt;b&gt;goat", self.printed(["1. Use. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.", "keep a <b>goat</b>")[2])
+        text = self.printed(["1. Cats & <i>Dogs</i>. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.")[2]
+        self.assertNotIn("<i>", text)
+        self.assertIn('<p class="soft">Clause 1. Cats &amp; &lt;i&gt;Dogs&lt;/i&gt;</p>', text, "a title that the splitter did not see")
         for what in ("feed the goat of mossgate", "feed the goat of acme inc", "feed the hp goat"):
-            left = self.printed("1. Use. Tenant shall keep a goat.", "Tenant shall keep a goat.", what, "LEASE between HP, as Landlord, and Mossgate, as Tenant.")[1]
+            left = self.printed(["1. Use. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.", what, "LEASE between HP, as Landlord, and Mossgate, as Tenant.")[1]
             self.assertEqual(left, ["names a company"], what)
+        lines = ["1. Use. Tenant shall not:", "1.1 Goats. Tenant shall keep a goat. Mossgate pays.", "1.2 Dogs. Tenant shall keep a dog."]
+        front = "LEASE between A Tower, as Landlord, and Mossgate, as Tenant."
+        self.assertEqual(self.printed(lines, "1.1", "Tenant shall keep a goat.", front=front)[1], ["names a company"], "in the whole clause")
+        self.assertEqual(self.printed(lines, "1.2", "Tenant shall keep a dog.", front=front)[1], [])
+        self.assertEqual(self.printed(["1. Use. Mossgate shall not:", *lines[1:]], "1.2", "Tenant shall keep a dog.", front=front)[1], ["names a company"], "above it")
 
     def test_a_list_with_one_demand_swapped_is_another_list(self) -> None:
         one, other = (Demand(1, "1", 0, quote, "tenant", "must", "keep a goat", "", "") for quote in ("a goat", "one goat"))
@@ -231,7 +294,7 @@ class Booklet(unittest.TestCase):
             (opening, "Tenant shall pay Landlord.", False), (opening, "Tenant shall keep the Building in trust.", False), (opening, "ACME, INC. shall pay.", True),
             (opening, "ACME CORPORATION shall pay.", True), (capitals, "Mossgate shall pay.", True), (capitals, "Tenant keeps one tower in the park.", False),
             (capitals, "Tenant shall sweep One Park Tower.", True), (lines, "Mossgate shall pay.", True), (lines, "One Park Tower may enter.", True), (lines, "HP shall pay.", True),
-            (lines, "Tenant shall keep one goat.", False),
+            (lines, "Tenant shall keep one goat.", False), ("LEASE\nTenant's Name: Mossgate", "Mossgate shall pay.", True), ('LEASE\n"Tenant" means Mossgate.', "Mossgate shall pay.", True),
         ):  # fmt: skip
             self.assertEqual(names_a_company(quote, lease), named, quote)
 

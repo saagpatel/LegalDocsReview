@@ -142,12 +142,15 @@ look for a twin of each of the twelve in the whole list of demands. The command 
 line. `list` is the fingerprint of the list that was read. When a demand or a quote in it changes,
 the search has to be done again.
 
-Each quote is widened, so that less is missing that could turn its sense: to the full stop, back to
-the words that lead into a list, and on to a next sentence that begins like "However". The page says
-where the clause goes on. Still read what stands around it in the lease.
+Under each quote the page has the whole clause, closed until one opens it, with the quote marked and
+with every clause above it (2 above 2.2). Of a clause with more than 600 words it shows the first and
+last part, what stands around the quote, and how many words are left out. The quote itself runs to
+the full stop, takes the words that lead into a list with it, and a next sentence that begins like
+"However". Above it stand the title of its clause and what the clauses above it say. Such rules miss
+cases. That is why the whole clause is there. On paper only the quotes are shown, and the page says so.
 
-A clause that seems to name a company is left out, because companies appear only through the
-link. That check knows the parties named at the top of the lease and endings such as "Inc.". It
+A clause that seems to name a company, anywhere in what is shown, is left out, because companies
+appear only through the link. That check knows the parties named at the top of the lease and endings such as "Inc.". It
 knows no other names, and it also drops some clauses that name nobody. So read the quotes before
 you show the page to anybody. The page loads nothing from outside.
 
