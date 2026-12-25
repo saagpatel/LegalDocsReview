@@ -149,6 +149,13 @@ that lead into a list with it, and a next sentence that begins like "However". A
 title of its clause and what the clauses above it say. Such rules miss cases. That is why the whole
 clause is there. On paper only the quotes are shown, and it says at each one where the clause goes on.
 
+A label can also say the opposite of the lease. When it says "must" or "may", and the quote or a
+clause above it holds a word such as "not", "never" or "unless", or when it says "must not" and there
+is no such word, the command lists it under `look` in `data/to-search.json`. Correct the label, or
+add `{"right": "tenant must: ...", "words": "..."}` as it stands there. `words` is the fingerprint of
+the label and of what was read. This is a hint from single words: it asks too often, and it misses
+opposites that use none of them.
+
 A clause that seems to name a company, anywhere in what is shown, is left out, because companies
 appear only through the link. That check knows the parties named at the top of the lease and endings such as "Inc.". It
 knows no other names, and it also drops some clauses that name nobody. So read the quotes before

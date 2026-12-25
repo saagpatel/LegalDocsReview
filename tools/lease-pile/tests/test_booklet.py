@@ -253,6 +253,19 @@ class Booklet(unittest.TestCase):
         lines = [f"1. Term. {more}", "ARTICLE 2", "PROHIBITED USES", f"2.1 Goats. Goats on the roof at any hour. {more}"]
         self.assertIn("Part of ARTICLE 2 PROHIBITED USES<", self.printed(lines, "2.1", "Goats on the roof at any hour.")[2])
 
+    def test_what_stands_above_comes_from_the_outside_in(self) -> None:
+        more = "Tenant pays for the damage and for the hay that such an animal eats in a year, and for its bed."
+        goat = f"2.2.2 Goats. Tenant shall keep a goat. {more}"
+        start = ["2. Covenants 7", "2.2 Animals 8", f"1. Term. {more}"]
+        for lines, wanted in (
+            ([f"2. Covenants. {more}", f"2.1 Halls. {more}", "2.2 Animals.", f"2.2.1 Dogs. {more}"], ["Part of 2. Covenants, which", "Part of 2.2 Animals<"]),
+            (["ARTICLE 2", "COVENANTS", f"2.1 Halls. {more}", "1. in the morning,", "2. and at noon.", f"2.2 Animals. {more}", f"2.2.1 Dogs. {more}"], ["Part of ARTICLE 2 COVENANTS<", "Part of 2.2 Animals, which"]),
+        ):  # fmt: skip
+            text = self.printed([*start, *lines, goat, "Exhibit C", f"2. Hall Rule. {more}"], "2.2.2", "Tenant shall keep a goat.")[2]
+            places = [text.index(one) for one in [*wanted, "Clause 2.2.2 Goats<", "<blockquote>"]]
+            self.assertEqual(places, sorted(places), wanted)
+            self.assertEqual(text.count("Part of "), 2)
+
     def test_a_long_clause_is_there_as_a_whole(self) -> None:
         goat = "Tenant shall keep a goat."
         clause = f"1. Use. {' '.join(f'Word{n}' for n in range(1000))}. {goat} The foregoing does not apply. {'And so on. ' * 500}End."
@@ -279,6 +292,47 @@ class Booklet(unittest.TestCase):
             text = self.printed([f"1. Use. {clause}"], "1", goat)[2]
             self.assertEqual(re.findall(r'<p class="paper">The clause says more (.*) this', text), [around] if around else [], clause)
         self.assertIn("  .paper { display: block; }", text[text.index("@media print") :])
+
+    def test_a_label_that_may_say_the_opposite(self) -> None:
+        more = "Tenant pays for the damage and for the hay that such an animal eats in a year, and for its bed."
+        nothing = f"1. Term. {more}"
+        for lines, duty, hint in (
+            ([nothing, "2. Covenants. Tenant shall not do any of the following at any time:", f"2.1 Halls. {more}", f"2.2 Keep a goat outside. {more}"], "must", '"not"'),
+            ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Unless Landlord objects, keep a goat outside. {more}"], "may", '"Unless"'),
+            ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall keep a goat outside. {more}"], "must not", "no such word"),
+            ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall keep a goat outside. {more}"], "must", ""),
+            ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall never keep a goat outside. {more}"], "must not", ""),
+        ):  # fmt: skip
+            words = next(one for one in ("Keep a goat outside.", "Unless Landlord objects, keep a goat outside.", "Tenant shall keep a goat outside.", "Tenant shall never keep a goat outside.") if one in lines[-1])
+            self.printed(lines, "2.2", words, duty=duty)
+            entry = self.entries[0]
+            self.assertIn(hint, entry.opposite, lines[-1])
+            self.assertEqual(bool(entry.opposite), bool(hint))
+            text = page(self.entries, 1, 1, TODAY)
+            self.assertLess(text.index("<blockquote>"), text.index(f"Label: Tenant {duty} keep"), "the words of the lease come first")
+        for wrong in ('{"right": "a", "words": "b", "x": 1}', '{"right": "a", "words": 1}', '{"right": 1, "words": "b"}'):
+            self.assertIn("a line with right", read([wrong], Pile(":memory:")).refused[0][1])
+        self.assertNotEqual(entry.words, replace(entry, above=[("2.", "Tenant shall not:")]).words)
+        self.assertNotEqual(entry.words, replace(entry, demand=replace(entry.demand, duty="may")).words)
+
+    def test_an_opposite_is_printed_only_after_somebody_has_looked(self) -> None:
+        with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()) as said:
+            folder = Path(name) / "sample"
+            sample.make(folder)
+            labels = (folder / "labels.jsonl").read_text(encoding="utf-8").splitlines()
+            wrong = "\n".join(line.replace('"must not", "what": "heat popcorn', '"must", "what": "heat popcorn').replace("tenant must not: heat popcorn", "tenant must: heat popcorn") for line in labels)
+            (folder / "labels.jsonl").write_text(wrong + "\n", encoding="utf-8")
+            self.assertEqual(tool.booklet(folder), 1)
+            asked = json.loads((folder / "to-search.json").read_text(encoding="utf-8"))
+            self.assertEqual([(one["right"], one["because"]) for one in asked["look"]], [("tenant must: heat popcorn before the afternoon", 'the label says must, and the lease says "No"')])
+            with (folder / "labels.jsonl").open("a", encoding="utf-8") as file:
+                file.writelines(json.dumps({"alone": one["alone"], "list": one["list"]}) + "\n" for one in asked["search"])
+            self.assertEqual(tool.booklet(folder), 1)
+            self.assertIn("1 labels may say the opposite", said.getvalue())
+            for words, code in (("0" * 16, 1), (asked["look"][0]["words"], 0)):
+                with (folder / "labels.jsonl").open("a", encoding="utf-8") as file:
+                    file.write(json.dumps({"right": asked["look"][0]["right"], "words": words}) + "\n")
+                self.assertEqual(tool.booklet(folder), code)
 
     def test_the_summary_line_is_escaped_and_names_nobody(self) -> None:
         self.assertIn("Tenant must keep a &lt;b&gt;goat", self.printed(["1. Use. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.", "keep a <b>goat</b>")[2])

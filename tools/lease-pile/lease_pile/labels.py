@@ -3,7 +3,8 @@
 A model or a person writes the file; nothing here calls one. Each line is one JSON object. A label has the
 fixed form FIELDS: who must do what, the limit, the trigger, and the words of the lease that say so. The other
 kind of line says of two demands that they are the "same" or "different", each named by its key. A third says that
-a demand is "alone": somebody has read the whole "list" of demands and found none that means the same.
+a demand is "alone": somebody has read the whole "list" of demands and found none that means the same. A fourth says that a label is "right", although its words and the lease's look like
+opposites.
 """
 
 import json
@@ -62,6 +63,8 @@ class Labels:
     different: set[tuple[str, str]] = field(default_factory=set)
     alone: dict[str, str] = field(default_factory=dict)
     """The fingerprint of the list that somebody read to say so."""
+    right: set[tuple[str, str]] = field(default_factory=set)
+    """The key of a label, and the fingerprint of what somebody read to say that it fits."""
 
 
 @dataclass(frozen=True)
@@ -162,6 +165,10 @@ def read(lines: list[str], pile: Pile) -> Labels:
                 if set(line) != {"alone", "list"} or not isinstance(line["alone"], str) or not isinstance(line["list"], str):
                     raise ValueError("a line with alone has the key of one demand, and the fingerprint of the list that was read")
                 alone.append((at, line["alone"], line["list"]))
+            elif "right" in line:
+                if set(line) != {"right", "words"} or not isinstance(line["right"], str) or not isinstance(line["words"], str):
+                    raise ValueError("a line with right has the key of one demand, and the fingerprint of the words that were read")
+                out.right.add((line["right"], line["words"]))
             elif "same" in line or "different" in line:
                 pairs.append((at, *_pair(line)))
             else:
