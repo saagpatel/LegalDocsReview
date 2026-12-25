@@ -5,7 +5,7 @@
 //! just before and after it.
 //!
 //! Both sides are folded first: case, the shape of quotation marks and dashes, ligatures, bullets
-//! and white space do not count. A hyphen counts, except at a line end, where nobody can tell
+//! and white space do not count. A circle or square that may be a tick mark does. A hyphen counts, except at a line end, where nobody can tell
 //! whether it belongs to the word. Every folded character remembers where it came from. Then the
 //! quote must stand in the contract word for word, and it may not cut a word or a number in two.
 //!
@@ -22,6 +22,15 @@ const LINE_HYPHEN: char = '\u{1}';
 /// In folded text: a space that may or may not be there ("and/ or", "$ 5", "12- 18").
 const MAYBE_SPACE: char = '\u{2}';
 const SOFT_HYPHEN: char = '\u{00AD}';
+/// In folded text: a filled circle or square at the start of a line. It may be the bullet of a list,
+/// which a quote may leave out. One inside a line, or an open one, may be a tick mark: "○ Landlord
+/// ● Tenant" says who pays.
+const LISTED: [(char, char); 2] = [('\u{3}', '●'), ('\u{4}', '■')];
+
+/// A mark without the difference between the start of a line and its middle.
+fn mark(c: char) -> char {
+    LISTED.iter().find(|(listed, _)| *listed == c).map_or(c, |(_, plain)| *plain)
+}
 
 /// One page of a contract. `page` 0 means the page number is not known.
 #[derive(Clone, Copy)]
@@ -95,15 +104,28 @@ impl<'a> Contract<'a> {
         if words < MIN_WORDS {
             return Lookup::TooShort;
         }
-        let look = |text: &Folded| {
-            let mut places = (0..text.chars.len()).filter_map(|start| Some((start, stands_at(&text.chars, start, &quote)?)));
-            let (start, end) = places.next()?;
-            let spans = self.spans(text, start, end);
-            Some(Place { spans, several: places.next().is_some(), before: self.before(text, start), after: self.after(text, end), skipped: vec![] })
+        // The first two places, each with where it starts in the contract.
+        let look = |text: &Folded| -> Vec<((usize, usize), usize, usize)> {
+            let places = (0..text.chars.len()).filter_map(|start| Some((start, stands_at(&text.chars, start, &quote)?)));
+            places.map(|(start, end)| ((text.origin[start].page, text.origin[start].start), start, end)).take(2).collect()
         };
-        look(&self.whole)
-            .or_else(|| look(&self.without_edges).map(|place| Place { skipped: self.skipped(&place.spans), ..place }))
-            .map_or(Lookup::Missing, Lookup::Found)
+        let (whole, without_edges) = (look(&self.whole), look(&self.without_edges));
+        // The first place of all is given, also when it runs over a page edge and a later one does not.
+        let first = |places: &[((usize, usize), usize, usize)]| places.first().map(|p| p.0);
+        let over_an_edge = match (first(&whole), first(&without_edges)) {
+            (None, None) => return Lookup::Missing,
+            (Some(a), Some(b)) => b < a,
+            (a, _) => a.is_none(),
+        };
+        let (text, (at, start, end)) = if over_an_edge { (&self.without_edges, without_edges[0]) } else { (&self.whole, whole[0]) };
+        let spans = self.spans(text, start, end);
+        Lookup::Found(Place {
+            several: whole.iter().chain(&without_edges).any(|place| place.0 != at),
+            before: self.before(text, start),
+            after: self.after(text, end),
+            skipped: if over_an_edge { self.skipped(&spans) } else { vec![] },
+            spans,
+        })
     }
 
     /// The edge lines between the pages of a quote: what follows it on a page it leaves, and what
@@ -224,7 +246,7 @@ fn split_accent(c: char) -> Option<[char; 2]> {
 }
 
 fn fold_char(c: char, out: &mut Vec<char>) {
-    if matches!(c, '•' | '‣' | '◦' | '●' | '▪' | '■' | '○') {
+    if matches!(c, '•' | '‣' | '◦' | '▪') {
         return out.push(' ');
     }
     let from = out.len();
@@ -300,7 +322,12 @@ fn fold_pages(pages: &[&str], skip: &[Vec<EdgeLine>]) -> Folded {
                 next = end;
                 Some(LINE_HYPHEN)
             }
+            // Between two digits it is one that the font shows: "12-18" is never "1218".
+            SOFT_HYPHEN if previous.is_some_and(|p| p.is_ascii_digit()) && raw.get(end).is_some_and(|r| r.0.is_ascii_digit()) => Some('-'),
             SOFT_HYPHEN => None,
+            '●' | '■' if raw[..i].iter().rev().find(|r| r.0 != ' ').is_none_or(|r| r.0 == '\n') => {
+                LISTED.iter().find(|(_, plain)| *plain == c).map(|(listed, _)| *listed)
+            }
             // A model writes the inner marks of a quote as single ones.
             '"' if open || !previous.is_some_and(|p| p.is_ascii_digit()) => {
                 open = previous.is_none_or(|p| matches!(p, ' ' | '('));
@@ -343,12 +370,14 @@ fn stands_at(text: &[char], start: usize, quote: &[char]) -> Option<usize> {
     let (mut i, mut q) = (start, 0);
     while q < quote.len() {
         let (a, b) = (*text.get(i)?, quote[q]);
-        let same = a == b || matches!((a, b), (LINE_HYPHEN, '-') | ('-', LINE_HYPHEN) | (MAYBE_SPACE, ' ') | (' ', MAYBE_SPACE));
+        let same = mark(a) == mark(b) || matches!((a, b), (LINE_HYPHEN, '-') | ('-', LINE_HYPHEN) | (MAYBE_SPACE, ' ') | (' ', MAYBE_SPACE));
         if same {
             i += 1;
             q += 1;
         } else if i > start && matches!(a, LINE_HYPHEN | MAYBE_SPACE) {
             i += 1;
+        } else if i > start && mark(a) != a {
+            i += if text.get(i + 1) == Some(&' ') { 2 } else { 1 };
         } else if matches!(b, LINE_HYPHEN | MAYBE_SPACE) {
             q += 1;
         } else {
@@ -376,6 +405,12 @@ fn cuts(text: &[char], at: usize) -> bool {
     let next_word = |i: usize| text[i..].iter().take_while(|c| word(**c)).collect::<String>();
     let scale = |i: usize| matches!(next_word(i).as_str(), "hundred" | "thousand" | "million" | "billion" | "trillion");
 
+    // "1/2" or "½", which goes with the number before it: "5 1/2".
+    let fraction = |i: usize| {
+        let digits = text[i.min(text.len())..].iter().take_while(|c| digit(**c)).count();
+        matches!(get(Some(i)), '\u{BC}'..='\u{BE}' | '\u{2150}'..='\u{215F}') || (digits > 0 && get(Some(i + digits)) == '/' && digit(get(Some(i + digits + 1))))
+    };
+
     let amount = |c: char| matches!(c, '$' | '€' | '£' | '¥');
     // The character a possible space stands behind, and the one in front of it.
     let far_before = get(at.checked_sub(3));
@@ -392,6 +427,8 @@ fn cuts(text: &[char], at: usize) -> bool {
         || (digit(before) && in_number(a) && digit(b))
         || (matches!(a, '.' | '-') && digit(b))
         || (digit(a) && b == '%')
+        || (digit(a) && b == ' ' && (after == '%' || fraction(at + 1)))
+        || (digit(before) && a == ' ' && fraction(at))
         || (digit(a) && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
         || (digit(a) && b == ',' && after == ' ' && group(at + 2))
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
@@ -630,6 +667,11 @@ mod tests {
             ("The price is 1,000,\n000 dollars net.", vec!["The price is 1,000", "000 dollars net"]),
             ("The rate is 5 percent a year.", vec!["The rate is 5"]),
             ("The rate is 5 per cent a year.", vec!["The rate is 5"]),
+            ("The late fee is 5 % of the rent.", vec!["The late fee is 5"]),
+            ("The late fee is 5\n% of the rent.", vec!["The late fee is 5"]),
+            ("The late fee is 5 1/2 percent of rent.", vec!["The late fee is 5", "1/2 percent of rent"]),
+            ("The late fee is 5 \u{BD} percent.", vec!["The late fee is 5"]),
+            ("A term of 12\u{AD}18 months.", vec!["A term of 1218 months"]),
             ("A pipe of 5\" is used.", vec!["A pipe of 5' is used"]),
             ("The fee is nonrefundable for the tenant's guests.", vec!["refundable for the tenant's guests", "nonrefundable for the tenant", "s guests are here"]),
             ("A term of 12-18 months, self-insured.", vec!["A term of 12", "18 months, self-insured", "12-18 months, self", "A term of 1218 months"]),
@@ -641,6 +683,36 @@ mod tests {
             }
         }
         assert_eq!(found(&["It ends in 2027, 30 days later."], "It ends in 2027").len(), 1);
+    }
+
+    /// Who pays, who may enter: a mark says it, so another mark is another contract.
+    #[test]
+    fn a_tick_mark_counts_and_the_bullet_of_a_list_may_be_left_out() {
+        let ticked = "Repairs are paid by: \u{25CB} Landlord \u{25CF} Tenant";
+        let lines = "Repairs are paid by:\n\u{25CB} Landlord\n\u{25CF} Tenant";
+        for text in [ticked, lines] {
+            assert_eq!(found(&[text], text).len(), 1);
+            for fake in ["paid by: \u{25CF} Landlord \u{25CB} Tenant", "Repairs are paid by: Landlord", "Repairs are paid by: \u{25CF} Landlord"] {
+                assert_eq!(found(&[text], fake), vec![], "{fake}");
+            }
+        }
+        assert_eq!(place(&[ticked], "Repairs are paid by:").unwrap().after.unwrap(), ": \u{25CB} Landlord \u{25CF} Tenant");
+        for bullet in ['\u{25CF}', '\u{25A0}', '\u{2022}'] {
+            let list = format!("The Tenant shall:\n{bullet} pay the rent\n{bullet} keep the peace");
+            for quote in ["The Tenant shall: pay the rent keep the peace".to_string(), list.clone()] {
+                assert_eq!(found(&[&list], &quote).len(), 1, "{bullet} {quote}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_place_given_is_the_first_one_also_when_it_runs_over_a_page_edge() {
+        let page = |n: usize, body: &str| format!("Example Lease Agreement\n{body}\n{n}");
+        let texts = [page(1, "The Tenant shall return"), page(2, "all the keys."), page(3, "The Tenant shall return all the keys.")];
+        let pages: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let place = place(&pages, "The Tenant shall return all the keys.").unwrap();
+        assert_eq!((place.spans.iter().map(|s| s.page).collect::<Vec<_>>(), place.several), (vec![1, 2], true));
+        assert_eq!(place.skipped, ["1", "Example Lease Agreement"]);
     }
 
     #[test]

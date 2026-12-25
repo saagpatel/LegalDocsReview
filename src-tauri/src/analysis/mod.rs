@@ -10,7 +10,7 @@ mod reading_flow_tests;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::ai::{AiProvider, ContractType, ExtractionResponse, RiskFlag};
+use crate::ai::{level_of, AiProvider, ContractType, ExtractionResponse, RiskFlag};
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
@@ -196,9 +196,9 @@ pub async fn run_risk_assessment(
 
     // Recalculate score if rule-based flags bumped severity
     if risk_result.flags.iter().any(|f| f.severity == "high") && risk_result.overall_score < 67 {
-        risk_result.overall_score = 67.max(risk_result.overall_score);
-        risk_result.risk_level = "high".to_string();
+        risk_result.overall_score = 67;
     }
+    risk_result.risk_level = level_of(risk_result.overall_score).to_string();
 
     let conn = db.conn.lock().expect("db lock poisoned");
     let ra = risk_assessments::insert(

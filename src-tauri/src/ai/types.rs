@@ -168,6 +168,15 @@ pub struct RiskAssessmentResponse {
     pub summary: String,
 }
 
+/// The level that goes with a score. The model's own word for it can contradict its score.
+pub fn level_of(score: i32) -> &'static str {
+    match score {
+        ..=33 => "low",
+        34..=66 => "medium",
+        67.. => "high",
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskFlag {
     /// True when the model says this flag is about something the contract does NOT contain.

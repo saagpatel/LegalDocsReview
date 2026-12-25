@@ -384,7 +384,6 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     #[derive(Deserialize)]
     struct RawRisk {
         overall_score: Option<i32>,
-        risk_level: Option<String>,
         flags: Option<Vec<RawFlag>>,
         summary: Option<String>,
     }
@@ -403,13 +402,10 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
         .map_err(|e| AppError::AiProvider(format!("Failed to parse risk JSON: {e}\nRaw: {json_str}")))?;
 
     let score = raw.overall_score.unwrap_or(50);
-    let level = raw.risk_level.unwrap_or_else(|| {
-        if score <= 33 { "low" } else if score <= 66 { "medium" } else { "high" }.to_string()
-    });
 
     Ok(RiskAssessmentResponse {
         overall_score: score,
-        risk_level: level,
+        risk_level: level_of(score).to_string(),
         flags: raw
             .flags
             .unwrap_or_default()
@@ -570,6 +566,14 @@ mod tests {
         let result = parse_risk_response(json).unwrap();
         assert_eq!(result.overall_score, 50);
         assert_eq!(result.risk_level, "medium");
+    }
+
+    #[test]
+    fn the_level_comes_from_the_score_not_from_the_model() {
+        for (score, level) in [(0, "low"), (33, "low"), (34, "medium"), (66, "medium"), (67, "high"), (85, "high")] {
+            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "low"}}"#)).unwrap();
+            assert_eq!(answer.risk_level, level, "{score}");
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use crate::ai::level_of;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -9,6 +10,7 @@ pub struct RiskAssessment {
     pub document_id: String,
     pub extraction_id: String,
     pub overall_score: i32,
+    /// From the score. An older app stored the model's own word, which can contradict it.
     pub risk_level: String,
     pub flags: String,
     /// Flags about something missing that a part reading left out of the count (JSON), if any.
@@ -54,7 +56,7 @@ pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<RiskAssessment> {
                 document_id: row.get(1)?,
                 extraction_id: row.get(2)?,
                 overall_score: row.get(3)?,
-                risk_level: row.get(4)?,
+                risk_level: level_of(row.get(3)?).to_string(),
                 flags: row.get(5)?,
                 summary: row.get(6)?,
                 ai_provider: row.get(7)?,
@@ -82,7 +84,7 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
                 document_id: row.get(1)?,
                 extraction_id: row.get(2)?,
                 overall_score: row.get(3)?,
-                risk_level: row.get(4)?,
+                risk_level: level_of(row.get(3)?).to_string(),
                 flags: row.get(5)?,
                 summary: row.get(6)?,
                 ai_provider: row.get(7)?,
@@ -93,4 +95,21 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_level_stored_by_an_older_app_does_not_contradict_its_score() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
+             INSERT INTO risk_assessments VALUES ('r', 'd', 'e', 85, 'low', '[]', NULL, 'ollama', 'now', NULL, NULL);",
+        )
+        .unwrap();
+        assert_eq!(get_by_id(&conn, "r").unwrap().risk_level, "high");
+        assert_eq!(get_by_document(&conn, "d").unwrap()[0].risk_level, "high");
+    }
 }
