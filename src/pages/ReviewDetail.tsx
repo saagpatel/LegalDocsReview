@@ -307,8 +307,9 @@ function Review({ id }: { id: string | undefined }) {
         >
           This also deletes everything read from it, every comparison with it,
           and its reports with their text files. If something stays, the app
-          says so. The app's own copy of the PDF goes too, unless an earlier
-          version of the app made it. The file you uploaded stays where it is.
+          says so.
+          {doc.stored_path &&
+            " The app's own copy of the PDF goes too, unless an earlier version of the app made it. The file you uploaded stays where it is."}
         </ConfirmDelete>
       )}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
@@ -408,26 +409,34 @@ function Review({ id }: { id: string | undefined }) {
           <div className="bg-white rounded-xl border border-gray-200 p-6">
             <h2 className="font-semibold mb-4">Document Details</h2>
             <dl className="grid grid-cols-2 gap-4 text-sm">
-              <div>
-                <dt className="text-gray-500">File Size</dt>
-                <dd className="font-medium">
-                  {(doc.file_size / 1024).toFixed(1)} KB
-                </dd>
-              </div>
+              {doc.stored_path && (
+                <div>
+                  <dt className="text-gray-500">File Size</dt>
+                  <dd className="font-medium">
+                    {(doc.file_size / 1024).toFixed(1)} KB
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt className="text-gray-500">Pages</dt>
                 <dd className="font-medium">{doc.page_count ?? "N/A"}</dd>
               </div>
               <div>
-                <dt className="text-gray-500">Uploaded</dt>
+                <dt className="text-gray-500">
+                  {doc.stored_path ? "Uploaded" : "Added"}
+                </dt>
                 <dd className="font-medium">
                   {new Date(doc.created_at).toLocaleString()}
                 </dd>
               </div>
-              <div>
-                <dt className="text-gray-500">Hash</dt>
-                <dd className="font-mono text-xs break-all">{doc.file_hash}</dd>
-              </div>
+              {doc.stored_path && (
+                <div>
+                  <dt className="text-gray-500">Hash</dt>
+                  <dd className="font-mono text-xs break-all">
+                    {doc.file_hash}
+                  </dd>
+                </div>
+              )}
             </dl>
           </div>
 

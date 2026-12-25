@@ -82,6 +82,7 @@ pub fn run() {
             create_template,
             list_templates,
             delete_template,
+            copy_template_as_baseline,
             // Reports
             generate_report,
             get_reports,

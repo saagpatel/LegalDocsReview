@@ -298,7 +298,7 @@ describe.each([
     path: "/templates",
     button: "Delete template Old lease",
     command: ["delete_template", { templateId: "t2" }],
-    says: "The template and its contract text are deleted from this app. This cannot be undone.",
+    says: "The template and its contract text are deleted from this app. A copy of it that is used as a baseline stays. This cannot be undone.",
   },
 ])("Deleting a $what", ({ path, named, button, command, says }) => {
   const deletes = () =>
@@ -405,4 +405,35 @@ it("says when the text of a deleted template stays for now", async () => {
   await press("Delete");
   await vi.waitFor(() => expect(toast.success).toHaveBeenCalled());
   expectUntilClosed(`Template deleted. ${note}`);
+});
+
+it("copies a template once as a baseline and opens the copy", async () => {
+  show("/templates", { copy_template_as_baseline: { ...doc, id: "copy" } });
+  const button = await screen.findByRole("button", {
+    name: "Use as baseline: Standard lease",
+  });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await screen.findByText("Extracted Text");
+  const copies = invoke.mock.calls.filter(
+    ([command]) => command === "copy_template_as_baseline",
+  );
+  expect(copies).toEqual([["copy_template_as_baseline", { templateId: "t1" }]]);
+  expect(invoke).toHaveBeenCalledWith("get_document", { documentId: "copy" });
+});
+
+it("stays on the page the person went to while a template is copied", async () => {
+  let done = (_: unknown) => {};
+  const copying = new Promise((resolve) => (done = resolve));
+  show("/templates", { copy_template_as_baseline: copying });
+  await press("Use as baseline: Standard lease");
+  fireEvent.click(screen.getByRole("link", { name: "Settings" }));
+  await screen.findByText("Ollama URL");
+  expect(invoke).toHaveBeenCalledWith("copy_template_as_baseline", {
+    templateId: "t1",
+  });
+  await act(async () => done({ ...doc, id: "copy" }));
+  // Longer than the answers take.
+  await act(() => new Promise((ready) => setTimeout(ready, 50)));
+  expect(screen.getByText("Ollama URL")).toBeInTheDocument();
 });
