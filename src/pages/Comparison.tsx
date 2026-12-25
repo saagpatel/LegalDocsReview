@@ -81,7 +81,9 @@ function Comparison() {
         <p className="mt-1 text-sm text-gray-600">
           Not compared: line and page breaks, the shape of quotation marks,
           dashes and ligatures, page numbers, and lines repeated at the edges of
-          the pages. The notes name every line that was left out.
+          the pages. The notes name every line that was left out. Form fields,
+          stamps, comments and words inside pictures are not in the text of a
+          PDF, so they cannot be seen here.
         </p>
       </div>
 

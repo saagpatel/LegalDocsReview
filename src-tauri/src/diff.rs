@@ -5,7 +5,7 @@
 //! that run through the pages are left out and named in the answer. Whatever cannot be compared
 //! word by word is reported whole. So nothing is ever skipped without a word.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::quote_match::{as_written, edge_lines, is_page_number, loosely, PageText};
 
@@ -84,7 +84,8 @@ pub struct Comparison {
     pub coarse: bool,
     /// The lines left out at the page edges are not the same in both contracts.
     pub edges_differ: bool,
-    /// Words broken at a line end in one contract only. Nobody can tell whether the hyphen belongs.
+    /// Words that count as the same although a hyphen at a line end, or a hidden one, is in doubt: how
+    /// they look with it ("re-sign"), both when they differ in that ("re-signed / resign-ed").
     /// First (`false`) those where it may well belong: "re-sign", or a word written so elsewhere.
     pub broken: BTreeSet<(bool, String)>,
 }
@@ -94,26 +95,92 @@ struct Word {
     /// What the alignment goes by: without case and hyphens.
     key: String,
     page: u32,
-    /// For a word put together from two halves at a line end: how it looks with the hyphen.
-    joined: Option<String>,
+    /// The word as it is written, without any hyphen.
+    letters: String,
+    /// Every hyphen, with the number of letters before it.
+    hyphens: Vec<(usize, Hyphen)>,
+    /// How the word looks with all its hyphens.
+    hyphened: String,
 }
 
-fn word(text: String, page: u32, joined: Option<String>) -> Word {
-    let key = loosely(&text);
-    Word { text, key, page, joined }
+#[derive(Clone, Copy, PartialEq)]
+enum Hyphen {
+    Sure,
+    /// It stands at a line end, where it may only break the word.
+    LineEnd,
+    /// The file has a hidden one inside a line. Some fonts show it, others do not.
+    Hidden,
 }
 
+/// `rest` is what follows after a doubtful hyphen at a line end.
+fn word(start: &str, page: u32, rest: Option<&str>) -> Word {
+    let (mut letters, mut before, mut hyphens) = (String::new(), 0, vec![]);
+    for (half, part) in [Some(start), rest].into_iter().flatten().enumerate() {
+        for (n, piece) in part.split(HIDDEN_HYPHEN).enumerate() {
+            if half + n > 0 {
+                hyphens.push((before, if n > 0 { Hyphen::Hidden } else { Hyphen::LineEnd }));
+            }
+            for c in as_written(piece).chars() {
+                if c == '-' {
+                    hyphens.push((before, Hyphen::Sure));
+                } else {
+                    letters.push(c);
+                    before += 1;
+                }
+            }
+        }
+    }
+    let whole = rest.map_or(start.to_string(), |rest| format!("{start}-{rest}"));
+    let hyphened = whole.replace(HIDDEN_HYPHEN, "-");
+    Word { key: loosely(&hyphened), text: whole.replace(HIDDEN_HYPHEN, ""), page, letters, hyphens, hyphened }
+}
+
+/// Equal when the letters are, and when each place can have as many hyphens in one as in the other:
+/// at least the sure ones, at most the doubtful ones on top.
 fn same(a: &Word, b: &Word) -> bool {
-    let (x, y) = (as_written(&a.text), as_written(&b.text));
-    x == y || ((a.joined.is_some() || b.joined.is_some()) && x.replace('-', "") == y.replace('-', ""))
+    // For each place the sure hyphens of a word and all of them, first in `a`, then in `b`.
+    let mut places: BTreeMap<usize, [(usize, usize); 2]> = BTreeMap::new();
+    for (side, word) in [a, b].into_iter().enumerate() {
+        for (place, kind) in &word.hyphens {
+            let (sure, all) = &mut places.entry(*place).or_default()[side];
+            *sure += usize::from(*kind == Hyphen::Sure);
+            *all += 1;
+        }
+    }
+    a.letters == b.letters && places.values().all(|[(least_a, most_a), (least_b, most_b)]| least_a <= most_b && least_b <= most_a)
 }
 
-/// The words of a line. A long dash stands on its own, with or without spaces around it.
+/// The words of a line. A long dash stands on its own, with or without spaces around it. A hidden
+/// hyphen counts as a hyphen or a minus unless letters stand on both sides: "12-18" is never "1218".
 fn split(line: &str) -> Vec<String> {
-    line.replace('\u{2014}', " \u{2014} ").split_whitespace().map(str::to_string).collect()
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        let in_a_word = out.ends_with(char::is_alphabetic) && chars.peek().is_some_and(|n| n.is_alphabetic());
+        out.push(if c == HIDDEN_HYPHEN && !in_a_word { '-' } else { c });
+    }
+    out.replace('\u{2014}', " \u{2014} ").split_whitespace().map(str::to_string).collect()
 }
 
-const HYPHENS: [char; 3] = ['-', '\u{2010}', '\u{00AD}'];
+/// The soft hyphen. Most programs show it only at a line end, but some fonts use it for "-".
+const HIDDEN_HYPHEN: char = '\u{00AD}';
+const HYPHENS: [char; 2] = ['-', '\u{2010}'];
+
+/// How two words that count as the same look with their hyphens, when these are not the same ones for
+/// sure. First `false` when a hyphen may well belong to its word.
+fn doubt(a: &Word, b: &Word, written: &HashSet<String>) -> Option<(bool, String)> {
+    if a.hyphens == b.hyphens {
+        return None;
+    }
+    let mut words: Vec<&Word> = [a, b].into_iter().filter(|w| w.hyphens.iter().any(|(_, kind)| *kind != Hyphen::Sure)).collect();
+    words.dedup_by_key(|w| as_written(&w.hyphened));
+    let may_belong = [a, b].iter().any(|w| w.hyphens.iter().any(|(_, kind)| *kind == Hyphen::Hidden))
+        || words.iter().any(|w| {
+            let start = w.hyphened.to_lowercase();
+            ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(&w.hyphened))
+        });
+    Some((!may_belong, words.iter().map(|w| w.hyphened.as_str()).collect::<Vec<_>>().join(" / ")))
+}
 
 /// True for a word at a line end that may go on in the next line: "main-", "and/", "12-".
 fn may_go_on(word: &str) -> bool {
@@ -157,28 +224,33 @@ fn read_words(pages: &[PageText], written: &HashSet<String>) -> (Vec<Word>, Read
             let mut line = split(line);
             if let (false, Some((head, from))) = (line.is_empty(), open.take_if(|_| !line.is_empty())) {
                 let next = &line[0];
-                let bare = head.trim_end_matches(HYPHENS);
-                let in_a_word = bare.ends_with(char::is_alphabetic) && next.starts_with(char::is_alphabetic);
-                let goes_on = in_a_word || head.ends_with('/') || (bare.ends_with(char::is_numeric) && next.starts_with(char::is_numeric));
+                // Only the last hyphen may be there for the line end.
+                let bare = head.strip_suffix(HYPHENS).unwrap_or(&head);
+                let before = bare.trim_end_matches(HYPHENS);
+                let in_a_word = before.ends_with(char::is_alphabetic) && next.starts_with(char::is_alphabetic);
+                let goes_on = in_a_word || head.ends_with('/') || (before.ends_with(char::is_numeric) && next.starts_with(char::is_numeric));
                 let known = |w: &str| written.contains(&as_written(w));
-                let (whole, hyphened) = (format!("{bare}{next}"), format!("{head}{next}"));
-                if goes_on && (known(&whole) || known(&hyphened) || !known(&head)) {
-                    let text = if in_a_word && known(&whole) { whole } else { hyphened.clone() };
-                    words.push(word(text, from, in_a_word.then_some(hyphened)));
+                let whole = format!("{bare}{next}");
+                if goes_on && (known(&whole) || known(&format!("{head}{next}")) || !known(&head)) {
+                    let mut joined = if in_a_word { word(bare, from, Some(next)) } else { word(&format!("{head}{next}"), from, None) };
+                    if in_a_word && known(&whole) {
+                        joined.text = whole.replace(HIDDEN_HYPHEN, "");
+                    }
+                    words.push(joined);
                     line.remove(0);
                 } else {
-                    words.push(word(head, from, None));
+                    words.push(word(&head, from, None));
                 }
             }
             if line.last().is_some_and(|w| may_go_on(w)) {
                 open = line.pop().map(|w| (w, page.page));
             }
-            words.extend(line.into_iter().map(|w| word(w, page.page, None)));
+            words.extend(line.iter().map(|w| word(w, page.page, None)));
         }
         read.letters.push(letters);
         read.running.push(running);
     }
-    words.extend(open.map(|(w, page)| word(w, page, None)));
+    words.extend(open.map(|(w, page)| word(&w, page, None)));
     (words, read)
 }
 
@@ -320,11 +392,8 @@ pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
         // The alignment ignores case and hyphens. A pair that differs in them is a change after all.
         let kept = step == Edit::Keep && same(&a[i], &b[j]);
         let (di, dj) = (usize::from(step != Edit::Ins), usize::from(step != Edit::Del));
-        if kept && a[i].joined.is_some() != b[j].joined.is_some() {
-            let word = a[i].joined.clone().or(b[j].joined.clone()).unwrap_or_default();
-            let start = word.to_lowercase();
-            let may_belong = ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(&word));
-            broken.insert((!may_belong, word));
+        if kept {
+            broken.extend(doubt(&a[i], &b[j], &written));
         }
         if !kept {
             match runs.last_mut() {
@@ -345,6 +414,17 @@ pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
         *balance.entry(new).or_default() -= 1;
     }
     let moved = |r: &Run| sides(r).iter().all(|s| s.is_empty() || (s.split(' ').count() >= MOVED_WORDS && balance[s] == 0));
+
+    // A moved passage is not compared word by word, but a hyphen may be as doubtful in it.
+    let mut new_places: HashMap<String, Vec<&Run>> = HashMap::new();
+    for run in runs.iter().filter(|run| run.b1 > run.b0 && moved(run)) {
+        new_places.entry(text(&b[run.b0..run.b1])).or_default().push(run);
+    }
+    for run in runs.iter().filter(|run| run.a1 > run.a0 && moved(run)) {
+        for new in new_places.get(&text(&a[run.a0..run.a1])).into_iter().flatten() {
+            broken.extend(a[run.a0..run.a1].iter().zip(&b[new.b0..new.b1]).filter_map(|(x, y)| doubt(x, y, &written)));
+        }
+    }
 
     // A moved passage is a change of its own, so that its mark never stands on another edit.
     let mut groups: Vec<Vec<Run>> = Vec::new();
@@ -413,6 +493,64 @@ mod tests {
         let b = ["3.1 The Tenant shall maintain the\n\"Premises\" in a well-kept state and\nreturn the keys and all access cards on", "the first", "day."];
         assert_eq!(changes(&a, &b), vec![]);
         assert_eq!(changes(&["The Tenant may re-sign the lease."], &["The Tenant may resign the lease."]).len(), 1, "a hyphen inside a line counts");
+    }
+
+    /// A hyphen at a line end is in doubt, but no other hyphen of the same word is.
+    #[test]
+    fn a_word_broken_at_a_line_end_is_the_same_only_if_one_form_matches() {
+        for (a, b) in [
+            ("a 1-5-year-\nterm", "a 15-year-\nterm"),
+            ("a 1-5-year-\nterm", "a 15-year-term"),
+            ("a 1-5-year-\nterm", "a 15-yearterm"),
+            ("12\u{AD}18 months", "1218 months"),
+            ("12\u{AD}\n18 months", "1218 months"),
+            ("minus \u{AD}5 percent", "minus 5 percent"),
+            ("from $5\u{AD}$10", "from $5$10"),
+            ("from 5%\u{AD}10% now", "from 5%10% now"),
+            ("12--\n5 percent", "12-5 percent"),
+            ("re--\nsign it", "resign it"),
+            ("sub\u{AD}les\u{AD}see", "sub-le-ssee"),
+        ] {
+            assert_eq!((changes(&[a], &[b]).len(), changes(&[b], &[a]).len()), (1, 1), "{a:?} / {b:?}");
+        }
+        for (a, b) in [("a 1-5-year-\nterm", "a 1-5-year-term"), ("a 1-5-year-\nterm", "a 1-5-yearterm"), ("12\u{AD}18 months", "12-18 months"), ("12--\n5 percent", "12--5 percent")] {
+            assert_eq!((changes(&[a], &[b]), changes(&[b], &[a])), (vec![], vec![]), "{a:?} / {b:?}");
+        }
+    }
+
+    #[test]
+    fn a_doubtful_hyphen_is_named_inside_a_line_and_in_a_moved_clause() {
+        let named = |a: &str, b: &str| compare(&pages(&[a]), &pages(&[b])).broken.into_iter().map(|(_, word)| word).collect::<Vec<_>>();
+        assert_eq!(named("They may re\u{AD}sign it.", "They may resign it."), ["re-sign"]);
+        assert_eq!(named("They may re\u{AD}sign it.", "They may re-sign it."), ["re-sign"]);
+        assert_eq!(named("They may re\u{AD}sign it.", "They may re-\nsign it."), ["re-sign"]);
+        assert_eq!(named("They may re-\nsign it.", "They may re-\nsign it."), [""; 0]);
+        for (a, b) in [("They re-\nsigned it.", "They resign-\ned it."), ("They re\u{AD}signed it.", "They resign\u{AD}ed it.")] {
+            assert_eq!(changes(&[a], &[b]), vec![]);
+            assert_eq!((named(a, b), named(b, a)), (vec!["re-signed / resign-ed".to_string()], vec!["resign-ed / re-signed".to_string()]), "{a:?}");
+        }
+        // Each hyphen is in doubt for itself, and where the doubt is counts too.
+        for (a, b, words) in [("They re\u{AD}sign-ed it.", "They re-sign\u{AD}ed it.", "re-sign-ed"), ("The sub\u{AD}les\u{AD}see pays.", "The sub-lessee pays.", "sub-les-see")] {
+            assert_eq!((changes(&[a], &[b]), changes(&[b], &[a])), (vec![], vec![]), "{a:?}");
+            assert_eq!((named(a, b), named(b, a)), (vec![words.to_string()], vec![words.to_string()]), "{a:?}");
+        }
+        let inside = compare(&pages(&["Any ten\u{AD}ant pays."]), &pages(&["Any tenant pays."])).broken;
+        assert_eq!(inside.into_iter().collect::<Vec<_>>(), [(false, "ten-ant".into())], "never \"probably only broken\" inside a line");
+        let (y, z) = ("1.2 The Landlord keeps the roof and the pipes in repair.", "1.3 Notices are sent in writing.");
+        let (whole, cut) = ("1.1 The Tenant may resign this lease on the first day.", "1.1 The Tenant may re-\nsign this lease on the first day.");
+        let (a, b) = ([cut, y, z].join("\n"), [y, z, whole].join("\n"));
+        let result = compare(&pages(&[&a]), &pages(&[&b]));
+        assert!(result.changes.len() == 2 && result.changes.iter().all(|c| c.moved), "{:?}", result.changes);
+        assert_eq!(named(&a, &b), ["re-sign"]);
+        assert_eq!(named(&b, &a), ["re-sign"]);
+    }
+
+    #[test]
+    fn a_word_with_very_many_hyphens_takes_no_long_time() {
+        let long = "a-".repeat(400_000) + "a";
+        let started = std::time::Instant::now();
+        assert_eq!(changes(&[&long], &[&long]), vec![]);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]
