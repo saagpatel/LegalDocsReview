@@ -1,4 +1,7 @@
+import contextlib
+import http.client
 import json
+import socket
 import tempfile
 import threading
 import time
@@ -45,16 +48,20 @@ def raw(answer: bytes):
     return lambda site: site.wfile.write(answer)
 
 
-def drip(site: Site) -> None:
-    site.send_response(200)
-    site.end_headers()
-    try:
-        for _ in range(100):
-            site.wfile.write(b"x")
-            site.wfile.flush()
-            time.sleep(0.05)
-    except OSError:
-        pass  # the visitor left, as it should
+def drip(start: bytes, rest: bytes, pause: float = 0.05):
+    """Sends `start` at once and then `rest` letter by letter."""
+
+    def answer(site: Site) -> None:
+        with contextlib.suppress(OSError):  # the visitor leaves, as it should
+            site.wfile.write(start)
+            for letter in rest:
+                time.sleep(pause)
+                site.wfile.write(bytes([letter]))
+
+    return answer
+
+
+HEAD = b"HTTP/1.1 200 OK\r\n"
 
 
 class Fetching(unittest.TestCase):
@@ -70,17 +77,15 @@ class Fetching(unittest.TestCase):
         self.fetcher = Fetcher(self.cache, CONTACT)
         self.addCleanup(self.fetcher.close)
         # Same code path, but to this computer and without the lock on the address.
-        self.base = f"http://127.0.0.1:{self.server.server_port}"
-        real = self.fetcher._open
-        self.fetcher._open = lambda request, timeout: real(self._here(request), timeout=timeout)
+        self.fetcher._connect = self.here
         for name, value in (("PAUSE_SECONDS", 0.1), ("WAIT_SECONDS", 2)):
             patch = mock.patch.object(fetch, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def _here(self, request):
-        request.full_url = request.full_url.replace("https://www.sec.gov", self.base).replace("https://efts.sec.gov", self.base)
-        return request
+    def here(self, host: str) -> http.client.HTTPConnection:
+        self.assertIn(host, fetch.HOSTS)
+        return http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=fetch.WAIT_SECONDS)
 
     def get(self, path: str) -> bytes:
         return self.fetcher.get(f"https://www.sec.gov{path}")
@@ -124,24 +129,64 @@ class Fetching(unittest.TestCase):
         self.assertEqual(self.get("/a"), b"whole")
         self.assertEqual(len(Site.asked), 3, "the half written file must not be used")
 
-    def test_large_and_slow_pages_are_given_up(self) -> None:
-        Site.answers = {"/big": page(b"x" * 200_000), "/slow": drip}
+    def test_large_pages_are_given_up(self) -> None:
+        Site.answers = {"/big": page(b"x" * 200_000)}
         with mock.patch.object(fetch, "MAX_BYTES", 100_000), self.assertRaisesRegex(Unusable, "larger") as caught:
             self.get("/big")
         self.assertTrue(caught.exception.for_good)
-        began = time.monotonic()
-        with mock.patch.object(fetch, "PAGE_SECONDS", 0.3), self.assertRaisesRegex(Unusable, "not here") as caught:
-            self.get("/slow")
-        self.assertFalse(caught.exception.for_good)
-        self.assertLess(time.monotonic() - began, 1.5)
-        self.assertEqual(self.kept(), [])
+
+    def test_one_clock_runs_for_headers_and_page(self) -> None:
+        slow = {
+            "headers": drip(HEAD, b"X-Slow: " + b"x" * 100),
+            "page": drip(HEAD + b"Content-Length: 100\r\n\r\n", b"x" * 100),
+            "chunks": drip(HEAD + b"Transfer-Encoding: chunked\r\n\r\n64\r\n", b"x" * 100),
+            "end": drip(HEAD + b"Content-Length: 5\r\n\r\nfour", b"!", pause=0.8),
+        }
+        for name, answer in slow.items():
+            self.again()
+            Site.answers = {"/a": answer, "/b": page(b"B")}
+            began = time.monotonic()
+            with self.subTest(name), mock.patch.object(fetch, "PAGE_SECONDS", 0.4):
+                with self.assertRaisesRegex(Unusable, "not here") as caught:
+                    self.get("/a")
+                self.assertLess(time.monotonic() - began, 1.0)
+            self.assertFalse(caught.exception.for_good)
+            self.assertEqual(self.kept(), [])
+
+    def test_the_clock_runs_for_the_handshake_too(self) -> None:
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            self.fetcher._connect = lambda _: fetch.Connection("127.0.0.1", silent.getsockname()[1], timeout=2)
+            began = time.monotonic()
+            with mock.patch.object(fetch, "PAGE_SECONDS", 0.3), self.assertRaisesRegex(Unusable, "not here"):
+                self.get("/a")
+            self.assertLess(time.monotonic() - began, 1.0)
+
+    def test_the_real_connection_goes_to_the_site_itself(self) -> None:
+        connection = Fetcher(self.cache / "other", CONTACT)
+        self.addCleanup(connection.close)
+        real = connection._connect("www.sec.gov")
+        self.assertIsInstance(real, fetch.Connection)
+        self.assertEqual((real.host, real.port, real.timeout), ("www.sec.gov", 443, 2))
+
+    def test_a_page_has_to_show_that_it_is_whole(self) -> None:
+        for name, answer in {
+            "no length": raw(HEAD + b"\r\nhalf of a lease"),
+            "cut between chunks": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n"),
+            "cut inside a chunk": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\nhalf"),
+        }.items():
+            Site.answers = {"/a": answer}
+            with self.subTest(name), self.assertRaises(Unusable) as caught:
+                self.get("/a")
+            self.assertFalse(caught.exception.for_good)
+            self.assertEqual(self.kept(), [])
+        Site.answers = {"/a": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n5\r\n more\r\n0\r\n\r\n")}
+        self.assertEqual(self.get("/a"), b"half more")
 
     def again(self) -> None:
         """Like a new run on the same folder."""
-        opener = self.fetcher._open
         self.fetcher.close()
         self.fetcher = Fetcher(self.cache, CONTACT)
-        self.fetcher._open = opener
+        self.fetcher._connect = self.here
         self.addCleanup(self.fetcher.close)
 
     def test_a_refusal_ends_the_whole_run(self) -> None:
@@ -162,14 +207,7 @@ class Fetching(unittest.TestCase):
     def test_a_block_notice_counts_wherever_it_stands(self) -> None:
         notice = b"<h1>Request Rate Threshold Exceeded</h1>"
 
-        def halves(site: Site) -> None:
-            site.send_response(200)
-            site.end_headers()
-            for half in (b"x" * 9000 + notice[:20], notice[20:]):
-                site.wfile.write(half)
-                site.wfile.flush()
-                time.sleep(0.05)
-
+        halves = drip(HEAD + b"Content-Length: 9999\r\n\r\n" + b"x" * 9000 + notice[:20], notice[20:], pause=0.01)
         for answer in (page(notice, 503), page(notice, 206), page(b"x" * 100_000 + notice), page(notice, 503, promised=9999), page(notice, 404), halves):
             self.again()
             Site.answers = {"/a": answer}
@@ -205,19 +243,6 @@ class Fetching(unittest.TestCase):
         self.assertEqual(self.kept(), [])
         Site.answers = {"/a": page(b"x" * 100)}
         self.assertEqual(len(self.get("/a")), 100)
-
-    def test_a_late_end_is_too_late(self) -> None:
-        def late(site: Site) -> None:
-            site.send_response(200)
-            site.end_headers()
-            site.wfile.write(b"all of it")
-            site.wfile.flush()
-            time.sleep(0.5)
-
-        Site.answers = {"/a": late}
-        with mock.patch.object(fetch, "PAGE_SECONDS", 0.2), self.assertRaisesRegex(Unusable, "not here"):
-            self.get("/a")
-        self.assertEqual(self.kept(), [])
 
     def test_calls_at_the_same_time_wait_for_each_other(self) -> None:
         Site.answers = {f"/{n}": page(b"x") for n in range(4)}
@@ -292,6 +317,15 @@ class Searching(unittest.TestCase):
         self.assertEqual((got.links, len(got.rows)), ([], 1))
         self.assertEqual(len(fetch.results(answer(hit("k.htm", "10-K"))).rows), 1)
         self.assertEqual(fetch.results(answer()).rows, ())
+
+    def test_a_search_that_did_not_finish_is_not_the_end(self) -> None:
+        for sign in ({"timed_out": True}, {"_shards": {"failed": 1}}):
+            for rows in ([], [hit("a.htm", "EX-10.1")]):
+                with self.assertRaises(Unusable) as caught:
+                    fetch.results(json.dumps({**sign, "hits": {"hits": rows}}).encode())
+                self.assertFalse(caught.exception.for_good)
+        fine = {"timed_out": False, "_shards": {"failed": 0}, "hits": {"hits": []}}
+        self.assertEqual(fetch.results(json.dumps(fine).encode()).rows, ())
 
     def test_a_changed_layout_is_an_error(self) -> None:
         for ciks in ("0000012345", [], ["x"], [None], ["1/2"], ["-5"], ["12345678901"]):

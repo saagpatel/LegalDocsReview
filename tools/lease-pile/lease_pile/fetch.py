@@ -12,11 +12,12 @@ import http.client
 import json
 import os
 import re
+import socket
+import ssl
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,8 +26,9 @@ ARCHIVE = "https://www.sec.gov/Archives/edgar/data"
 HOSTS = {"efts.sec.gov", "www.sec.gov"}
 PAUSE_SECONDS = 0.5
 WAIT_SECONDS = 30
-"""For a single answer from the network. The whole page may take longer."""
+"""For a single answer from the network."""
 PAGE_SECONDS = 120
+"""For a whole page, with everything before it."""
 MAX_BYTES = 8_000_000
 GONE = {301, 308, 404, 410}
 BLOCKED = re.compile(rb"Undeclared Automated Tool|Request Rate Threshold Exceeded", re.IGNORECASE)
@@ -45,11 +47,14 @@ class Unusable(Exception):
         """False when a later run should try again."""
 
 
-class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    """A redirect would skip the pause, and could carry the contact address to another site."""
+class Connection(http.client.HTTPSConnection):
+    """Has its socket at hand before the handshake, so that the clock can end that too."""
 
-    def redirect_request(self, *_: object, **__: object) -> None:
-        return None
+    def connect(self) -> None:
+        plain = socket.create_connection((self.host, self.port), self.timeout)
+        context = ssl.create_default_context()
+        self.sock = context.wrap_socket(plain, server_hostname=self.host, do_handshake_on_connect=False)
+        self.sock.do_handshake()
 
 
 class Fetcher:
@@ -63,7 +68,7 @@ class Fetcher:
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", contact):
             raise Refused("Set SEC_CONTACT to an email address first. The SEC asks automated visitors for one.")
         self._agent = f"lease-pile/0.1 ({contact})"
-        self._open = urllib.request.build_opener(_NoRedirects).open
+        self._connect: Callable[[str], http.client.HTTPConnection] = lambda host: Connection(host, timeout=WAIT_SECONDS)
         self._cache = cache
         cache.mkdir(parents=True, exist_ok=True)
         self._stopped: str | None = None
@@ -110,24 +115,36 @@ class Fetcher:
         if where.scheme != "https" or where.netloc not in HOSTS:
             raise ValueError(f"not an address of the SEC: {url}")
         time.sleep(max(0.0, self._last + PAUSE_SECONDS - time.monotonic()))
-        request = urllib.request.Request(url, headers={"User-Agent": self._agent})
+        late = threading.Event()
+        connection = self._connect(where.netloc)
+        # One clock for the handshake, the headers and the page: when it runs out, the socket is shut.
+        clock = threading.Timer(PAGE_SECONDS, _shut, (connection, late))
+        clock.daemon = True
+        clock.start()
         try:
-            try:
-                answer = self._open(request, timeout=WAIT_SECONDS)
-            except urllib.error.HTTPError as error:
-                answer = error
-            with answer:
-                return _page(answer)
-        except (OSError, http.client.HTTPException) as error:
+            # A redirect is an answer like any other here. Nothing follows it.
+            connection.request("GET", url.removeprefix(f"https://{where.netloc}"), headers={"User-Agent": self._agent})
+            return _page(connection.getresponse())
+        except (Unusable, OSError, http.client.HTTPException) as error:
+            if late.is_set():
+                raise Unusable(f"not here after {PAGE_SECONDS} seconds", for_good=False) from None
+            if isinstance(error, Unusable):
+                raise
             raise Unusable(f"the connection failed: {type(error).__name__}", for_good=False) from None
         finally:
+            clock.cancel()
+            connection.close()
             self._last = time.monotonic()
 
 
-Answer = http.client.HTTPResponse | urllib.error.HTTPError
+def _shut(connection: http.client.HTTPConnection, late: threading.Event) -> None:
+    late.set()
+    with contextlib.suppress(OSError):
+        if connection.sock is not None:
+            socket.socket.shutdown(connection.sock, socket.SHUT_RDWR)
 
 
-def _page(answer: Answer) -> bytes:
+def _page(answer: http.client.HTTPResponse) -> bytes:
     """The whole page of a good answer. Whatever the status, a page that says stop is obeyed."""
     status = answer.status
     if status in (403, 429):
@@ -139,15 +156,11 @@ def _page(answer: Answer) -> bytes:
     raise Unusable(f"the site answered {status}", for_good=status in GONE)
 
 
-def _read(answer: Answer) -> bytes:
-    until = time.monotonic() + PAGE_SECONDS
+def _read(answer: http.client.HTTPResponse) -> bytes:
+    promised = answer.headers.get("Content-Length")
     body = bytearray()
-    # read1 returns what has arrived, so a slow page cannot outlast the deadline.
-    # One read can wait for WAIT_SECONDS, so a page is given up that much after the deadline at most.
-    more = True
-    while more:
-        piece = answer.read1(65_536)
-        more = bool(piece)
+    # A page sent in chunks that is cut off raises an error of its own.
+    while piece := answer.read1(65_536):
         # The notice can be split between two pieces.
         seen = max(0, len(body) - 50)
         body += piece
@@ -155,11 +168,11 @@ def _read(answer: Answer) -> bytes:
             raise Refused("The site blocks this visitor. Check SEC_CONTACT, and try again later.")
         if len(body) > MAX_BYTES:
             raise Unusable(f"larger than {MAX_BYTES:,} bytes", for_good=True)
-        if time.monotonic() > until:
-            raise Unusable(f"not here after {PAGE_SECONDS} seconds", for_good=False)
-    promised = answer.headers.get("Content-Length")
-    if promised is not None and promised.strip() != str(len(body)):
-        raise Unusable(f"cut off after {len(body):,} of {promised} bytes", for_good=False)
+    if not answer.chunked:
+        if promised is None:
+            raise Unusable("the site does not say how long the page is, so it may be cut off", for_good=False)
+        if promised.strip() != str(len(body)):
+            raise Unusable(f"cut off after {len(body):,} of {promised} bytes", for_good=False)
     return bytes(body)
 
 
@@ -183,7 +196,10 @@ def results(answer: bytes) -> Results:
     of an empty list.
     """
     try:
-        found = json.loads(answer)["hits"]["hits"]
+        whole = json.loads(answer)
+        if whole.get("timed_out") or whole.get("_shards", {}).get("failed"):
+            raise Unusable("the search did not finish, so results are missing", for_good=False)
+        found = whole["hits"]["hits"]
         if not isinstance(found, list):
             raise TypeError("the hits are not a list")
         links, kinds = [], []
