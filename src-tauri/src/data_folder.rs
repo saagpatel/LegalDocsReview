@@ -84,13 +84,18 @@ mod unix {
             plain(name, open_in(&self.0, name, libc::O_RDONLY, 0)?)
         }
 
+        /// Whether a plain file has this name. A link is none.
+        fn has_file(&self, name: &str) -> io::Result<bool> {
+            Ok(look(&self.0, &CString::new(name)?, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT == libc::S_IFREG)
+        }
+
         /// Removes a plain file. If a link takes its place right after the look, at most the link
         /// itself is removed, and never what it leads to.
         pub fn remove(&self, name: &str) -> io::Result<()> {
-            let name = CString::new(name)?;
-            if look(&self.0, &name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT != libc::S_IFREG {
+            if !self.has_file(name)? {
                 return Err(io::Error::other("there is a link, a folder or something else in its place"));
             }
+            let name = CString::new(name)?;
             // SAFETY: the folder stays open and the name lives through the call.
             checked(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
         }
@@ -155,6 +160,14 @@ mod unix {
                 return Err(io::Error::other("the path is not one that this app gives its files"));
             }
             self.folder(folder)?.remove(name)
+        }
+
+        /// This folder of the open one, if a plain file there has the name of a file that is stored under
+        /// another path. That does not make it the same file.
+        pub fn with_same_name(&self, folder: &str, stored: &Path) -> Option<PathBuf> {
+            let (name, here) = (stored.file_name()?.to_str()?, self.path.join(folder));
+            let is_there = self.folder(folder).and_then(|open| open.has_file(name)).unwrap_or(false);
+            (is_there && here.join(name).as_os_str() != stored.as_os_str()).then_some(here)
         }
 
         /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
@@ -232,6 +245,10 @@ impl DataFolder {
 
     pub fn remove(&self, _folder: &str, stored: &Path) -> io::Result<()> {
         std::fs::remove_file(stored)
+    }
+
+    pub fn with_same_name(&self, _folder: &str, _stored: &Path) -> Option<PathBuf> {
+        None
     }
 
     pub fn is_in_place(&self) -> io::Result<bool> {
