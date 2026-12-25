@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { getClauseChecks } from "@/lib/commands";
 import { useStatus } from "@/components/Status";
 import type { ClauseChecks, ExtractedClause } from "@/types";
@@ -42,6 +48,12 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
       current = false;
     };
   }, [extractionId]);
+
+  // Beside the contract the list is half as wide and its rows are taller, so the clicked one can
+  // slide out of the window. It comes back before the highlight is looked for.
+  useLayoutEffect(() => {
+    if (!shown?.focus) opener.current?.scrollIntoView?.({ block: "nearest" });
+  }, [shown]);
 
   const close = useCallback(() => {
     setShown(null);

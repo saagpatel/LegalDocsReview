@@ -114,7 +114,7 @@ fn may_go_on(word: &str) -> bool {
 
 /// The words of a contract, and what was left out.
 fn read_words(pages: &[PageText]) -> (Vec<Word>, Read) {
-    let edges = edge_lines(&pages.iter().map(|p| p.text).collect::<Vec<_>>());
+    let edges = edge_lines(&pages.iter().map(|p| p.text).collect::<Vec<_>>(), true);
     let (mut words, mut read): (Vec<Word>, Read) = Default::default();
     // The last word of a line that may go on in the next one, and its page.
     let mut open: Option<(String, u32)> = None;

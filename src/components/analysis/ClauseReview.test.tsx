@@ -107,23 +107,22 @@ describe("ClauseReview", () => {
   });
 
   it.each([
-    [true, "Rent", [{ block: "nearest" }]],
-    [false, "Rent", undefined],
-    [false, "Show in the contract", [{ block: "center" }]],
+    [true, "Rent", ["BUTTON nearest", "MARK nearest"]],
+    [false, "Rent", ["BUTTON nearest"]],
+    [false, "Show in the contract", ["BUTTON nearest", "MARK center"]],
   ])(
-    "brings the highlight into the window (wide: %s, click: %s)",
-    async (matches, click, call) => {
-      const scroll = vi.fn();
-      Element.prototype.scrollIntoView = scroll;
+    "keeps the clause, then the highlight in the window (wide: %s, click: %s)",
+    async (matches, click, expected) => {
+      const calls: string[] = [];
+      Element.prototype.scrollIntoView = function (options) {
+        calls.push(`${this.tagName} ${(options as { block: string }).block}`);
+      };
       vi.stubGlobal("matchMedia", () => ({ matches }));
       render(<ClauseReview clauses={clauses} extractionId="e1" />);
-      const rent = await row(/Rent.*In the contract/);
-      fireEvent.click(rent);
+      fireEvent.click(await row(/Rent.*In the contract/));
       if (click !== "Rent")
         fireEvent.click(screen.getByRole("button", { name: click }));
-      expect(scroll.mock.lastCall).toEqual(call);
-      if (call)
-        expect(scroll.mock.contexts).toContain(document.querySelector("mark"));
+      expect(calls).toEqual(expected);
       vi.unstubAllGlobals();
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
     },
