@@ -9,7 +9,6 @@ import contextlib
 import fcntl
 import hashlib
 import http.client
-import json
 import os
 import re
 import socket
@@ -18,17 +17,16 @@ import threading
 import time
 import urllib.parse
 from collections.abc import Callable
-from dataclasses import dataclass
 from pathlib import Path
 
 SEARCH = "https://efts.sec.gov/LATEST/search-index"
-ARCHIVE = "https://www.sec.gov/Archives/edgar/data"
 HOSTS = {"efts.sec.gov", "www.sec.gov"}
 PAUSE_SECONDS = 0.5
 WAIT_SECONDS = 30
 """For a single answer from the network."""
 PAGE_SECONDS = 120
-"""For a whole page with its headers and the handshake. Looking up the name and connecting come on top."""
+"""For a whole page, connecting included. Looking up the name and connecting cannot be cut short,
+but a page that is late because of them is given up as well."""
 MAX_BYTES = 8_000_000
 GONE = {301, 308, 404, 410}
 BLOCKED = re.compile(rb"Undeclared\s+Automated\s+Tool|Request\s+Rate\s+Threshold\s+Exceeded", re.IGNORECASE)
@@ -205,71 +203,24 @@ def _read(answer: http.client.HTTPResponse) -> bytes:
             raise Refused("The site blocks this visitor. Check SEC_CONTACT, and try again later.")
         if len(body) > MAX_BYTES:
             raise Unusable(f"larger than {MAX_BYTES:,} bytes", for_good=True)
-    if not body:
-        raise Unusable("the page is empty", for_good=False)
-    if answer.headers.get("Content-Encoding", "identity").strip().lower() != "identity":
-        raise Unusable("the page is packed, which nobody asked for", for_good=False)
-    lengths = answer.headers.get_all("Content-Length") or []
-    if answer.chunked and not lengths:
-        return bytes(body)
-    if answer.chunked or len(lengths) != 1:
-        raise Unusable("the site does not say clearly how long the page is, so it may be cut off", for_good=False)
-    if lengths[0].strip() != str(len(body)):
-        raise Unusable(f"cut off after {len(body):,} of {lengths[0]} bytes", for_good=False)
+    _check_whole(answer, len(body))
     return bytes(body)
 
 
-def search_url(page: int) -> str:
-    query = {"q": '"office lease" "premises" "landlord"', "forms": "8-K,10-Q,10-K,S-1", "from": page * 100}
-    return f"{SEARCH}?{urllib.parse.urlencode(query)}"
+def _check_whole(answer: http.client.HTTPResponse, size: int) -> None:
+    """Only two kinds of answers show that nothing is missing: one length that fits, or chunks to the last one."""
 
+    def values(name: str) -> list[str]:
+        return [value.strip().lower() for line in answer.headers.get_all(name) or [] for value in line.split(",")]
 
-@dataclass(frozen=True)
-class Results:
-    links: list[tuple[str, str]]
-    """Address and title of each exhibit that can be a contract."""
-    rows: tuple[str, ...]
-    """What the search found in all. Empty only at the end of the results."""
-
-
-def results(answer: bytes, page: int = 0) -> Results:
-    """The search results on the page with this number.
-
-    Their layout is not documented, so anything unexpected is an error instead
-    of an empty list.
-    """
-    try:
-        whole = json.loads(answer)
-        if whole.get("timed_out") or whole.get("_shards", {}).get("failed"):
-            raise Unusable("the search did not finish, so results are missing", for_good=False)
-        found = whole["hits"]["hits"]
-        if not isinstance(found, list):
-            raise TypeError("the hits are not a list")
-        total = whole["hits"].get("total") or {}
-        if not found and total.get("value", 0) > page * 100:
-            raise Unusable("the search found more than it sent", for_good=False)
-        links, kinds = [], []
-        for hit in found:
-            source = hit["_source"]
-            if not isinstance(hit["_id"], str) or not isinstance(source["file_type"], str):
-                raise TypeError("a row is not made of texts")
-            accession, name = hit["_id"].split(":", 1)
-            if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", accession, re.ASCII):
-                raise ValueError("a filing number does not look like one")
-            kinds.append(source["file_type"].upper())
-            if not re.fullmatch(r"EX-10(\.\d+)?", kinds[-1]):
-                continue
-            if not re.fullmatch(r"[\w.-]+\.html?", name, re.IGNORECASE | re.ASCII):
-                continue
-            title = source.get("file_description") or source["file_type"]
-            if not isinstance(title, str):
-                raise TypeError("a title is not a text")
-            ciks = source["ciks"]
-            if not isinstance(ciks, list) or not re.fullmatch(r"\d{1,10}", str(ciks[0]), re.ASCII):
-                raise ValueError("a company number does not look like one")
-            links.append((f"{ARCHIVE}/{int(ciks[0])}/{accession.replace('-', '')}/{name}", title))
-        if found and not any(re.match(r"EX-\d|\d+-[KQ]|S-\d", kind) for kind in kinds):
-            raise ValueError(f"no known form or exhibit among {len(found)} results")
-        return Results(links, tuple(str(hit["_id"]) for hit in found))
-    except (AttributeError, KeyError, TypeError, ValueError, IndexError, RecursionError) as error:
-        raise ValueError(f"The search results no longer look the way this expects: {error!r}") from error
+    if size == 0:
+        raise Unusable("the page is empty", for_good=False)
+    if values("Content-Range"):
+        raise Unusable("the site sent a part of the page", for_good=False)
+    if values("Content-Encoding") not in ([], ["identity"]):
+        raise Unusable("the page is packed, which nobody asked for", for_good=False)
+    framing = (values("Transfer-Encoding"), values("Content-Length"))
+    if framing == (["chunked"], []):
+        return
+    if framing != ([], [str(size)]):
+        raise Unusable(f"{size:,} bytes came, and the site does not show that this is all", for_good=False)

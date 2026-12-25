@@ -1,7 +1,6 @@
 import contextlib
 import gc
 import http.client
-import json
 import socket
 import ssl
 import tempfile
@@ -104,7 +103,7 @@ class Fetching(unittest.TestCase):
         self.assertGreaterEqual(second - first, 0.09)
 
     def test_a_search_is_made_every_time(self) -> None:
-        url = fetch.search_url(0)
+        url = f"{fetch.SEARCH}?q=lease"
         path = url.removeprefix("https://efts.sec.gov")
         for found in (b"old", b"new"):
             Site.answers = {path: page(found)}
@@ -122,7 +121,7 @@ class Fetching(unittest.TestCase):
 
     def test_only_whole_pages_are_kept(self) -> None:
         Site.answers = {"/a": page(b"x" * 300, promised=1000)}
-        with self.assertRaisesRegex(Unusable, "300 of 1000") as caught:
+        with self.assertRaisesRegex(Unusable, "300 bytes came") as caught:
             self.get("/a")
         self.assertFalse(caught.exception.for_good)
         self.assertEqual(self.kept(), [])
@@ -227,6 +226,10 @@ class Fetching(unittest.TestCase):
             "length and chunks": raw(HEAD + b"Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n0\r\n\r\n"),
             "two lengths": raw(HEAD + b"Content-Length: 4\r\nContent-Length: 9\r\n\r\nhalf"),
             "packed": page(b"half", **{"Content-Encoding": "gzip"}),
+            "packed in the second line": raw(HEAD + b"Content-Encoding: identity\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nhalf"),
+            "packed on the way": raw(HEAD + b"Transfer-Encoding: gzip\r\nContent-Length: 4\r\n\r\nhalf"),
+            "packed and in chunks": raw(HEAD + b"Transfer-Encoding: gzip, chunked\r\n\r\n4\r\nhalf\r\n0\r\n\r\n"),
+            "a part": page(b"half", **{"Content-Range": "bytes 0-3/100"}),
             "cut between chunks": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n"),
             "cut inside a chunk": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\nhalf"),
         }.items():
@@ -351,68 +354,6 @@ class Fetching(unittest.TestCase):
 
     def test_the_documented_pace(self) -> None:
         self.assertEqual(LIMITS, (0.5, 30, 120, 8_000_000))
-
-
-def hit(name: str, kind: str) -> dict:
-    source = {"file_type": kind, "ciks": ["0000012345"], "file_description": "OFFICE LEASE"}
-    return {"_id": f"0001234567-20-000123:{name}", "_source": source}
-
-
-def answer(*rows: dict) -> bytes:
-    return json.dumps({"hits": {"hits": rows}}).encode()
-
-
-class Searching(unittest.TestCase):
-    def test_contracts_become_links(self) -> None:
-        got = fetch.results(answer(hit("a.htm", "EX-10.2"), hit("b.pdf", "EX-10.3"), hit("c.htm", "EX-99"), hit("../d.htm", "EX-10"), hit("leas\u00e9.htm", "EX-10"), hit("x.htm", "EX-101.INS")))
-        self.assertEqual(got.links, [(f"{fetch.ARCHIVE}/12345/000123456720000123/a.htm", "OFFICE LEASE")])
-        self.assertEqual(len(got.rows), 6)
-
-    def test_a_page_without_contracts_is_not_the_end(self) -> None:
-        got = fetch.results(answer(hit("c.htm", "EX-99.1")))
-        self.assertEqual((got.links, len(got.rows)), ([], 1))
-        self.assertEqual(len(fetch.results(answer(hit("k.htm", "10-K"))).rows), 1)
-        self.assertEqual(fetch.results(answer()).rows, ())
-
-    def test_a_search_that_did_not_finish_is_not_the_end(self) -> None:
-        for sign in ({"timed_out": True}, {"_shards": {"failed": 1}}):
-            for rows in ([], [hit("a.htm", "EX-10.1")]):
-                with self.assertRaises(Unusable) as caught:
-                    fetch.results(json.dumps({**sign, "hits": {"hits": rows}}).encode())
-                self.assertFalse(caught.exception.for_good)
-        fine = {"timed_out": False, "_shards": {"failed": 0}, "hits": {"hits": []}}
-        self.assertEqual(fetch.results(json.dumps(fine).encode()).rows, ())
-
-    def test_fewer_results_than_announced_are_not_the_end(self) -> None:
-        def empty(total: int) -> bytes:
-            return json.dumps({"hits": {"total": {"value": total}, "hits": []}}).encode()
-
-        with self.assertRaisesRegex(Unusable, "more than it sent"):
-            fetch.results(empty(500))
-        with self.assertRaises(Unusable):
-            fetch.results(empty(201), page=2)
-        for total, number in ((0, 0), (200, 2), (150, 3)):
-            self.assertEqual(fetch.results(empty(total), page=number).rows, ())
-
-    def test_a_changed_layout_is_an_error(self) -> None:
-        for ciks in ("0000012345", [], ["x"], [None], ["1/2"], ["-5"], ["12345678901"]):
-            row = hit("a.htm", "EX-10")
-            row["_source"]["ciks"] = ciks
-            with self.assertRaises(ValueError):
-                fetch.results(answer(row))
-        for name, value in (("file_type", ["EX-10.1"]), ("file_type", None), ("_id", "a/b:y.htm"), ("_id", "0001234567-20-000123")):
-            row = hit("a.htm", "EX-10.1")
-            (row if name == "_id" else row["_source"])[name] = value
-            with self.assertRaises(ValueError):
-                fetch.results(answer(hit("k.htm", "10-K"), row))
-        number = {"_id": 7, "_source": {"file_type": "EX-10", "ciks": ["1"]}}
-        for changed in (b"<html>", b"[" * 200_000, b"[]", answer({**hit("a.htm", "EX-10"), "_source": {**hit("a.htm", "EX-10")["_source"], "file_description": ["A"]}}), b"{}", b'{"hits": {"hits": {}}}', answer({"_id": "x"}), answer(number), answer(hit("a.htm", "Exhibit 10.1"))):
-            with self.assertRaises(ValueError):
-                fetch.results(changed)
-
-    def test_each_page_starts_where_the_last_one_ended(self) -> None:
-        self.assertIn("from=0", fetch.search_url(0))
-        self.assertIn("from=200", fetch.search_url(2))
 
 
 if __name__ == "__main__":
