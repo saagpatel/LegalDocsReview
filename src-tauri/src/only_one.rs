@@ -13,12 +13,20 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::error::AppError;
 
-/// The lock. It is part of the open database, so nobody can have one without the other.
+/// The file that is locked.
+const LOCK: &str = "in-use.lock";
+
+/// The lock and the folder it is in. They are part of the open database, so nobody can have one
+/// without the other.
 #[derive(Debug)]
-pub struct InUse(#[allow(dead_code)] File);
+pub struct InUse {
+    _lock: File,
+    _folder: DataFolder,
+}
 
 /// Why this copy of the app does not start. The words are for the person.
 #[derive(Debug, thiserror::Error)]
@@ -44,11 +52,12 @@ pub fn open(app_data: &Path) -> Result<Database, Refused> {
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
-    let file = File::options().create(true).truncate(false).write(true).open(app_data.join("in-use.lock"))?;
+    let folder = DataFolder::open(app_data)?;
+    let file = folder.open_or_create(LOCK)?;
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
-            Ok(()) => return Ok(InUse(file)),
+            Ok(()) => return Ok(InUse { _lock: file, _folder: folder }),
             Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
@@ -89,6 +98,8 @@ impl Drop for EndsTheApp {
 mod tests {
     use super::*;
     use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
     use std::process::{Command, Stdio};
 
     const FOLDER: &str = "LEGAL_DOCS_TEST_FOLDER";
@@ -132,6 +143,76 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let _first = open(&link).unwrap();
         assert!(matches!(open(&folder), Err(Refused::AlreadyOpen)));
+    }
+
+    /// So that a group can share the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_lock_has_the_rights_of_any_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("usual"), "").unwrap();
+        drop(open(dir.path()).unwrap());
+        let [new, usual] = [LOCK, "usual"].map(|name| fs::metadata(dir.path().join(name)).unwrap().permissions().mode());
+        assert_eq!(new, usual);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_may_not_be_listed_and_a_lock_that_may_not_be_read_are_enough() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let rights = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        drop(open(dir.path()).unwrap());
+        fs::set_permissions(dir.path().join(LOCK), fs::Permissions::from_mode(0o200)).unwrap();
+        rights(0o300);
+        let opened = open(dir.path()).map(drop);
+        rights(0o700);
+        opened.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_lock_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, target) = (dir.path().join(LOCK), dir.path().join("nothing there"));
+        symlink(&target, own).unwrap();
+        let refused = open(dir.path()).err().unwrap().to_string();
+        assert!(refused.contains("in-use.lock is a link"), "{refused}");
+        assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_lock_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = std::ffi::CString::new(dir.path().join("in-use.lock").to_str().unwrap()).unwrap();
+        use std::os::unix::fs::OpenOptionsExt;
+        // SAFETY: `pipe` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let (done, ended) = std::sync::mpsc::channel();
+        let folder = dir.path().to_path_buf();
+        thread::spawn(move || done.send(matches!(open(&folder), Err(Refused::Failed(_)))));
+        assert_eq!(ended.recv_timeout(Duration::from_secs(10)), Ok(true));
+        // Also when somebody reads there, and before anybody tries to lock it, which some systems refuse
+        // for a pipe and others do not.
+        let _reader = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(dir.path().join(LOCK)).unwrap();
+        let error = DataFolder::open(dir.path()).unwrap().open_or_create("in-use.lock").unwrap_err();
+        assert!(error.to_string().contains("not a file"), "{error}");
+        assert!(!has_database(dir.path()));
+    }
+
+    /// The disks of a Mac take no such name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_whose_name_is_not_utf_8_opens() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"data \xff"));
+        fs::create_dir(&folder).unwrap();
+        symlink(&folder, dir.path().join("link")).unwrap();
+        drop(open(&dir.path().join("link")).unwrap());
+        assert!(has_database(&folder));
     }
 
     #[test]
