@@ -6,6 +6,7 @@
 //! `None` stands for everything else, also where nothing may be missing at all.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use pdf_extract::content::Content;
 use pdf_extract::{Dictionary, Document, Object, ObjectId, Stream};
@@ -16,7 +17,10 @@ const PLAIN: [&str; 53] = [
     "CS", "cs", "SC", "sc", "G", "g", "RG", "rg", "K", "k", "sh", "BT", "ET", "Tc", "Tw", "Tz", "TL", "Ts", "Td", "TD", "Tm", "T*", "BMC", "EMC", "BX", "EX",
 ];
 
-pub(super) fn page(doc: &Document, page: ObjectId) -> Option<()> {
+/// The fonts of a document that were looked at, so that a big letter table is read only once.
+pub(super) type Fonts = HashMap<ObjectId, Option<Rc<Font>>>;
+
+pub(super) fn page(doc: &Document, page: ObjectId, fonts: &mut Fonts) -> Option<()> {
     let page_entries = doc.get_dictionary(page).ok()?;
     let Ok(contents) = page_entries.get(b"Contents") else { return Some(()) };
     match doc.dereference(contents).ok()?.1 {
@@ -30,29 +34,33 @@ pub(super) fn page(doc: &Document, page: ObjectId) -> Option<()> {
         }
         node = dictionary(doc, node, b"Parent")?;
     };
-    walk(doc, &doc.get_page_content(page).ok()?, resources)
+    walk(doc, &doc.get_page_content(page).ok()?, resources, fonts)
 }
 
-fn walk(doc: &Document, content: &[u8], resources: &Dictionary) -> Option<()> {
+fn walk(doc: &Document, content: &[u8], resources: &Dictionary, fonts: &mut Fonts) -> Option<()> {
     // The library stops at the first thing it cannot read, and keeps what it has.
     const END: &str = "LdrEnd";
+    if content.windows(END.len()).any(|word| word == END.as_bytes()) {
+        return None;
+    }
     let mut operations = Content::decode(&[content, b"\n", END.as_bytes()].concat()).ok()?.operations;
     let last = operations.pop()?;
     if last.operator != END || !last.operands.is_empty() {
         return None;
     }
-    let mut fonts: HashMap<&[u8], Font> = HashMap::new();
-    let (mut font, mut saved) = (None, vec![]);
+    let (mut font, mut saved): (Option<Rc<Font>>, _) = (None, vec![]);
     for operation in &operations {
-        let show = |codes: &[u8]| fonts.get(font?)?.explains(codes).then_some(());
+        let show = |codes: &[u8]| font.as_ref()?.explains(codes).then_some(());
         match (operation.operator.as_str(), operation.operands.as_slice()) {
-            ("q", []) => saved.push(font),
+            ("q", []) => saved.push(font.clone()),
             ("Q", []) => font = saved.pop()?,
             ("Tf", [Object::Name(name), _]) => {
-                if !fonts.contains_key(name.as_slice()) {
-                    fonts.insert(name, Font::new(doc, dictionary(doc, dictionary(doc, resources, b"Font")?, name)?)?);
-                }
-                font = Some(name.as_slice());
+                let (id, found) = doc.dereference(dictionary(doc, resources, b"Font")?.get(name).ok()?).ok()?;
+                let new = || Font::new(doc, found.as_dict().ok()?).map(Rc::new);
+                font = match id {
+                    Some(id) => fonts.entry(id).or_insert_with(new).clone(),
+                    None => new(),
+                };
             }
             ("Tj", [Object::String(codes, _)]) => show(codes)?,
             ("TJ", [Object::Array(items)]) => {
@@ -66,7 +74,7 @@ fn walk(doc: &Document, content: &[u8], resources: &Dictionary) -> Option<()> {
             }
             // The others show no letters, such as those behind a scan.
             ("Tr", [Object::Integer(0..=2)]) => {}
-            ("Do", [Object::Name(name)]) => drawing(doc, dictionary(doc, resources, b"XObject")?.get(name).ok()?, resources)?,
+            ("Do", [Object::Name(name)]) => drawing(doc, dictionary(doc, resources, b"XObject")?.get(name).ok()?, resources, fonts)?,
             ("gs", [Object::Name(name)]) => {
                 // A mask may hold text, and a font set here is not noticed by the library.
                 let state = dictionary(doc, dictionary(doc, resources, b"ExtGState")?, name)?;
@@ -83,20 +91,24 @@ fn walk(doc: &Document, content: &[u8], resources: &Dictionary) -> Option<()> {
     Some(())
 }
 
-fn drawing(doc: &Document, object: &Object, resources: &Dictionary) -> Option<()> {
+fn drawing(doc: &Document, object: &Object, resources: &Dictionary, fonts: &mut Fonts) -> Option<()> {
     let object = stream(doc, object)?;
     if object.dict.has(b"OC") {
         return None;
     }
     match object.dict.get(b"Subtype").ok()?.as_name().ok()? {
-        b"Image" => Some(()),
+        // The library takes the bytes of a picture for commands too, and could read text where none is.
+        b"Image" => {
+            let commands = Content::decode(&object.content).ok()?.operations;
+            (!commands.iter().any(|command| matches!(command.operator.as_str(), "Tj" | "TJ" | "Do"))).then_some(())
+        }
         // One that holds itself has ended the library's own reading before.
-        b"Form" => walk(doc, &whole(object)?, dictionary(doc, &object.dict, b"Resources").unwrap_or(resources)),
+        b"Form" => walk(doc, &whole(object)?, dictionary(doc, &object.dict, b"Resources").unwrap_or(resources), fonts),
         _ => None,
     }
 }
 
-struct Font {
+pub(super) struct Font {
     /// The letters of a code in UTF-16, as the file's own table gives them.
     table: HashMap<u32, Vec<u8>>,
     /// Codes that are not in the table have the letters of an encoding that every reader knows.
@@ -118,7 +130,7 @@ impl Font {
                 // A font with signs of its own does not go by the encoding.
                 let own_signs = match font.get(b"FontDescriptor") {
                     Ok(_) => dictionary(doc, font, b"FontDescriptor")?.get(b"Flags").ok()?.as_i64().ok()? & 4 != 0,
-                    Err(_) => false,
+                    Err(_) => [b"Symbol".as_slice(), b"ZapfDingbats"].iter().any(|own| name(b"BaseFont").is_none_or(|font| font.ends_with(own))),
                 };
                 let standard = !own_signs && matches!(name(b"Encoding"), Some(b"WinAnsiEncoding" | b"MacRomanEncoding"));
                 Some(Font { table, standard, wide: false })
@@ -147,11 +159,12 @@ fn is_told(letters: &[u8]) -> bool {
     String::from_utf16(&units).is_ok_and(|letters| !letters.is_empty() && !letters.contains(odd))
 }
 
-/// The bytes of a stream, when all of them are there. The library keeps what it has of a damaged one, so
+/// The bytes of a stream, when all of them are there. The length of one that is not packed must have been
+/// known at once: with a position left the library cut it out later, or not at all. The library keeps what it has of a damaged one, so
 /// the checksum behind the packed bytes must fit. Only one way of packing has it, the usual one.
 fn whole(stream: &Stream) -> Option<Vec<u8>> {
     if !stream.dict.has(b"Filter") {
-        return Some(stream.content.clone());
+        return stream.start_position.is_none().then(|| stream.content.clone());
     }
     // The library leaves out some of the ways to unpack that stand here.
     if stream.dict.has(b"DecodeParms") {
@@ -191,7 +204,7 @@ mod tests {
     }
 
     fn is_known(doc: &Document) -> bool {
-        page(doc, doc.get_pages()[&1]).is_some()
+        page(doc, doc.get_pages()[&1], &mut Fonts::new()).is_some()
     }
 
     fn a_stream(entries: &str, content: &str) -> String {
@@ -200,12 +213,13 @@ mod tests {
 
     #[test]
     fn only_commands_that_are_read_are_vouched_for() {
-        let resources = "/XObject << /Form 6 0 R /Quote 7 0 R /Layer 8 0 R /Image 9 0 R >> /ExtGState << /Plain << /ca 1 /SMask /None >> /Mask << /SMask << /G 7 0 R >> >> /Font << /Font [3 0 R 9] >> >>";
+        let resources = "/XObject << /Form 6 0 R /Quote 7 0 R /Layer 8 0 R /Image 9 0 R /Words 10 0 R >> /ExtGState << /Plain << /ca 1 /SMask /None >> /Mask << /SMask << /G 7 0 R >> >> /Font << /Font [3 0 R 9] >> >>";
         let objects = [
             a_stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", "BT /F1 9 Tf (1,450) Tj ET"),
             a_stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9]", "BT /F1 9 Tf (1,450) ' ET"),
             a_stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /OC << >>", "BT /F1 9 Tf (1,450) Tj ET"),
             a_stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", "x"),
+            a_stream("/Type /XObject /Subtype /Image /Width 9 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", "(1,450) Tj"),
         ];
         let known = |content: &str| is_known(&with(resources, content, &objects));
         for content in [
@@ -231,6 +245,8 @@ mod tests {
             "/Quote Do",
             "/Layer Do",
             "/Gone Do",
+            "/Words Do",
+            "LdrEnd \u{1} BT /F1 9 Tf (1,450) Tj ET",
             "/Mask gs",
             "/Font gs",
             "Q BT /F1 9 Tf (1,450) Tj ET",
@@ -243,11 +259,11 @@ mod tests {
     fn only_letters_that_the_font_explains_are_vouched_for() {
         let table = |entries: &str| a_stream("", &format!("/CIDInit /ProcSet findresource begin begincmap {entries} endcmap end"));
         let known = |font: &str, content: &str, table: &str| {
-            let font = format!("/XObject << >> /Font << /F2 << /Type /Font /BaseFont /Odd {font} >> /F1 3 0 R >>");
+            let font = format!("/XObject << >> /Font << /F2 << /Type /Font {font} >> /F1 3 0 R >>");
             is_known(&with(&font, &format!("BT /F2 9 Tf {content} Tj ET"), &[table.to_string()]))
         };
-        let simple = |rest: &str| format!("/Subtype /TrueType /FirstChar 65 /LastChar 66 /Widths [500 500] {rest}");
-        let wide = |rest: &str| format!("/Subtype /Type0 /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 >>] {rest}");
+        let simple = |rest: &str| format!("/BaseFont /Odd /Subtype /TrueType /FirstChar 65 /LastChar 66 /Widths [500 500] {rest}");
+        let wide = |rest: &str| format!("/BaseFont /Odd /Subtype /Type0 /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 >>] {rest}");
         let both = table("2 beginbfchar <41> <0031> <42> <0039> endbfchar");
         let one = table("1 beginbfchar <41> <0031> endbfchar");
         let own_range = table("2 beginbfchar <41> <0031> <42> <F731> endbfchar");
@@ -278,6 +294,8 @@ mod tests {
             (simple("/ToUnicode 6 0 R /Encoding << /Differences [65 /g1 /g2] >>"), "(AB)", &one),
             (simple("/Encoding << /Differences [65 /g1 /g2] >>"), "(AB)", &one),
             (simple(""), "(AB)", &one),
+            (simple("/Encoding /WinAnsiEncoding").replace("/Subtype", "/BaseFont /AAAAAA+Symbol /Subtype"), "(AB)", &one),
+            (simple("/Encoding /WinAnsiEncoding").replace("/Subtype", "/BaseFont /ZapfDingbats /Subtype"), "(AB)", &one),
             (simple("/Encoding /WinAnsiEncoding"), "(A\\001)", &one),
             (simple("/Encoding /MacRomanEncoding"), "(A\\177)", &one),
             (simple(&format!("/Encoding /WinAnsiEncoding {signs}")), "(AB)", &one),
@@ -288,6 +306,24 @@ mod tests {
             (wide("/Encoding 6 0 R /ToUnicode 6 0 R"), "<00010002>", &two_bytes),
         ] {
             assert!(!known(&font, content, table), "{font} {content} {table}");
+        }
+    }
+
+    #[test]
+    fn a_font_is_looked_at_once_for_all_pages() {
+        let doc = Document::load_mem(&build_pdf_edited(&[vec!["One".to_string()], vec!["Two".to_string()]], |_| {})).unwrap();
+        let mut fonts = Fonts::new();
+        for (_, id) in doc.get_pages() {
+            page(&doc, id, &mut fonts).unwrap();
+        }
+        assert_eq!(fonts.keys().collect::<Vec<_>>(), [&(3, 0)]);
+    }
+
+    #[test]
+    fn an_unpacked_stream_needs_its_length() {
+        for (length, known) in [("/Length", true), ("/Lengte", false)] {
+            let pdf = build_pdf_edited(&[vec!["Rent 1,450".to_string()]], |all| all[4] = all[4].replace("/Length", length));
+            assert_eq!(is_known(&Document::load_mem(&pdf).unwrap()), known, "{length}");
         }
     }
 

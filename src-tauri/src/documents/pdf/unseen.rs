@@ -19,13 +19,14 @@ pub struct Unseen {
 /// `doc` holds the pages that were read, in the same order.
 pub(super) fn look(doc: &Document) -> Unseen {
     let mut unseen = Unseen::default();
+    let mut fonts = content::Fonts::new();
     let as_a_whole = has_one_version(doc) && has_no_xfa(doc) == Some(true);
     for (number, page) in doc.get_pages() {
         let on_top = has_something_on_top(doc, page);
         if on_top == Some(true) {
             unseen.on_top.push(number as i32);
         }
-        if on_top.is_none() || !as_a_whole || content::page(doc, page).is_none() {
+        if on_top.is_none() || !as_a_whole || content::page(doc, page, &mut fonts).is_none() {
             unseen.unsure.push(number as i32);
         }
     }
