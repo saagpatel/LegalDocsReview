@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Laptop, Send } from "lucide-react";
 import outbound from "@/lib/outbound.json";
 import { describePrivacy } from "@/lib/privacy";
@@ -29,6 +30,16 @@ function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
   const leaves = now.leavesThisMac || next.leavesThisMac;
   const Icon = leaves ? Send : Laptop;
 
+  const sentence = unsaved
+    ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
+    : `In use now: ${now.toShort}.`;
+  // Spoken once the typing stops, not after every letter.
+  const [spoken, setSpoken] = useState(sentence);
+  useEffect(() => {
+    const wait = setTimeout(() => setSpoken(sentence), 1000);
+    return () => clearTimeout(wait);
+  }, [sentence]);
+
   return (
     <section
       aria-labelledby="privacy-box-title"
@@ -43,11 +54,12 @@ function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
         <Icon className="h-4 w-4 text-gray-600" aria-hidden="true" />
         What leaves this Mac
       </h2>
+      <p aria-hidden="true" className="mt-2 text-sm break-words text-gray-900">
+        {sentence}
+      </p>
       {/* Always the same element, so that screen readers announce each change. */}
-      <p role="status" className="mt-2 text-sm break-words text-gray-900">
-        {unsaved
-          ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
-          : `In use now: ${now.toShort}.`}
+      <p role="status" className="sr-only">
+        {spoken}
       </p>
       {unsaved && (
         <h3 className="mt-4 text-sm font-semibold">Until you save</h3>
