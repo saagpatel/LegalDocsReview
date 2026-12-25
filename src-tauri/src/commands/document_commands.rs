@@ -372,28 +372,32 @@ mod tests {
         }
     }
 
+    /// Rows of earlier versions hold the path as it was given, which can be a link.
     #[cfg(unix)]
     #[test]
-    fn a_delete_takes_no_pdf_of_a_copy_that_the_link_leads_to_now() {
+    fn a_delete_takes_no_pdf_of_a_copy_that_the_stored_path_leads_to_now() {
         use std::os::unix::fs::symlink;
-        for is_locked in [false, true] {
+        for by_link in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.path().join(name));
+            let [first, copy, away, link] = ["first", "copy", "away", "link"].map(|name| dir.path().join(name));
             std::fs::create_dir(&first).unwrap();
             symlink(&first, &link).unwrap();
             let (db, doc) = installation(&link);
-            let name = Path::new(&doc.stored_path).file_name().unwrap();
-            let [own, other] = [&first, &copy].map(|folder| folder.join("documents").join(name));
+            let pdf = Path::new("documents").join(Path::new(&doc.stored_path).file_name().unwrap());
             std::fs::create_dir_all(copy.join("documents")).unwrap();
-            std::fs::copy(&own, &other).unwrap();
-            if is_locked {
-                std::fs::remove_file(&own).unwrap();
-                std::fs::create_dir(&own).unwrap();
-            }
-            std::fs::remove_file(&link).unwrap();
-            symlink(&copy, &link).unwrap();
-            assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap().is_some(), is_locked);
-            assert_eq!((own.exists(), other.exists()), (is_locked, true));
+            std::fs::copy(first.join(&pdf), copy.join(&pdf)).unwrap();
+            let (own, other) = if by_link {
+                db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [link.join(&pdf).to_str().unwrap()]).unwrap();
+                std::fs::remove_file(&link).unwrap();
+                symlink(&copy, &link).unwrap();
+                (&first, &copy)
+            } else {
+                std::fs::rename(&first, &away).unwrap();
+                std::fs::rename(&copy, &first).unwrap();
+                (&away, &first)
+            };
+            assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap(), None);
+            assert_eq!((own.join(&pdf).exists(), other.join(&pdf).exists()), (false, true), "by link: {by_link}");
         }
     }
 
