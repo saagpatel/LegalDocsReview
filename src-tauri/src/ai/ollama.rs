@@ -112,9 +112,15 @@ impl OllamaProvider {
             context_limit_from_show(&body)
         }
         .await;
-        let limit = found.unwrap_or(context::FALLBACK_LIMIT);
-        *self.limit.lock().expect("limit lock poisoned") = Some(limit);
-        limit
+        match found {
+            Some(limit) => {
+                *self.limit.lock().expect("limit lock poisoned") = Some(limit);
+                limit
+            }
+            // A failed or empty /api/show gets the cautious default for this call only, so a
+            // server that was busy once is asked again next time.
+            None => context::FALLBACK_LIMIT,
+        }
     }
 
     /// One call, with the same guard everywhere: num_ctx from the estimate and the model's limit,
