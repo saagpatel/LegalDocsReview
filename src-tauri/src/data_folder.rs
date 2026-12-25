@@ -10,8 +10,14 @@ use std::path::{Path, PathBuf};
 pub struct DataFolder {
     /// On macOS and Linux the real path, without links.
     pub path: PathBuf,
+    /// The path as it was given. It can be a link, and that can come to lead somewhere else.
+    #[cfg(unix)]
+    given: PathBuf,
     #[cfg(unix)]
     open: File,
+    /// The lock that the app holds in it: the name, the disk and the number of the file.
+    #[cfg(unix)]
+    lock: Option<(&'static str, u64, u64)>,
 }
 
 /// A folder in the data folder, open for as long as something is done with its files.
@@ -29,10 +35,9 @@ mod unix {
     }
 
     /// Opens an entry of an open folder. A link is refused, and nobody waits for a pipe.
-    fn open_in(folder: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
+    fn open_in(folder: &File, name: &str, flags: libc::c_int, rights: libc::c_uint) -> io::Result<File> {
         let name = CString::new(name)?;
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let rights: libc::c_uint = 0o600;
         // SAFETY: the name lives through the call, and nobody else owns the new descriptor.
         Ok(unsafe { File::from_raw_fd(checked(libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, rights))?) })
     }
@@ -43,6 +48,13 @@ mod unix {
         let mut found: libc::stat = unsafe { std::mem::zeroed() };
         checked(unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) })?;
         Ok(found)
+    }
+
+    fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
+        match is_it {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            is_it => is_it,
+        }
     }
 
     /// Opens a folder also when its owner may write in it but not list it.
@@ -60,11 +72,11 @@ mod unix {
     impl OpenFolder {
         /// Creates a file that only its owner can read. Nothing that is there is ever replaced.
         pub fn create(&self, name: &str) -> io::Result<File> {
-            open_in(&self.0, name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL)
+            open_in(&self.0, name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600)
         }
 
         pub fn open(&self, name: &str) -> io::Result<File> {
-            plain(name, open_in(&self.0, name, libc::O_RDONLY)?)
+            plain(name, open_in(&self.0, name, libc::O_RDONLY, 0)?)
         }
 
         /// Removes a plain file. If a link takes its place right after the look, at most the link
@@ -81,18 +93,26 @@ mod unix {
 
     impl DataFolder {
         pub fn open(path: &Path) -> io::Result<Self> {
+            let given = path.to_path_buf();
             let path = std::fs::canonicalize(path)?;
             let open = File::options().read(true).custom_flags(TO_WORK_IN | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path)?;
-            Ok(Self { path, open })
+            Ok(Self { path, given, open, lock: None })
+        }
+
+        /// From now on the folder is in its place only as long as this file has this name in it.
+        pub fn is_locked_by(&mut self, name: &'static str, file: &File) -> io::Result<()> {
+            let file = file.metadata()?;
+            self.lock = Some((name, file.dev(), file.ino()));
+            Ok(())
         }
 
         pub fn try_clone(&self) -> io::Result<Self> {
-            Ok(Self { path: self.path.clone(), open: self.open.try_clone()? })
+            Ok(Self { path: self.path.clone(), given: self.given.clone(), open: self.open.try_clone()?, lock: self.lock })
         }
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            plain(name, open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT).map_err(|error| self.say_link(name, error))?)
+            plain(name, open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT, 0o666).map_err(|error| self.say_link(name, error))?)
         }
 
         /// The system's own words for a refused link do not say what to do.
@@ -108,7 +128,7 @@ mod unix {
         /// Opens a folder in this one. A link in its place is refused, because it could lead to the
         /// files of another installation.
         pub fn folder(&self, name: &str) -> io::Result<OpenFolder> {
-            open_in(&self.open, name, TO_WORK_IN | libc::O_DIRECTORY).map(OpenFolder).map_err(|error| self.say_link(name, error))
+            open_in(&self.open, name, TO_WORK_IN | libc::O_DIRECTORY, 0).map(OpenFolder).map_err(|error| self.say_link(name, error))
         }
 
         pub fn folder_or_create(&self, name: &str) -> io::Result<OpenFolder> {
@@ -120,16 +140,29 @@ mod unix {
             }
         }
 
-        /// Whether the path of this name leads to the file that has it in the open folder. The file is
-        /// not opened: to close it again would end the locks that SQLite has on it.
+        /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
+        /// the lock is still in it. Without that file another copy of the app would make a new one.
         #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
-        pub fn holds(&self, name: &str) -> io::Result<bool> {
-            let looks = std::fs::metadata(self.path.join(name)).and_then(|by_path| Ok((by_path, look(&self.open, &CString::new(name)?, 0)?)));
-            match looks {
-                Ok((by_path, own)) => Ok((own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino())),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
+        pub fn is_in_place(&self) -> io::Result<bool> {
+            let own = self.open.metadata()?;
+            for path in [&self.path, &self.given] {
+                if !unless_gone(std::fs::metadata(path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))? {
+                    return Ok(false);
+                }
             }
+            let Some((name, disk, number)) = self.lock else { return Ok(true) };
+            let now = look(&self.open, &CString::new(name)?, libc::AT_SYMLINK_NOFOLLOW);
+            unless_gone(now.map(|now| (now.st_dev as u64, now.st_ino as u64) == (disk, number)))
+        }
+
+        /// Whether the file at this path is the one that has this name in the open folder. It is not
+        /// opened: to close it again would end the locks that SQLite has on it.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
+        pub fn has(&self, name: &str, path: &Path) -> io::Result<bool> {
+            unless_gone(std::fs::metadata(path).and_then(|now| {
+                let own = look(&self.open, &CString::new(name)?, 0)?;
+                Ok((now.dev(), now.ino()) == (own.st_dev as u64, own.st_ino as u64))
+            }))
         }
     }
 }
@@ -172,11 +205,19 @@ impl DataFolder {
         Self::open(&self.path)
     }
 
+    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
     }
 
-    pub fn holds(&self, _name: &str) -> io::Result<bool> {
+    pub fn is_in_place(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    pub fn has(&self, _name: &str, _path: &Path) -> io::Result<bool> {
         Ok(true)
     }
 }
@@ -201,21 +242,5 @@ mod tests {
         }
         docs.remove("file").unwrap();
         assert!(!path.join("file").exists());
-    }
-
-    #[test]
-    fn a_file_is_held_while_its_path_leads_to_the_open_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let folder = DataFolder::open(&real).unwrap();
-        folder.open_or_create("file").unwrap();
-        assert!(folder.holds("file").unwrap() && !folder.holds("nothing").unwrap());
-        // The path leads to nothing, and then to another folder with a file of that name.
-        std::fs::rename(&real, dir.path().join("away")).unwrap();
-        assert!(!folder.holds("file").unwrap());
-        std::fs::create_dir(&real).unwrap();
-        std::fs::write(real.join("file"), "").unwrap();
-        assert!(!folder.holds("file").unwrap());
     }
 }

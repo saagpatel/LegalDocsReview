@@ -14,11 +14,12 @@ mod fixture_tests;
 use rusqlite::{Connection, ErrorCode};
 #[cfg(test)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::data_folder::DataFolder;
 use crate::error::{AppError, AppResult};
-use crate::only_one::{self, InUse};
+use crate::only_one::InUse;
 
 const FILE: &str = "legal_docs_review.db";
 
@@ -64,21 +65,43 @@ fn has_moved(_conn: &Connection) -> AppResult<bool> {
     Ok(false)
 }
 
-/// Whether the path leads to the database in the open folder, and SQLite has opened that one.
+/// The path of the database as SQLite says it: without links, so it can lead out of the folder.
+#[cfg(unix)]
+fn path_of(conn: &Connection) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the connection is open. SQLite's text ends in a zero byte and is copied at once.
+    let path = unsafe {
+        let path = rusqlite::ffi::sqlite3_db_filename(conn.handle(), c"main".as_ptr());
+        if path.is_null() { return PathBuf::new() }
+        std::ffi::CStr::from_ptr(path)
+    };
+    std::ffi::OsStr::from_bytes(path.to_bytes()).into()
+}
+
+#[cfg(not(unix))]
+fn path_of(_conn: &Connection) -> PathBuf {
+    PathBuf::new()
+}
+
+/// Whether the path still leads to the open folder, and SQLite has opened the database in it. It does
+/// not notice another disk that is mounted there only for the moment of the opening, if the two files
+/// have the same number, nor that the database is also that of another folder with a lock of its own.
 pub fn is_in_place(folder: &DataFolder, conn: &Connection) -> AppResult<bool> {
-    Ok(folder.holds(FILE)? && !has_moved(conn)?)
+    Ok(folder.is_in_place()? && folder.has(FILE, &path_of(conn))? && !has_moved(conn)?)
 }
 
 impl Database {
     /// There is no open database without the lock that keeps other copies of the app away.
-    /// SQLite opens its files by their paths. So before its first statement the app looks whether another
-    /// folder is there by now.
+    /// SQLite opens its files by their paths. So the app looks whether another folder is there by now,
+    /// before SQLite makes a file and again before its first statement.
     pub fn open(in_use: InUse) -> AppResult<Self> {
-        match Connection::open(in_use.folder.path.join(FILE)) {
-            Ok(conn) if is_in_place(&in_use.folder, &conn)? => Self::start(conn, Some(in_use)),
-            Err(error) if in_use.folder.holds(only_one::LOCK)? => Err(error.into()),
-            _ => Err(AppError::Validation("The data folder was moved while the app started. Please open the app again.".into())),
+        if in_use.folder.is_in_place()? {
+            let conn = Connection::open(in_use.folder.path.join(FILE))?;
+            if is_in_place(&in_use.folder, &conn)? {
+                return Self::start(conn, Some(in_use));
+            }
         }
+        Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
     }
 
     /// The folder this database is in.

@@ -92,6 +92,19 @@ it("asks before a document is deleted, and Keep deletes nothing", async () => {
   expect(button).toHaveAttribute("aria-disabled", "false");
 });
 
+it("lets the second click of a double click do nothing", async () => {
+  open({});
+  const button = await screen.findByRole("button", { name: "Delete" });
+  fireEvent.click(button);
+  const question = screen.getByRole("alertdialog");
+  // It lands on what is around the question, and later on what was behind it.
+  fireEvent.click(question, { detail: 2 });
+  expect(question).toBeInTheDocument();
+  fireEvent.click(inQuestion("Keep"));
+  fireEvent.click(button, { detail: 2 });
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
 it("closes the question when the page moves on to another document", async () => {
   open({});
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));

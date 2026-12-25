@@ -1,7 +1,7 @@
 use std::path::Path;
 use tauri::State;
 
-use crate::db::{is_in_place, wipe_deleted, Database};
+use crate::db::{wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
@@ -116,13 +116,7 @@ pub async fn delete_document(
 
 /// Returns what the person has to know when something stays.
 async fn delete_and_clean_up(db: &Database, document_id: &str) -> AppResult<Option<String>> {
-    let leftover = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        if !is_in_place(db.folder(), &conn)? {
-            return Err(AppError::Validation("The data folder was moved while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
-        }
-        store::forget(&conn, document_id, db.folder())?
-    };
+    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), document_id, db.folder())?;
     // A disk that does not answer must not stop everything else that needs the database.
     let files = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
     let files = files.unwrap_or_else(|_| Some("The app does not know whether its file was removed".into()));
@@ -306,15 +300,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn nothing_is_deleted_when_the_data_folder_was_moved() {
+    fn nothing_is_deleted_when_the_data_folder_is_moved_while_the_delete_waits() {
         let dir = tempfile::tempdir().unwrap();
         let [source, folder, away] = ["c.pdf", "data", "away"].map(|name| dir.path().join(name));
         std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
         let db = crate::only_one::open(&folder).unwrap();
         let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
         let delete = || tauri::async_runtime::block_on(delete_and_clean_up(&db, &doc.id));
-        std::fs::rename(&folder, &away).unwrap();
-        assert!(delete().unwrap_err().to_string().contains("nothing was deleted"));
+        let other = rusqlite::Connection::open(folder.join("legal_docs_review.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(delete);
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::rename(&folder, &away).unwrap();
+            other.execute_batch("COMMIT").unwrap();
+            assert!(waits.join().unwrap().unwrap_err().to_string().contains("nothing was deleted"));
+        });
         std::fs::rename(&away, &folder).unwrap();
         assert!(Path::new(&doc.stored_path).exists());
         documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).unwrap();
