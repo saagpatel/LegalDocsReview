@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router";
 import {
   FileText,
@@ -69,6 +70,41 @@ function DocumentRow({ doc }: { doc: Document }) {
   );
 }
 
+/** At most this many baselines are listed at first, so that the recent documents stay in reach. */
+const FIRST_BASELINES = 5;
+
+function BaselineList({ baselines }: { baselines: Document[] }) {
+  const [all, setAll] = useState(false);
+  return (
+    <div className="mb-6 bg-white rounded-xl border border-gray-200">
+      <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-gray-200">
+        <div>
+          <h2 className="font-semibold">Baselines</h2>
+          <p className="text-xs text-gray-600">
+            Contracts to compare others with.
+          </p>
+        </div>
+        {baselines.length > FIRST_BASELINES && (
+          // Above the list, so that it stays where it is when the list grows.
+          <button
+            type="button"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
+            className="shrink-0 rounded-lg px-3 py-2 text-sm text-brand-600 hover:bg-gray-50"
+          >
+            {all ? "Show fewer" : `Show all baselines (${baselines.length})`}
+          </button>
+        )}
+      </div>
+      <div className="divide-y divide-gray-100">
+        {baselines.slice(0, all ? undefined : FIRST_BASELINES).map((doc) => (
+          <DocumentRow key={doc.id} doc={doc} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function Dashboard() {
   const { documents, stats, loading, error } = useDocuments();
 
@@ -85,6 +121,9 @@ function Dashboard() {
       </div>
     );
   }
+
+  const baselines = documents.filter((d) => d.is_baseline);
+  const others = documents.filter((d) => !d.is_baseline);
 
   return (
     <div className="p-8 max-w-6xl">
@@ -131,11 +170,23 @@ function Dashboard() {
         />
       </div>
 
+      {baselines.length > 0 && <BaselineList baselines={baselines} />}
+
       <div className="bg-white rounded-xl border border-gray-200">
         <div className="px-4 py-3 border-b border-gray-200">
           <h2 className="font-semibold">Recent Documents</h2>
+          {baselines.length === 0 && documents.some((d) => d.raw_text) && (
+            <p className="text-xs text-gray-600">
+              To list a contract first in Comparison, open it and choose “Use as
+              baseline”.
+            </p>
+          )}
         </div>
-        {documents.length === 0 ? (
+        {others.length === 0 && baselines.length > 0 ? (
+          <p className="px-4 py-6 text-sm text-gray-600">
+            No other documents yet
+          </p>
+        ) : documents.length === 0 ? (
           <div className="p-12 text-center">
             <FileText
               className="h-12 w-12 text-gray-300 mx-auto mb-4"
@@ -151,7 +202,7 @@ function Dashboard() {
           </div>
         ) : (
           <div className="divide-y divide-gray-100">
-            {documents.slice(0, 10).map((doc) => (
+            {others.slice(0, 10).map((doc) => (
               <DocumentRow key={doc.id} doc={doc} />
             ))}
           </div>
