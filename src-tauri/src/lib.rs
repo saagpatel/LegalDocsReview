@@ -48,7 +48,7 @@ pub fn run() {
                 )?;
             }
 
-            documents::store::finish_uploads(&app.state::<Database>(), &app_data.join("documents"));
+            documents::store::finish_uploads(&app.state::<db::Database>(), &app_data.join("documents"));
 
             // Only now, so that a copy that does not start shows no window, and no page asks for data
             // before there is any.
