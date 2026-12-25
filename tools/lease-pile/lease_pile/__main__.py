@@ -33,18 +33,18 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
     return pages
 
 
-def opened(folder: Path) -> Pile:
-    """The pile, with what a person has decided in decisions.tsv."""
-    pile = Pile(folder / "pile.sqlite")
+def decide(folder: Path, pile: Pile) -> None:
+    """Does what a person has decided in decisions.tsv, and says how much of the pile was decided by hand."""
     if (decisions := folder / "decisions.tsv").exists():
-        pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines())
-    return pile
+        for undone in pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines()):
+            print(f"decisions.tsv: {undone}")
+    print(", ".join(f"{number} {how}" for how, number in pile.by_hand().items()))
 
 
 def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
     """0: enough clean leases. 1: go on with more candidates. 3: stop, too few of the first ones are any good."""
     pages = listed(folder)
-    pile = opened(folder)
+    pile = Pile(folder / "pile.sqlite")
     missing = 0
     for path, url in pages:
         if pile.failed(want, most):
@@ -59,6 +59,7 @@ def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
             continue
         status, reason = pile.add(url, decode(body))
         print(f"{status:9} {url}  {reason}".rstrip())
+    decide(folder, pile)
     kept, doubtful, refused = (pile.count(status) for status in ("kept", "doubtful", "refused"))
     print(f"\nOf {kept + doubtful + refused} candidates, {kept} are clean leases. {doubtful} are set apart, because something does not add up.")
     for reason, number in pile.reasons():
@@ -86,7 +87,8 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     for name in ("rarity.json", "to-label.jsonl", "to-compare.jsonl", "to-check.jsonl"):
         # An old file would pass for the one of this run if this run fails.
         (folder / name).unlink(missing_ok=True)
-    pile = opened(folder)
+    pile = Pile(folder / "pile.sqlite")
+    decide(folder, pile)
     typed = folder / "labels.jsonl"
     # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
     found = reading.read(typed.read_text(encoding="utf-8").split("\n") if typed.exists() else [], pile)
@@ -105,7 +107,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
         {"mark": group.mark, "leases": len(group.leases), "twin": "not all compared" if group.compare else "none found among its nearest", "keys": group.keys, "text": group.demands[0].quote[:400]}
         for group in groups
     ]
-    result = {"leases": total, "set apart": pile.count("doubtful"), "open questions": not done, "demands": rows}
+    result = {"leases": total, "set apart": pile.count("doubtful"), "open questions": not done, **pile.by_hand(), "demands": rows}
     (folder / "rarity.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     marks = Counter(group.mark for group in groups)
     print(f"{total} leases count, {pile.count('doubtful')} are set apart. {len(groups)} demands: {marks['common']} common, {marks['rare']} rare, {marks['single']} single")

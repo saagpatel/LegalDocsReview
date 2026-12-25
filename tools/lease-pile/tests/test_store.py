@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -110,7 +111,10 @@ class Deciding(unittest.TestCase):
         self.assertTrue(pile.db.execute("SELECT 1 FROM doubts WHERE lease = 2").fetchone(), "its doubts stay on record")
         pile.decide([f"keep\t{LINK.format('a')}"])
         self.assertEqual(pile.count("kept"), 2, "and a person can change their mind")
-        for wrong in ([f"keep\t{LINK.format('c')}"], [f"drop\t{LINK.format('x')}"], [f"maybe\t{LINK.format('a')}"], [f"keep\t{LINK.format('a')}", f"drop\t{LINK.format('a')}"]):
+        self.assertEqual(pile.by_hand(), {"kept by hand": 2, "dropped by hand": 0})
+        undone = pile.decide([f"keep\t{LINK.format('c')}", f"drop\t{LINK.format('x')}"])
+        self.assertEqual([line.split(": ")[1] for line in undone], ["too short to be a whole lease", "it is not in the pile"])
+        for wrong in ([f"maybe\t{LINK.format('a')}"], [f"keep\t{LINK.format('a')}", f"drop\t{LINK.format('a')}"]):
             with self.assertRaises(ValueError, msg=wrong):
                 pile.decide([f"drop\t{LINK.format('b')}", *wrong])
             self.assertEqual(pile.count("kept"), 2, "all lines are good, or none counts")
@@ -173,8 +177,20 @@ class Command(unittest.TestCase):
         (self.folder / "decisions.tsv").write_text(f"\ufeffdrop\t{LINK.format('a')}\n", encoding="utf-8")
         with contextlib.redirect_stdout(io.StringIO()) as said:
             tool.tally(self.folder)
-        self.assertIn("0 leases", said.getvalue())
+        self.assertIn("0 kept by hand, 1 dropped by hand\n0 leases count, 0 are set apart", said.getvalue())
+        self.assertEqual(json.loads((self.folder / "rarity.json").read_text())["dropped by hand"], 1)
+        (self.folder / "decisions.tsv").write_text("", encoding="utf-8")
         self.assertEqual(self.run_on({}, want=1), 1)
+        self.assertIn("1 dropped by hand", self.said, "also when the file is empty by now")
+
+    def test_a_new_pile_can_have_decisions_before_it_has_leases(self) -> None:
+        (self.folder / "decisions.tsv").write_text(f"keep\t{LINK.format('a')}\ndrop\t{LINK.format('later')}\n", encoding="utf-8")
+        self.assertEqual(self.run_on({"a": doubtful(1), "b": doubtful(2)}, want=1), 0)
+        self.assertIn("cannot drop https://example.test/later.htm: it is not in the pile", self.said)
+        self.assertIn("1 kept by hand, 0 dropped by hand", self.said)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            tool.tally(self.folder)
+        self.assertIn("1 leases count, 1 are set apart", said.getvalue())
 
     def test_the_list_is_checked_before_anything_is_stored(self) -> None:
         (self.folder / "a").write_text(lease(1, "plain")[0], encoding="utf-8")
