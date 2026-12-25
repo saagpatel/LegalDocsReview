@@ -102,8 +102,8 @@ impl Coverage {
         }
         match self.thin_pages.as_slice() {
             [] => {}
-            [p] => line = add_sentence(&line, &format!("Page {p} has very little text.")),
-            many => line = add_sentence(&line, &format!("Pages {} have very little text.", page_ranges(many))),
+            [p] => line = add_sentence(&line, &format!("Page {p} has very little text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have very little text; they may be scans.", page_ranges(many))),
         }
         if !self.split_edges.is_empty() {
             line = add_sentence(&line, &format!(
