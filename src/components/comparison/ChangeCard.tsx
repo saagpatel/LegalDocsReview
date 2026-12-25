@@ -18,6 +18,11 @@ function ChangeCard({
       <h3 className="mb-2 flex flex-wrap items-center gap-x-2 text-xs text-gray-600">
         <span className="font-semibold text-gray-900">Change {number}</span>
         <span>{where(change)}</span>
+        {change.moved && (
+          <span className="rounded-full bg-blue-50 px-2 py-0.5 text-blue-900">
+            Moved: the same words stand in another place
+          </span>
+        )}
       </h3>
       <p
         className="max-h-80 overflow-y-auto break-words text-sm leading-relaxed text-gray-800"

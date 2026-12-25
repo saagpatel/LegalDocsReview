@@ -5,7 +5,7 @@
 //! that run through the pages are left out and named in the answer. Whatever cannot be compared
 //! word by word is reported whole. So nothing is ever skipped without a word.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::quote_match::{as_written, edge_lines, is_page_number, loosely, PageText};
 
@@ -13,8 +13,13 @@ use crate::quote_match::{as_written, edge_lines, is_page_number, loosely, PageTe
 const MERGE_GAP: usize = 3;
 /// Equal words shown on each side of a change.
 const CONTEXT: usize = 8;
+/// This many words in a row that stand exactly once in both contracts hold them together.
+const ANCHOR: usize = 5;
 /// Beyond this many edits a stretch is reported as one change instead of word by word.
 const MAX_EDITS: usize = 3000;
+
+/// A passage this long that is gone in one place and new in another was moved.
+const MOVED_WORDS: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -30,6 +35,8 @@ pub struct Change {
     /// The page the change is on in each contract, when page numbers are known.
     pub page_a: Option<u32>,
     pub page_b: Option<u32>,
+    /// The same words stand in another place in the other contract.
+    pub moved: bool,
 }
 
 /// A line at the page edges. "#" is a number that counts the pages, and the second part says how far
@@ -78,7 +85,8 @@ pub struct Comparison {
     /// The lines left out at the page edges are not the same in both contracts.
     pub edges_differ: bool,
     /// Words broken at a line end in one contract only. Nobody can tell whether the hyphen belongs.
-    pub broken: BTreeSet<String>,
+    /// First (`false`) those where it may well belong: "re-sign", or a word written so elsewhere.
+    pub broken: BTreeSet<(bool, String)>,
 }
 
 struct Word {
@@ -112,8 +120,19 @@ fn may_go_on(word: &str) -> bool {
     word.chars().count() > 1 && (word.ends_with(HYPHENS) || word.ends_with('/'))
 }
 
-/// The words of a contract, and what was left out.
-fn read_words(pages: &[PageText]) -> (Vec<Word>, Read) {
+/// Every word that stands somewhere unbroken.
+fn written_words(pages: &[PageText]) -> Vec<String> {
+    let of_line = |line: &str| {
+        let mut words = split(line);
+        words.pop_if(|w| may_go_on(w));
+        words
+    };
+    pages.iter().flat_map(|p| p.text.split('\n')).flat_map(of_line).map(|w| as_written(&w)).collect()
+}
+
+/// The words of a contract, and what was left out. `written` holds the words of both contracts, to
+/// tell a word broken at a line end from one that ends in a hyphen ("pre- and post-").
+fn read_words(pages: &[PageText], written: &HashSet<String>) -> (Vec<Word>, Read) {
     let edges = edge_lines(&pages.iter().map(|p| p.text).collect::<Vec<_>>(), true);
     let (mut words, mut read): (Vec<Word>, Read) = Default::default();
     // The last word of a line that may go on in the next one, and its page.
@@ -141,9 +160,11 @@ fn read_words(pages: &[PageText]) -> (Vec<Word>, Read) {
                 let bare = head.trim_end_matches(HYPHENS);
                 let in_a_word = bare.ends_with(char::is_alphabetic) && next.starts_with(char::is_alphabetic);
                 let goes_on = in_a_word || head.ends_with('/') || (bare.ends_with(char::is_numeric) && next.starts_with(char::is_numeric));
-                if goes_on {
-                    let hyphened = format!("{head}{next}");
-                    words.push(word(hyphened.clone(), from, in_a_word.then_some(hyphened)));
+                let known = |w: &str| written.contains(&as_written(w));
+                let (whole, hyphened) = (format!("{bare}{next}"), format!("{head}{next}"));
+                if goes_on && (known(&whole) || known(&hyphened) || !known(&head)) {
+                    let text = if in_a_word && known(&whole) { whole } else { hyphened.clone() };
+                    words.push(word(text, from, in_a_word.then_some(hyphened)));
                     line.remove(0);
                 } else {
                     words.push(word(head, from, None));
@@ -213,6 +234,53 @@ fn shortest_script<T: PartialEq>(a: &[T], b: &[T], max: usize) -> Option<Vec<Edi
     Some(script)
 }
 
+/// Where the contracts surely run alongside each other: passages of `ANCHOR` words that stand once in
+/// each, in the longest order that both share. Gives pairs of word positions.
+fn anchors(a: &[Word], b: &[Word]) -> Vec<(usize, usize)> {
+    fn once(words: &[Word]) -> HashMap<String, Option<usize>> {
+        let mut at = HashMap::new();
+        for (i, w) in words.windows(ANCHOR).enumerate() {
+            let passage = w.iter().map(|w| w.key.as_str()).collect::<Vec<_>>().join(" ");
+            at.entry(passage).and_modify(|p| *p = None).or_insert(Some(i));
+        }
+        at
+    }
+    let in_b = once(b);
+    let mut pairs: Vec<(usize, usize)> = once(a).into_iter().filter_map(|(passage, i)| Some((i?, (*in_b.get(&passage)?)?))).collect();
+    pairs.sort_unstable();
+    // Longest increasing run of positions in b: the last pair of the best run of each length, and
+    // for every pair the one before it.
+    let mut best: Vec<usize> = Vec::new();
+    let mut before: Vec<Option<usize>> = Vec::with_capacity(pairs.len());
+    for (n, pair) in pairs.iter().enumerate() {
+        let length = best.partition_point(|&m| pairs[m].1 < pair.1);
+        before.push(length.checked_sub(1).map(|l| best[l]));
+        best.splice(length..(length + 1).min(best.len()), [n]);
+    }
+    let mut chain: Vec<(usize, usize)> = std::iter::successors(best.last().copied(), |&n| before[n]).map(|n| pairs[n]).collect();
+    chain.reverse();
+    chain
+}
+
+/// The whole script: anchored words are kept, and what lies between them is compared word by word.
+fn full_script(a: &[Word], b: &[Word]) -> (Vec<Edit>, bool) {
+    let (mut script, mut coarse) = (Vec::new(), false);
+    let (mut i, mut j) = (0, 0);
+    for (x, y) in anchors(a, b).into_iter().chain([(a.len(), b.len())]) {
+        if x < i || y < j {
+            continue;
+        }
+        let (part, too_much) = word_script(&a[i..x], &b[j..y]);
+        script.extend(part);
+        coarse |= too_much;
+        if x < a.len() && y < b.len() {
+            script.push(Edit::Keep);
+        }
+        (i, j) = (x + 1, y + 1);
+    }
+    (script, coarse)
+}
+
 /// Compare two stretches word by word. The flag says whether that was too much, in which case the
 /// whole stretch counts as removed and added.
 fn word_script(a: &[Word], b: &[Word]) -> (Vec<Edit>, bool) {
@@ -241,8 +309,9 @@ fn text(words: &[Word]) -> String {
 }
 
 pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
-    let ((a, read_a), (b, read_b)) = (read_words(pages_a), read_words(pages_b));
-    let (script, coarse) = word_script(&a, &b);
+    let written: HashSet<String> = written_words(pages_a).into_iter().chain(written_words(pages_b)).collect();
+    let ((a, read_a), (b, read_b)) = (read_words(pages_a, &written), read_words(pages_b, &written));
+    let (script, coarse) = full_script(&a, &b);
 
     let mut broken = BTreeSet::new();
     let mut runs: Vec<Run> = Vec::new();
@@ -252,7 +321,10 @@ pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
         let kept = step == Edit::Keep && same(&a[i], &b[j]);
         let (di, dj) = (usize::from(step != Edit::Ins), usize::from(step != Edit::Del));
         if kept && a[i].joined.is_some() != b[j].joined.is_some() {
-            broken.extend(a[i].joined.clone().or(b[j].joined.clone()));
+            let word = a[i].joined.clone().or(b[j].joined.clone()).unwrap_or_default();
+            let start = word.to_lowercase();
+            let may_belong = ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(&word));
+            broken.insert((!may_belong, word));
         }
         if !kept {
             match runs.last_mut() {
@@ -264,10 +336,21 @@ pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
         j += dj;
     }
 
+    // How often each passage is gone, less how often it is new. At 0 it stands in as many places as
+    // before, so it was moved. If a copy is gone or came on top, none of them is called moved.
+    let sides = |r: &Run| [text(&a[r.a0..r.a1]), text(&b[r.b0..r.b1])];
+    let mut balance: HashMap<String, i64> = HashMap::new();
+    for [gone, new] in runs.iter().map(sides) {
+        *balance.entry(gone).or_default() += 1;
+        *balance.entry(new).or_default() -= 1;
+    }
+    let moved = |r: &Run| sides(r).iter().all(|s| s.is_empty() || (s.split(' ').count() >= MOVED_WORDS && balance[s] == 0));
+
+    // A moved passage is a change of its own, so that its mark never stands on another edit.
     let mut groups: Vec<Vec<Run>> = Vec::new();
     for run in runs {
         match groups.last_mut() {
-            Some(g) if run.a0 - g[g.len() - 1].a1 <= MERGE_GAP => g.push(run),
+            Some(g) if run.a0 - g[g.len() - 1].a1 <= MERGE_GAP && !moved(&run) && !moved(&g[g.len() - 1]) => g.push(run),
             _ => groups.push(vec![run]),
         }
     }
@@ -288,7 +371,7 @@ pub fn compare(pages_a: &[PageText], pages_b: &[PageText]) -> Comparison {
         let page = |words: &[Word], from: usize, to: usize| {
             words.get(if to > from { from } else { from.saturating_sub(1) }).map(|w| w.page).filter(|p| *p > 0)
         };
-        changes.push(Change { parts, page_a: page(&a, first.a0, last.a1), page_b: page(&b, first.b0, last.b1) });
+        changes.push(Change { parts, page_a: page(&a, first.a0, last.a1), page_b: page(&b, first.b0, last.b1), moved: moved(&first) });
     }
     Comparison { changes, edges_differ: edges_differ(&read_a, &read_b), a: read_a, b: read_b, coarse, broken }
 }
@@ -379,8 +462,45 @@ mod tests {
             let result = compare(&pages(&contract(from, &plain)), &pages(&contract(to, &plain)));
             assert!(result.edges_differ, "header {n} is silent: {result:?}");
         }
-        let broken = compare(&pages(&["The Tenant may re-\nsign the lease."]), &pages(&["The Tenant may resign the lease."])).broken;
-        assert_eq!(broken.into_iter().collect::<Vec<_>>(), ["re-sign"]);
+        let broken = compare(&pages(&["Any ten-\nant may re-\nsign the well-\nkept lease."]), &pages(&["Any tenant may resign the wellkept lease. A well-kept one."])).broken;
+        assert_eq!(broken.into_iter().collect::<Vec<_>>(), [(false, "re-sign".into()), (false, "well-kept".into()), (true, "ten-ant".into())]);
+    }
+
+    /// A small change early on and a long exhibit at the end: two changes, not one that strikes
+    /// everything through. The page of each is the page it is on.
+    #[test]
+    fn a_long_addition_does_not_swallow_a_small_change() {
+        let page = |tag: &str| (0..900).map(|i| format!("{tag}{i}")).collect::<Vec<_>>().join(" ");
+        let a = [page("one"), format!("{} The Tenant shall not sublease the flat. {}", page("two"), page("three"))];
+        let mut b = vec![a[0].clone(), a[1].replace("shall not", "shall")];
+        b.extend((0..9).map(|i| page(&format!("exhibit{i}x"))));
+        let result = compare(&pages(&a), &pages(&b));
+        assert!(!result.coarse);
+        assert_eq!(result.changes.len(), 2);
+        assert_eq!((of(&result.changes[0], Op::Removed), result.changes[0].page_a, result.changes[0].page_b), ("not".into(), Some(2), Some(2)));
+        assert_eq!((of(&result.changes[1], Op::Added).split(' ').count(), result.changes[1].page_b), (8100, Some(3)));
+    }
+
+    #[test]
+    fn a_moved_paragraph_is_shown_twice_and_called_moved() {
+        let (x, y, z) = ("1.1 The Tenant pays the rent on the first day.", "1.2 The Landlord keeps the roof and the pipes in repair.", "1.3 Notices are sent in writing.");
+        let found = changes(&[&[x, y, z].join("\n")], &[&[y, z, x].join("\n")]);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|c| c.moved));
+        assert!(!changes(&[x], &[y])[0].moved);
+
+        // A clause changed right behind the moved one, or right before it, has a card without the mark.
+        let (long, short) = ("8.9 It may not end early.", "8.9 It may end early.");
+        for (a, b) in [([x, long, y, z], [short, y, z, x]), ([long, x, y, z], [short, y, z, x])] {
+            let found = changes(&[&a.join("\n")], &[&b.join("\n")]);
+            let not = found.iter().find(|c| of(c, Op::Removed) == "not").unwrap();
+            assert!(!not.moved && found.iter().filter(|c| c.moved).count() == 2, "{found:?}");
+        }
+        // Two copies in one contract and one in the other: a copy is gone or new, whichever it was.
+        let (two, one) = ([x, y, x, z].join("\n"), [y, z, x].join("\n"));
+        for found in [changes(&[&two], &[&one]), changes(&[&one], &[&two])] {
+            assert!(!found.is_empty() && found.iter().all(|c| !c.moved), "{found:?}");
+        }
     }
 
     /// Two contracts with nothing in common: an answer in bounded time and memory, nothing dropped.
@@ -400,6 +520,7 @@ mod tests {
         for (a, b) in [
             ("rent\u{2014}due now", "rent \u{2014} due now"),
             ("a term of 12-\n18 months and/\nor a fee", "a term of 12-18 months and/or a fee"),
+            ("pre-\nand post-lease costs", "pre- and post-lease costs"),
             ("M\u{FC}ller \u{DC}ber", "Mu\u{308}ller U\u{308}ber"),
             ("one - two", "one \u{2014} two"),
         ] {
@@ -415,6 +536,35 @@ mod tests {
         assert_eq!(changes(&[], &[]), vec![]);
         assert_eq!(changes(&[""], &["1.1 New words."])[0].parts, vec![(Op::Added, "1.1 New words.".to_string())]);
         assert_eq!(changes(&["1.1 Old words."], &[])[0].page_a, Some(1));
+    }
+
+    #[test]
+    fn the_script_is_as_short_as_a_slow_reference_says_and_rebuilds_both_sides() {
+        let mut seed = 12345u64;
+        let mut random = |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        for _ in 0..500 {
+            let a: Vec<u64> = (0..random(14)).map(|_| random(4)).collect();
+            let b: Vec<u64> = (0..random(14)).map(|_| random(4)).collect();
+            let mut common = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for i in 0..a.len() {
+                for j in 0..b.len() {
+                    common[i + 1][j + 1] = if a[i] == b[j] { common[i][j] + 1 } else { common[i][j + 1].max(common[i + 1][j]) };
+                }
+            }
+            let script = shortest_script(&a, &b, 100).unwrap();
+            let edits = script.iter().filter(|e| **e != Edit::Keep).count();
+            assert_eq!(edits, a.len() + b.len() - 2 * common[a.len()][b.len()], "{a:?} {b:?}");
+            let (mut i, mut j) = (0, 0);
+            for e in script {
+                assert!(e != Edit::Keep || a[i] == b[j]);
+                i += usize::from(e != Edit::Ins);
+                j += usize::from(e != Edit::Del);
+            }
+            assert_eq!((i, j), (a.len(), b.len()));
+        }
     }
 
     /// Paragraph `i` of a made-up lease, and the same with one planted edit: a number, a "may" for a

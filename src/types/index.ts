@@ -129,6 +129,8 @@ export interface TextChange {
   parts: { op: "same" | "removed" | "added"; text: string }[];
   page_a: number | null;
   page_b: number | null;
+  /** The same words stand in another place in the other contract. */
+  moved: boolean;
 }
 
 export interface ComparisonResult {

@@ -60,7 +60,12 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
     }
     let no_broken_word = result.broken.is_empty();
     if !no_broken_word {
-        notes.push(format!("Broken at a line end in one contract only, so nobody can tell whether the hyphen belongs to the word: {}.", Vec::from_iter(result.broken).join(", ")));
+        let words = |ordinary: bool| result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(", ");
+        for (words, what) in [(words(false), "Look at these words, the hyphen may belong to them"), (words(true), "Probably only broken to fit the line")] {
+            if !words.is_empty() {
+                notes.push(format!("{what}: {words}. They are broken at a line end in one contract only and count as the same."));
+            }
+        }
     }
     let nothing_left_out = result.a.left_out.is_empty() && result.b.left_out.is_empty();
     if !nothing_left_out {
@@ -95,7 +100,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
                 Op::Added => "added",
             };
             let parts: Vec<_> = c.parts.iter().map(|(o, text)| json!({ "op": op(o), "text": text })).collect();
-            json!({ "parts": parts, "page_a": c.page_a, "page_b": c.page_b })
+            json!({ "parts": parts, "page_a": c.page_a, "page_b": c.page_b, "moved": c.moved })
         })
         .collect();
     comparisons::insert(
