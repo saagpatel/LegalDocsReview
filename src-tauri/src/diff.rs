@@ -84,8 +84,8 @@ pub struct Comparison {
     pub coarse: bool,
     /// The lines left out at the page edges are not the same in both contracts.
     pub edges_differ: bool,
-    /// Words with a hyphen at a line end, or a hidden one, in one contract only. Nobody can tell
-    /// whether it belongs.
+    /// Words with a hyphen at a line end, or a hidden one, where the other contract has none or has it
+    /// in another way or place ("re-signed / resign-ed"). Nobody can tell whether it belongs.
     /// First (`false`) those where it may well belong: "re-sign", or a word written so elsewhere.
     pub broken: BTreeSet<(bool, String)>,
 }
@@ -141,17 +141,24 @@ fn split(line: &str) -> Vec<String> {
 const HIDDEN_HYPHEN: char = '\u{00AD}';
 const HYPHENS: [char; 3] = ['-', '\u{2010}', HIDDEN_HYPHEN];
 
-/// Whether the hyphen of a word is in doubt in one contract only, or in each for another reason, and
-/// how the word looks with it. First `false` when the hyphen may well belong to it.
+/// A pair of words that count as the same although the hyphen of one is in doubt, or of both in
+/// another way: how they look with it. First `false` when a hyphen may well belong to its word.
 fn doubt(a: &Word, b: &Word, written: &HashSet<String>) -> Option<(bool, String)> {
-    let (why, word) = match (&a.doubtful, &b.doubtful) {
-        (Some(one), None) | (None, Some(one)) => one,
-        (Some(one), Some(other)) if one.0 != other.0 => if one.0 == Doubt::Hidden { one } else { other },
-        _ => return None,
+    let words: Vec<&(Doubt, String)> = match (&a.doubtful, &b.doubtful) {
+        (None, None) => return None,
+        (Some(one), Some(other)) if as_written(&one.1) == as_written(&other.1) => {
+            if one.0 == other.0 {
+                return None;
+            }
+            vec![if one.0 == Doubt::Hidden { one } else { other }]
+        }
+        (one, other) => one.iter().chain(other).collect(),
     };
-    let start = word.to_lowercase();
-    let may_belong = *why == Doubt::Hidden || ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(word));
-    Some((!may_belong, word.clone()))
+    let may_belong = words.iter().any(|(why, word)| {
+        let start = word.to_lowercase();
+        *why == Doubt::Hidden || ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(word))
+    });
+    Some((!may_belong, words.iter().map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(" / ")))
 }
 
 /// True for a word at a line end that may go on in the next line: "main-", "and/", "12-".
@@ -491,6 +498,10 @@ mod tests {
         assert_eq!(named("They may re\u{AD}sign it.", "They may re-sign it."), ["re-sign"]);
         assert_eq!(named("They may re\u{AD}sign it.", "They may re-\nsign it."), ["re-sign"]);
         assert_eq!(named("They may re-\nsign it.", "They may re-\nsign it."), [""; 0]);
+        for (a, b) in [("They re-\nsigned it.", "They resign-\ned it."), ("They re\u{AD}signed it.", "They resign\u{AD}ed it.")] {
+            assert_eq!(changes(&[a], &[b]), vec![]);
+            assert_eq!((named(a, b), named(b, a)), (vec!["re-signed / resign-ed".to_string()], vec!["resign-ed / re-signed".to_string()]), "{a:?}");
+        }
         let inside = compare(&pages(&["Any ten\u{AD}ant pays."]), &pages(&["Any tenant pays."])).broken;
         assert_eq!(inside.into_iter().collect::<Vec<_>>(), [(false, "ten-ant".into())], "never \"probably only broken\" inside a line");
         let (y, z) = ("1.2 The Landlord keeps the roof and the pipes in repair.", "1.3 Notices are sent in writing.");

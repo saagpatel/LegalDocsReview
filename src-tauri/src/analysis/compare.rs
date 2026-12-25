@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::ai::page_ranges;
 use crate::analysis::reading::{ReadPage, THIN_LETTERS};
-use crate::db::{comparisons, documents, Database};
+use crate::db::{comparisons, documents, pages, Database};
 use crate::diff::{self, Line, Op, Read};
 use crate::documents::{compute_file_hash, pdf};
 use crate::error::{AppError, AppResult};
@@ -48,8 +48,12 @@ fn unread(name: &str, pages: &[ReadPage], read: &Read, unseen: Option<&pdf::Unse
 }
 
 /// Look at the stored PDF again for what is not in its text. `None` when it is gone, is another file
-/// than the one that was uploaded, or cannot be read.
+/// than the one that was uploaded, or cannot be read. One without stored pages is not read again: that
+/// was just tried, and the notes say so.
 async fn look_for_unseen(db: &Database, id: &str) -> AppResult<Option<pdf::Unseen>> {
+    if pages::list(&db.conn.lock().expect("db lock poisoned"), id)?.is_empty() {
+        return Ok(None);
+    }
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), id)?;
     let path = std::path::PathBuf::from(&doc.stored_path);
     let file = path.clone();
