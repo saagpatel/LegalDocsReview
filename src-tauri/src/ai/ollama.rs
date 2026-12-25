@@ -67,12 +67,15 @@ pub(crate) fn context_limit_from_show(body: &serde_json::Value) -> Option<usize>
 /// than `num_ctx`. If it is, the prompt did not fit (an Ollama that does not know `truncate` cuts
 /// it silently), so the answer cannot be trusted.
 pub(crate) fn check_counts(prompt_eval_count: Option<usize>, num_ctx: usize, num_predict: usize) -> AppResult<()> {
-    if let Some(counted) = prompt_eval_count {
-        if counted + num_predict > num_ctx {
-            return Err(AppError::AiProvider(format!(
-                "The model counted {counted} prompt tokens, so the prompt and the {num_predict} token reply do not fit its context of {num_ctx}. The answer may be cut off."
-            )));
-        }
+    let Some(counted) = prompt_eval_count else {
+        return Err(AppError::AiProvider(
+            "This Ollama did not say how many prompt tokens it read, and its version is not known, so the answer cannot be checked. Please update Ollama.".to_string(),
+        ));
+    };
+    if counted + num_predict > num_ctx {
+        return Err(AppError::AiProvider(format!(
+            "The model counted {counted} prompt tokens, so the prompt and the {num_predict} token reply do not fit its context of {num_ctx}. The answer may be cut off."
+        )));
     }
     Ok(())
 }
@@ -100,12 +103,13 @@ impl OllamaProvider {
     }
 
     /// Refuse an Ollama older than 0.12.6. `Ok(true)` means the server is known to understand
-    /// `truncate`, so its own error and `done_reason` can be relied on. `Ok(false)` means the version
+    /// `truncate`, so its own error and `done_reason` can be relied on (the second value says whether the
+    /// server answered at all). `Ok((false, _))` means the version
     /// is not known (the server did not answer, or a source build reports 0.0.0): nothing is blocked,
     /// but the model's own prompt count is checked after the reply.
-    async fn check_version(&self) -> AppResult<bool> {
+    async fn check_version(&self) -> AppResult<(bool, bool)> {
         if *self.version_ok.lock().expect("version lock poisoned") {
-            return Ok(true);
+            return Ok((true, true));
         }
         let url = format!("{}/api/version", self.base_url);
         let version = async {
@@ -113,16 +117,16 @@ impl OllamaProvider {
             body.get("version")?.as_str().map(|s| s.to_string())
         }
         .await;
-        let Some(text) = version else { return Ok(false) };
+        let Some(text) = version else { return Ok((false, false)) };
         match parse_version(&text) {
             // A build from source reports 0.0.0: it is not "too old", it is unknown.
-            Some((0, 0, 0)) | None => Ok(false),
+            Some((0, 0, 0)) | None => Ok((false, true)),
             Some(v) if v < MIN_OLLAMA => Err(AppError::AiProvider(format!(
                 "This Ollama is version {text}. Versions before 0.12.6 can cut a long contract without saying so, so it is not used. Please update Ollama."
             ))),
             Some(_) => {
                 *self.version_ok.lock().expect("version lock poisoned") = true;
-                Ok(true)
+                Ok((true, true))
             }
         }
     }
@@ -166,8 +170,13 @@ impl OllamaProvider {
         temperature: f64,
         num_predict: usize,
     ) -> AppResult<String> {
-        let truncate_known = self.check_version().await?;
+        let (truncate_known, version_answered) = self.check_version().await?;
         let limit = self.model_limit().await;
+        if !truncate_known && limit.is_none() && !version_answered {
+            return Err(AppError::AiProvider(
+                "Ollama did not answer questions about its version or the model, so the app cannot tell whether the text fits. Check that Ollama is running and the model name is right.".to_string(),
+            ));
+        }
         let prompt_bytes = system.len() + prompt.len();
         let plan = match limit {
             Some(l) => context::plan(prompt_bytes, num_predict, l),
@@ -186,7 +195,7 @@ impl OllamaProvider {
                 )
             }));
         }
-        let request = OllamaRequest {
+        let mut request = OllamaRequest {
             model: self.model.clone(),
             prompt: prompt.to_string(),
             system: system.to_string(),
@@ -202,36 +211,54 @@ impl OllamaProvider {
         };
 
         let url = format!("{}/api/generate", self.base_url);
-        let response = self
-            .client
-            .post(&url)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|e| AppError::AiProvider(format!("Ollama connection failed: {e}")))?;
+        let mut num_ctx = plan.num_ctx;
+        // The headroom in num_ctx is a guess. When Ollama says the prompt or the reply did not fit
+        // and num_ctx is below the model's known limit, the call is repeated once at the limit.
+        let mut retried = false;
+        loop {
+            request.options.num_ctx = num_ctx as i32;
+            let response = self
+                .client
+                .post(&url)
+                .json(&request)
+                .send()
+                .await
+                .map_err(|e| AppError::AiProvider(format!("Ollama connection failed: {e}")))?;
 
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::AiProvider(format!(
-                "Ollama returned {status}: {body}"
-            )));
-        }
+            let can_retry = !retried && limit.is_some_and(|l| num_ctx < l);
+            if !response.status().is_success() {
+                let status = response.status();
+                if can_retry && status.as_u16() == 400 {
+                    retried = true;
+                    num_ctx = limit.unwrap_or(num_ctx);
+                    continue;
+                }
+                let body = response.text().await.unwrap_or_default();
+                return Err(AppError::AiProvider(format!(
+                    "Ollama returned {status}: {body}"
+                )));
+            }
 
-        let ollama_resp: OllamaResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
+            let ollama_resp: OllamaResponse = response.json().await
+                .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
 
-        // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false). Only
-        // where the version is unknown is the model's own count checked.
-        if !truncate_known {
-            check_counts(ollama_resp.prompt_eval_count, plan.num_ctx, num_predict)?;
+            // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false).
+            // Only where the version is unknown is the model's own count checked.
+            if !truncate_known {
+                check_counts(ollama_resp.prompt_eval_count, num_ctx, num_predict)?;
+            }
+            if ollama_resp.done_reason.as_deref() == Some("length") {
+                if can_retry {
+                    retried = true;
+                    num_ctx = limit.unwrap_or(num_ctx);
+                    continue;
+                }
+                return Err(AppError::AiProvider(
+                    "The model stopped at its length limit, so its answer is incomplete.".to_string(),
+                ));
+            }
+            return Ok(ollama_resp.response);
         }
-        if ollama_resp.done_reason.as_deref() == Some("length") {
-            return Err(AppError::AiProvider(
-                "The model stopped at its length limit, so its answer is incomplete.".to_string(),
-            ));
-        }
-        Ok(ollama_resp.response)
     }
 
     async fn generate_json(&self, system: &str, prompt: &str) -> AppResult<String> {

@@ -180,3 +180,40 @@ pub async fn run_full_analysis(
     let risk = run_risk_assessment(db, provider, document_id, &extraction.id).await?;
     Ok((extraction, risk))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::OllamaProvider;
+    use crate::testsupport::mock_ollama::MockOllama;
+
+    #[tokio::test]
+    async fn a_refused_analysis_leaves_the_document_ready_to_analyze_again() {
+        let db = Database::in_memory().unwrap();
+        let id = {
+            let conn = db.conn.lock().unwrap();
+            let doc = documents::insert(
+                &conn,
+                &documents::CreateDocument {
+                    filename: "lease.pdf".into(),
+                    original_path: "lease.pdf".into(),
+                    stored_path: "lease.pdf".into(),
+                    file_hash: "h".into(),
+                    file_size: 1,
+                    contract_type: "lease".into(),
+                },
+            )
+            .unwrap();
+            documents::update_text(&conn, &doc.id, "A short lease.", 1).unwrap();
+            doc.id
+        };
+        // A model whose context is smaller than the reply allowance refuses every call.
+        let tiny = MockOllama::start(Some(2048), Arc::new(|_| String::new()));
+        let provider: Arc<dyn AiProvider> = Arc::new(OllamaProvider::new(tiny.url.clone(), "m".into()));
+        let err = run_extraction(&db, provider, &id).await.unwrap_err();
+        let conn = db.conn.lock().unwrap();
+        let doc = documents::get_by_id(&conn, &id).unwrap();
+        assert_eq!(doc.processing_status, "extracted", "Analyze must stay available");
+        assert_eq!(doc.error_message.as_deref(), Some(err.to_string().as_str()));
+    }
+}
