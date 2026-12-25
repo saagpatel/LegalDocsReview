@@ -111,21 +111,20 @@ class Pile:
         )
         return int(row.fetchone()[0])
 
-    def decide(self, lines: list[str]) -> None:
-        """Lets a person overrule the judge: "keep" or "drop", a tab, and the link of a lease that is kept or set apart."""
+    def decide(self, lines: list[str]) -> list[str]:
+        """Lets a person overrule the judge: "keep" or "drop", a tab, and a link. Returns what could not be done."""
         wanted: dict[str, str] = {}
         for at, line in enumerate(lines, 1):
             word, _, url = (part.strip() for part in line.partition("\t"))
-            if not line.strip():
-                continue
-            if word not in {"keep", "drop"} or wanted.get(url, word) != word:
+            if line.strip() and (word not in {"keep", "drop"} or wanted.setdefault(url, word) != word):
                 raise ValueError(f"line {at} of decisions.tsv is not keep or drop, a tab and a link, or says the opposite of another line")
-            row = self.db.execute("SELECT status, reason FROM leases WHERE url = ?", (url,)).fetchone()
-            if row is None or (row[0] == "refused" and row[1] != DROPPED):
-                raise ValueError(f"line {at} of decisions.tsv: no lease with this link is kept or set apart")
-            wanted[url] = word
+        undone = []
         with self.db:
             for url, word in wanted.items():
+                row = self.db.execute("SELECT status, reason FROM leases WHERE url = ?", (url,)).fetchone()
+                if row is None or (row[0] == "refused" and row[1] != DROPPED):
+                    undone.append(f"cannot {word} {url}: {'it is not in the pile' if row is None else row[1]}")
+                    continue
                 status, reason = ("kept", KEPT) if word == "keep" else ("refused", DROPPED)
                 self.db.execute("UPDATE leases SET status = ?, reason = ? WHERE url = ?", (status, reason, url))
             kept = [(lease, shingles(text)) for lease, text in self.db.execute("SELECT id, text FROM leases WHERE status = 'kept'")]
@@ -135,6 +134,11 @@ class Pile:
                     if lease in by_hand and lease != other and similarity(marks, theirs) > SAME_LEASE:
                         raise ValueError(f"decisions.tsv keeps lease {lease}, but it is nearly the same as lease {other}, which counts already")
         self._load()
+        return undone
+
+    def by_hand(self) -> dict[str, int]:
+        """How many leases a person has kept and dropped, now or in an earlier run."""
+        return {reason: self.db.execute("SELECT count(*) FROM leases WHERE reason = ?", (reason,)).fetchone()[0] for reason in (KEPT, DROPPED)}
 
     def count(self, status: str) -> int:
         return int(self.db.execute("SELECT count(*) FROM leases WHERE status = ?", (status,)).fetchone()[0])

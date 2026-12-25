@@ -61,10 +61,11 @@ their clauses word for word count as one.
 
 A person has the last word. `data/decisions.tsv` holds one line for each decision: `keep` or
 `drop`, a tab, and the link. `keep` lets a lease count that was set apart; `drop` takes one out
-that was kept by mistake. Its doubts stay on record, and changing the line changes the
-decision, but taking it out does not.
-Refused papers cannot be kept this way. Read the premises and the use of every kept lease before
-you count anything: the judge knows words, not meaning.
+that was kept by mistake. Both commands and `data/rarity.json` say how many leases were kept and
+dropped by hand. Changing a line changes the decision, but taking it out does not. A refused paper
+cannot be kept this way. When a lease is dropped, a later copy of it is refused too, even one that
+would add up. Read the premises and the use of every kept lease before you count anything: the
+judge knows words, not meaning.
 
 A link has to lead into the SEC's archive. Made-up leases use a name that ends in `.test`, which
 can never be a real site, and never go into one pile with real ones.
@@ -98,23 +99,30 @@ sentence, when its limit or trigger is not in the quote, or when it has another 
 names each refused line.
 
 Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
-that) or **single** (one lease). With ten leases or fewer nothing can be rare. The result is
-`data/rarity.json`. Three more files say what is still to be done or looked at:
+that) or **single** (no twin found among its five nearest neighbors). With ten leases or fewer
+nothing can be rare. A copy of a lease that was reworded a little more than the 80 percent above
+allows counts as a second lease, and makes a rare demand out of a single one. The result is
+`data/rarity.json`. Three more files say what is open:
 
 - `to-label.jsonl`: clauses with words that no label quotes. Rests of up to three words are left out.
 - `to-compare.jsonl`: a demand and one of its five nearest neighbors by shared words. The same
   demand under two labels would count as two. So each pair needs a line in `labels.jsonl`,
   `{"same": ["tenant must: ...", "tenant must: ..."]}` or the same with `different`.
-- `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels. Perhaps a second
-  demand in them was not named. This is a hint and does not keep the counts from being final.
+- `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels of a demand.
+  This is only a hint: perhaps a demand in them was not named.
 
-The command ends with 0 when the first two are empty and no line is refused, else with 1. What it
-cannot see, even then:
+The command ends with 0 when the first two are empty and no line is refused, else with 1. What
+nobody is asked about, even then:
 
-- whether a label describes its quote well, or says "no demand" of a sentence that has one;
-- two different demands under one label: they are counted as one, without any sign;
-- one demand in two labels and quite different words: no neighbor, so nobody is asked, and it counts
-  as two. When this was tried on purpose, most of the final counts were wrong.
+- one demand in two labels and quite different words. It counts as two. When this was tried on
+  purpose, most counts were wrong;
+- two different demands under one label. They are counted as one;
+- a label that describes its quote badly;
+- a demand behind another one under a single "shall" ("pay rent, sweep the hall and feed the
+  goldfish"), an odd rest of three words, and a short clause without a title that more text
+  follows ("3. No pets. Tenant shall ..."), because "No pets" is taken for the title;
+- two sentences that look like one, because the space after the full stop is missing, the next one
+  begins with a small letter or a bullet, or the first one ends with "St." or "No.".
 
 ## The booklet
 

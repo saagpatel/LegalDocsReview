@@ -3,8 +3,8 @@
     uv run python -m tests.odd_labels --count 2000 --seed 1
 
 Each pile knows which lines are honest, and how many leases really make each demand. Some demands are worded in two
-ways, under two labels. Then the pairs that the count asks about are answered truly until it calls itself final, and
-only that final count is compared with the truth. With `--far` the two wordings share hardly any words.
+ways, under two labels. Then the pairs that the count asks about are answered truly until no question is open, and
+only then is it compared with the truth. With `--far` the two wordings share hardly any words.
 """
 
 import argparse
@@ -135,8 +135,8 @@ def slips(one: MadeUp) -> list[str]:
     return [way for at, way in one.wrong.items() if at not in refused] + ["honest line refused" for _ in refused - set(one.wrong)]
 
 
-def final(one: MadeUp) -> str:
-    """Drops the wrong lines, answers what the count asks until it is final, and compares it with the truth."""
+def settled(one: MadeUp) -> str:
+    """Drops the wrong lines, answers what the count asks until no question is open, and compares it with the truth."""
     lines = [line for at, line in enumerate(one.lines, 1) if at not in one.wrong]
     total = one.pile.count("kept")
     for _ in range(30):
@@ -144,15 +144,15 @@ def final(one: MadeUp) -> str:
         groups = count(labels, total)
         pairs = {(min(group.keys[0], other), max(group.keys[0], other)) for group in groups for other in group.compare}
         if labels.refused or labels.open or contradictions(groups, labels):
-            return "never final"
+            return "open questions for ever"
         if not pairs:
             break
         lines += [json.dumps({"same" if one.names[a] == one.names[b] else "different": [a, b]}) for a, b in sorted(pairs)]
     else:
-        return "never final"
+        return "open questions for ever"
     found = sorted((sorted(group.leases), group.mark) for group in groups)
     marks = {what: "single" if len(real) == 1 else "common" if len(real) / total >= 0.2 else "rare" for what, real in one.truth.items()}
-    return "final and right" if found == sorted((sorted(real), marks[what]) for what, real in one.truth.items()) else "final and WRONG"
+    return "no open questions, right" if found == sorted((sorted(real), marks[what]) for what, real in one.truth.items()) else "no open questions, WRONG"
 
 
 def main() -> None:
@@ -168,7 +168,7 @@ def main() -> None:
         one = MadeUp(seed, options.far)
         planted.update(one.wrong.values())
         believed.update(slips(one))
-        marks[final(one)] += 1
+        marks[settled(one)] += 1
     print(f"seed {options.seed}, {options.count} piles, {planted.total()} wrong lines, {believed.total()} read wrongly {dict(believed) or ''}")
     for verdict, number in sorted(marks.items()):
         print(f"{number:6}  {verdict}")

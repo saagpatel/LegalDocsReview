@@ -32,8 +32,8 @@ class Result:
     """The odd clauses that came back alone, in their exact words."""
     false: list[str]
     """Ordinary clauses that came back as well."""
-    final: bool
-    """Whether the count itself said that nothing is left to do."""
+    settled: bool
+    """Whether no question was open."""
     rounds: int
 
 
@@ -74,7 +74,7 @@ def hunt(folder: Path, truth: dict[str, str], truly: bool = True) -> Result:
     Not `truly`: it calls every pair different, as somebody would who does not look.
     """
     for rounds in range(1, 30):
-        labels, groups, final = tool.tally(folder)
+        _, groups, settled = tool.tally(folder)
         asked = [json.loads(line) for line in (folder / "to-compare.jsonl").read_text(encoding="utf-8").splitlines()]
         if not asked:
             break
@@ -84,7 +84,7 @@ def hunt(folder: Path, truth: dict[str, str], truly: bool = True) -> Result:
                 file.write(json.dumps({"same" if same else "different": [pair["one"], pair["other"]]}) + "\n")
     alone = [group.demands[0].quote for group in groups if group.mark == "single"]
     odd = {sentence for sentence, key in truth.items() if key in ODD}
-    return Result([one for one in alone if one in odd], [one for one in alone if one not in odd], final, rounds)
+    return Result([one for one in alone if one in odd], [one for one in alone if one not in odd], settled, rounds)
 
 
 def twins_proposed(seed: int, size: int = 10) -> tuple[int, int]:
@@ -112,13 +112,13 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=1)
     options = parser.parse_args()
     print(f"seed {options.seed}, {options.count} piles of ten leases with ten odd clauses each")
-    print(" slips  pairs compared  least found  most false  piles that pass  counts called final")
+    print(" slips  pairs compared  least found  most false  piles that pass  no open question")
     for slips, compare in ((0.0, True), (0.05, True), (0.05, False), (0.2, True), (0.2, False)):
         results = [run(at, slips, compare) for at in range(options.seed * 1_000_000, options.seed * 1_000_000 + options.count)]
         good = Counter(len(one.found) >= ENOUGH and len(one.false) <= MOST_FALSE for one in results)
         least, most = min(len(one.found) for one in results), max(len(one.false) for one in results)
-        final = sum(one.final for one in results)
-        print(f"{slips:6.0%}  {'truly' if compare else 'all different':14}  {least:11}  {most:10}  {good[True]:15}  {final:19}")
+        settled = sum(one.settled for one in results)
+        print(f"{slips:6.0%}  {'truly' if compare else 'all different':14}  {least:11}  {most:10}  {good[True]:15}  {settled:16}")
     proposed, wordings = twins_proposed(options.seed)
     print(f"With a label of its own for each wording, {proposed} of {wordings} find a true twin among their {NEIGHBORS} neighbors.")
 
