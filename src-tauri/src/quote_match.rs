@@ -25,11 +25,11 @@ const SOFT_HYPHEN: char = '\u{00AD}';
 /// Marks that may say which of several lines holds: "○ Landlord ● Tenant" says who pays.
 /// The private ones are the boxes and ticks of the Wingdings font.
 const TICKS: &[char] = &[
-    '○', '◯', '□', '☐', '◻', '❏', '❑', '▢', '⬜', '⚪', '🔲', '🔳', '\u{F0A8}', '\u{F06F}', '\u{F071}', '●', '■', '◉', '⦿', '⬤', '◼', '⬛', '⚫', '☑',
-    '☒', '✅', '❎', '❌', '✓', '✔', '✗', '✘', '⊠', '⊗', '⊙', '🗹', '🗷', '\u{F0FB}', '\u{F0FC}', '\u{F0FD}', '\u{F0FE}',
+    '○', '◯', '□', '☐', '◻', '❏', '❑', '❐', '❒', '▢', '⬜', '⚪', '🔲', '🔳', '\u{F0A8}', '\u{F06F}', '\u{F071}', '●', '■', '◉', '⦿', '⬤', '◼', '⬛', '⚫', '☑',
+    '☒', '✅', '❎', '❌', '✓', '✔', '✗', '✘', '✖', '✕', '🗸', '🗵', '⊠', '⊗', '⊙', '🗹', '🗷', '\u{F0FB}', '\u{F0FC}', '\u{F0FD}', '\u{F0FE}',
 ];
 /// The open ones among them come first.
-const OPEN: usize = 15;
+const OPEN: usize = 17;
 
 /// Whether an item of a list starts here: at the start of a line, or behind a bullet or a number such
 /// as "2.", "3.1", "(a)" or "iv)".
@@ -104,9 +104,11 @@ impl Marks {
         // "$[ ]" and "form()" are no marks either.
         let brackets: Vec<_> = self.brackets(line).into_iter().filter(|(from, _)| !line[..*from].ends_with(|c: char| !c.is_whitespace())).collect();
         let others = marks.len() + brackets.len() > 1;
+        // "Fee: [ ] $500 [x] $900": one that holds an x shows that the others are marks, too.
+        let chosen = others && brackets.iter().any(|(from, to)| line[*from..*to].contains(['x', 'X']));
         let counts = |(from, to): &(usize, usize)| {
             let before = line[..*from].trim_end();
-            starts_an_item(before) || ((others || before.ends_with(':')) && line[*to..].trim_start().starts_with(char::is_alphabetic))
+            chosen || starts_an_item(before) || ((others || before.ends_with(':')) && line[*to..].trim_start().starts_with(char::is_alphabetic))
         };
         marks.extend(brackets.iter().copied().filter(counts));
         marks
@@ -139,9 +141,11 @@ fn mark(c: char) -> char {
 }
 
 /// Marks belong to the words in front of them when the line ends with one and does not begin with one.
+/// A field to sign may follow: "I agree ☐ Initials: ____".
 fn marks_are_behind(line: &str, marks: &[(usize, usize)]) -> bool {
     let begins = marks.iter().any(|(from, _)| starts_an_item(&line[..*from]));
-    let ends = marks.iter().any(|(_, to)| !line[*to..].contains(char::is_alphanumeric));
+    let is_field = |word: &str| ["initial", "date", "sign", "name"].iter().any(|field| word.to_lowercase().starts_with(field));
+    let ends = marks.iter().any(|(_, to)| line[*to..].split(|c: char| !c.is_alphanumeric()).find(|word| !word.is_empty()).is_none_or(is_field));
     ends && !begins
 }
 
@@ -286,13 +290,14 @@ impl<'a> Contract<'a> {
         if marks_are_behind(line, &marks) {
             return false;
         }
-        let alone = |line: &str| marks_of(line).iter().any(|(from, to)| line[*from..*to] == *line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{FE0E}' | '\u{FE0F}')));
+        let rest = |line: &'a str| line.trim_start_matches(['\u{FE0E}', '\u{FE0F}']);
+        let alone = |line: &'a str| marks_of(line).iter().any(|(from, to)| starts_an_item(&line[..*from]) && starts_an_item(rest(&line[*to..])));
         marks.iter().any(|(from, _)| *from < at) || self.line_before(origin.page, from).is_some_and(alone)
     }
 
-    /// The line with text before a place, also on the page before. Running headers and footers are none.
+    /// The line with text before a place, also on a page before. Running headers and footers are none.
     fn line_before(&self, page: usize, start: usize) -> Option<&'a str> {
-        for at in (page.saturating_sub(1)..=page).rev() {
+        for at in (0..=page).rev() {
             let text = self.pages[at].text;
             let mut end = if at == page { start } else { text.len() };
             while end > 0 {
@@ -311,8 +316,11 @@ impl<'a> Contract<'a> {
     /// Whether the words after the quote say "☐ Yes ☒ No": then they decide about it.
     fn is_asked(&self, text: &Folded, end: usize) -> bool {
         let last = text.origin[end - 1];
-        let near = self.pages[last.page].text[last.end..].chars().take(24).collect::<String>().to_lowercase();
-        let words: Vec<&str> = near.split(|c: char| !c.is_alphanumeric()).filter(|word| !matches!(*word, "" | "x")).collect();
+        let next: String = self.pages[last.page].text[last.end..].chars().take(400).collect::<String>().to_lowercase();
+        let parts: Vec<&str> = next.split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | ':' | '\u{2026}')).filter(|part| !part.is_empty()).collect();
+        let near: String = parts.join(" ").chars().take(30).collect();
+        let is_answer = |word: &&str| !matches!(*word, "" | "x" | "check" | "tick" | "choose" | "select" | "one");
+        let words: Vec<&str> = near.split(|c: char| !c.is_alphanumeric()).filter(is_answer).collect();
         // Both, because many a sentence begins with "No".
         matches!(words.first(), Some(&("yes" | "no"))) && words.contains(&"yes") && words.contains(&"no") && (near.contains(TICKS) || !self.marks.brackets(&near).is_empty())
     }
@@ -326,7 +334,7 @@ impl<'a> Contract<'a> {
         let at = last.start - from;
         let marks = self.marks.in_line(line);
         if marks.iter().any(|(from, to)| (*from..*to).contains(&at)) {
-            return marks.iter().any(|(from, to)| (*from..*to).contains(&at) && starts_an_item(&line[..*from]));
+            return !marks_are_behind(line, &marks);
         }
         marks_are_behind(line, &marks) && marks.iter().any(|(from, _)| *from > at)
     }
@@ -655,13 +663,13 @@ fn cuts(text: &[char], at: usize) -> bool {
         || (digit(a) && in_number(b) && digit(after))
         || (digit(before) && in_number(a) && digit(b))
         || (matches!(a, '.' | '-') && digit(b))
-        || (a == '-' && amount(b))
+        || (a == '-' && (amount(b) || matches!(b, '₹' | '₪' | '₩') || matches!(next_word(at).as_str(), "eur" | "usd" | "us" | "gbp" | "chf" | "cad" | "aud")))
         || (number && percent(b))
         || (number && b == ' ' && percent(after))
         || (digit(a) && b == ' ' && (fraction(at + 1) || (text[at..].starts_with(&[' ', 'a', 'n', 'd', ' ']) && fraction(at + 5))))
         || (digit(before) && a == ' ' && fraction(at))
         || parts_at_a_slash(text, at)
-        || (number && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
+        || ((word(a) || a == ')') && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
         || (digit(a) && b == ',' && after == ' ' && group(at + 2))
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
         || (word(a) && b == ' ' && scale(at + 1))
@@ -1244,12 +1252,14 @@ mod tests {
             "3.1 [ ] The Landlord pays for all repairs", "- [ ] The Landlord pays for all repairs", "\u{2022} [ ] The Landlord pays for all repairs",
             "Repairs: [ ] The Landlord pays for all repairs", "[\u{A0}] The Landlord pays for all repairs", "[\t] The Landlord pays for all repairs",
             "The Landlord pays for all repairs \u{2610};", "The Landlord pays for all repairs \u{2610} ____", "The Landlord pays for all repairs (\u{2610})",
-            "The Landlord pays for all repairs\t\u{2610}\t",
+            "The Landlord pays for all repairs\t\u{2610}\t", "The Landlord pays for all repairs \u{2610} Initials: ____", "The Landlord pays for all repairs \u{2610} Date: 5/1",
+            "The Landlord pays for all repairs ........................ \u{2610} Yes \u{2612} No", "The Landlord pays for all repairs (check one): [ ] Yes      ______ [x] No",
+            "1. \u{2610}\nThe Landlord pays for all repairs", "\u{2610} (a)\nThe Landlord pays for all repairs",
             "The Landlord pays for all repairs: \u{2610} Yes \u{2612} No", "The Landlord pays for all repairs\n[ ] Yes [x] No", "The Landlord pays for all repairs? Yes \u{2610} No \u{2612}",
         ] {
             assert!(other_mark(&[text], REPAIRS).is_some(), "{text}");
         }
-        for mark in "\u{2B1C}\u{2705}\u{26AA}\u{26AB}\u{1F532}\u{274C}\u{25A2}\u{F0FB}\u{F06F}\u{F071}".chars() {
+        for mark in "\u{2716}\u{2715}\u{2752}\u{2B1C}\u{2705}\u{26AA}\u{26AB}\u{1F532}\u{274C}\u{25A2}\u{F0FB}\u{F06F}\u{F071}".chars() {
             assert!(other_mark(&[&format!("{mark} {REPAIRS}")], REPAIRS).is_some(), "{mark}");
         }
         for text in ["1. The Landlord pays for all repairs", "The rent (x) and\nThe Landlord pays for all repairs", "The Landlord pays for all repairs. No pets are allowed.",
@@ -1269,6 +1279,16 @@ mod tests {
         }
         // One alone in its line, also as an emoji.
         assert!(other_mark(&["\u{2610}\u{FE0F}\nThe Landlord pays for all repairs"], REPAIRS).is_some());
+        // The mark of the next option in the same line is none for the words before it.
+        for (text, quote) in [
+            ("\u{2610} The Landlord pays for all repairs \u{2612} The Tenant pays for all repairs", "\u{2610} The Landlord pays for all repairs \u{2612}"),
+            ("The Landlord pays for all repairs. \u{2610} Pets are allowed in the garden.", "The Landlord pays for all repairs. \u{2610}"),
+            ("Fee: [ ] $500 a month [x] $900 a month", "$500 a month"),
+        ] {
+            assert!(other_mark(&[text], quote).is_some(), "{quote:?} of {text:?}");
+        }
+        assert_eq!(found(&["I agree to pay for repairs \u{2612} Initials: ab"], "I agree to pay for repairs \u{2612}").len(), 1);
+        assert!(other_mark(&["Repairs are paid as marked.\n\u{2610}", " ", "The Landlord pays for all repairs"], REPAIRS).is_some());
         // One that is alone at the end of a page, above its footer.
         let pages = ["Repairs are paid as marked here.\n\u{2610}\nLease 1", "The Landlord pays for all repairs\nLease 2", "Pets are allowed in the garden.\nLease 3"];
         assert!(other_mark(&pages, REPAIRS).is_some());
@@ -1295,7 +1315,8 @@ mod tests {
     #[test]
     fn a_number_keeps_what_belongs_to_it() {
         for (text, part) in [
-            ("The deposit is -$500 a month in winter", "$500 a month in winter"), ("A term of 12-18 months in all", "A term of 12"),
+            ("The deposit is -$500 a month in winter", "$500 a month in winter"), ("The deposit is -EUR 500 a month", "EUR 500 a month"),
+            ("The late fee is five percent of it", "The late fee is five"), ("The late fee is 5 (five) percent of it", "The late fee is 5 (five)"), ("A term of 12-18 months in all", "A term of 12"),
             ("The late fee is five (5) percent of it", "The late fee is five (5)"), ("The late fee is five (5)% of it", "The late fee is five (5)"),
             ("The late fee is 5 and 1/2 percent of it", "The late fee is 5"), ("The late fee is 5\u{BD} % of it", "The late fee is 5\u{BD}"), ("The late fee is 5\u{BD} percent of it", "The late fee is 5\u{BD}"),
         ] {
