@@ -64,6 +64,12 @@ async fn look_for_unseen(db: &Database, id: &str) -> AppResult<Option<pdf::Unsee
     Ok(pdf::read_blocking(path).await.ok().filter(|read| !read.pages.is_empty()).map(|read| read.unseen))
 }
 
+/// A list of words. A long one starts with how many there are.
+fn counted(words: &[&str]) -> String {
+    let count = if words.len() > 10 { format!("{} words: ", words.len()) } else { String::new() };
+    format!("{count}{}", words.join(", "))
+}
+
 /// What was left out of a contract, line by line with the number of its pages.
 fn left_out(name: &str, read: &Read) -> String {
     let line = |((line, ahead), on): &(Line, Vec<usize>)| {
@@ -102,7 +108,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
     }
     let no_broken_word = result.broken.is_empty();
     if !no_broken_word {
-        let words = |ordinary: bool| result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(", ");
+        let words = |ordinary: bool| counted(&result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>());
         for (words, what) in [(words(false), "Look at these words, the hyphen may belong to them"), (words(true), "Probably only broken to fit the line")] {
             if !words.is_empty() {
                 notes.push(format!("{what}: {words}. The contracts write them differently: whole, broken at a line end, or with a hidden hyphen. They count as the same."));
@@ -227,6 +233,15 @@ mod tests {
         db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = '' WHERE id = ?1", [&a]).unwrap();
         let (_, result) = compared(&db, &a, &b).await;
         assert!(result["notes"][0].as_str().unwrap().contains("could not be looked at again"), "{result}");
+    }
+
+    #[test]
+    fn a_long_list_of_words_starts_with_their_number_and_keeps_them_all() {
+        let words: Vec<String> = (0..214).map(|n| format!("re-{n}")).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        assert_eq!((counted(&[]), counted(&words[..2])), (String::new(), "re-0, re-1".to_string()));
+        let long = counted(&words);
+        assert!(long.starts_with("214 words: re-0, re-1, ") && long.ends_with(", re-213") && long.matches("re-").count() == 214, "{long}");
     }
 
     /// "Every word is the same" stands only when nothing at all was left out.
