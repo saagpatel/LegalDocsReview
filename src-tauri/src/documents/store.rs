@@ -109,37 +109,58 @@ fn same_entry(stored: &Path, other: &Path) -> AppResult<bool> {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         found => found.map(Some),
     };
-    let (Some(a), Some(b)) = (real(stored)?, real(other)?) else { return Ok(false) };
-    same_entry_of(stored, other, &a, &b)
+    match (real(stored)?, real(other)?) {
+        (Some(a), Some(b)) => same_entry_of(stored, other, &a, &b),
+        _ => Ok(false),
+    }
 }
 
 /// `a` and `b` are where the paths lead in the end.
 #[cfg(unix)]
 fn same_entry_of(stored: &Path, other: &Path, a: &Path, b: &Path) -> AppResult<bool> {
-    use std::os::unix::fs::MetadataExt;
-    let same_file = |a: &Path, b: &Path| -> io::Result<bool> {
-        let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
-        Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
-    };
-    let same_name = |a: &Path, b: &Path| -> io::Result<bool> {
-        let (Some(folder_a), Some(folder_b)) = (a.parent(), b.parent()) else { return Ok(false) };
-        Ok(a.file_name() == b.file_name() && same_file(folder_a, folder_b)?)
-    };
-    let is_link = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.is_symlink());
-    if !same_file(a, b)? {
+    if number(fs::metadata(a)?) != number(fs::metadata(b)?) {
         return Ok(false);
     }
-    // Only the link itself is removed.
-    if is_link(stored)? {
-        return Ok(same_name(stored, other)?);
+    if is_one_entry(stored, other)? {
+        return Ok(true);
     }
-    if is_link(other)? {
-        return Err(AppError::Validation(
-            "Another document reaches this file through a link. Delete that document first. Nothing was deleted.".into(),
-        ));
+    // Removing a link leaves the file alone.
+    if fs::symlink_metadata(stored)?.is_symlink() || !fs::symlink_metadata(other)?.is_symlink() {
+        return Ok(false);
     }
-    // A file with one name has one entry, however different the paths to it look.
-    Ok(fs::metadata(a)?.nlink() == 1 || same_name(a, b)?)
+    Err(AppError::Validation(
+        "Another document reaches this file through a link. Delete that document first. Nothing was deleted.".into(),
+    ))
+}
+
+/// What stands for a file, a folder or a link, whatever path leads to it.
+#[cfg(unix)]
+fn number(meta: fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+/// Whether two paths name one entry of one folder. Many drives take capitals and accents in more
+/// than one spelling, so the names alone do not tell: the folder knows how many entries it has.
+#[cfg(unix)]
+fn is_one_entry(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::DirEntryExt;
+    let (Some(folder_a), Some(folder_b)) = (a.parent(), b.parent()) else { return Ok(false) };
+    let (Some(name_a), Some(name_b)) = (a.file_name(), b.file_name()) else { return Ok(false) };
+    let entry = number(fs::symlink_metadata(a)?);
+    if entry != number(fs::symlink_metadata(b)?) || number(fs::metadata(folder_a)?) != number(fs::metadata(folder_b)?) {
+        return Ok(false);
+    }
+    let mut names = Vec::new();
+    for found in fs::read_dir(folder_a)? {
+        let found = found?;
+        if found.ino() == entry.1 {
+            names.push(found.file_name());
+        }
+    }
+    // With two entries, a name in another spelling could mean either: then the file stays.
+    let is_listed = |name: &std::ffi::OsStr| names.iter().any(|listed| listed == name);
+    Ok(names.len() < 2 || name_a == name_b || !is_listed(name_a) || !is_listed(name_b))
 }
 
 #[cfg(not(unix))]
@@ -369,6 +390,33 @@ mod tests {
         assert!(documents::get_by_id(&conn, &doc.id).is_ok());
         assert!(fs::remove_file(&other).is_err(), "still locked");
         assert_eq!(text(&doc), "a contract");
+    }
+
+    /// Most Macs take `Lease.pdf` and `lease.pdf` for one name.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn another_spelling_of_the_name_is_the_same_entry() {
+        let app = app();
+        fs::create_dir_all(&app.docs).unwrap();
+        fs::write(app.dir.path().join("contract"), "a contract").unwrap();
+        for link in [false, true] {
+            let stored = app.docs.join("3f1c9ab0_Lease.pdf");
+            if link {
+                std::os::unix::fs::symlink(app.dir.path().join("contract"), &stored).unwrap();
+            } else {
+                fs::hard_link(app.dir.path().join("contract"), &stored).unwrap();
+            }
+            let conn = app.db.conn.lock().unwrap();
+            let first = old_row(&conn, &stored.to_string_lossy());
+            let second = old_row(&conn, &app.docs.join("3f1c9ab0_lease.pdf").to_string_lossy());
+            if !Path::new(&second.stored_path).exists() {
+                return; // This drive tells them apart.
+            }
+            delete(&conn, &first.id).unwrap();
+            assert_eq!(text(&second), "a contract");
+            delete(&conn, &second.id).unwrap();
+            assert!(app.files().is_empty());
+        }
     }
 
     #[cfg(target_os = "macos")]
