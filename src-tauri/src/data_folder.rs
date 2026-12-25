@@ -128,7 +128,6 @@ mod unix {
         pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
             let is_own = [&self.path, &self.given].iter().any(|own| stored.parent() == Some(&own.join(folder)));
             let Some(name) = stored.file_name().and_then(|name| name.to_str()).filter(|_| is_own) else {
-                std::fs::symlink_metadata(stored)?;
                 return Err(io::Error::other("it is not in the data folder of this app"));
             };
             self.folder(folder)?.remove(name)

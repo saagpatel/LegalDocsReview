@@ -418,6 +418,20 @@ mod tests {
         assert!(Path::new(&doc.stored_path).exists());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_pdf_stored_under_the_old_name_of_the_data_folder_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+        let (db, doc) = installation(&old);
+        drop(db);
+        std::fs::rename(&old, &new).unwrap();
+        let db = crate::only_one::open(&new).unwrap();
+        let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
+        assert!(note.contains(&doc.stored_path) && note.contains("not in the data folder"), "{note}");
+        assert!(new.join("documents").join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+    }
+
     /// The folder `documents`, or the file in it.
     #[cfg(unix)]
     #[test]
