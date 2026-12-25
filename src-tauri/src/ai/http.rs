@@ -324,6 +324,42 @@ mod tests {
         assert_eq!(ended(server).await, 1, "parts of the contract that were sent");
     }
 
+    /// An Ollama built from source, which says neither its version nor the limit of the model. For the
+    /// second part it is too busy to answer the question about its version.
+    #[tokio::test]
+    async fn one_failed_question_costs_one_part_of_the_contract_and_not_the_others() {
+        use crate::analysis::reading::{read_contract, ReadPage, MAX_WINDOWS};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut versions, mut parts) = (0, 0);
+            for mut stream in listener.incoming().flatten() {
+                let Some((path, _)) = read_request(&mut stream) else { break };
+                versions += usize::from(path == "/api/version");
+                parts += usize::from(path == "/api/generate");
+                let (status, body) = match path.as_str() {
+                    "/api/version" if versions == 2 => ("503 X", "busy".to_string()),
+                    "/api/version" => ("200 OK", r#"{"version": "0.0.0"}"#.to_string()),
+                    "/api/show" => ("200 OK", "{}".to_string()),
+                    _ => {
+                        let clause = r#"{"clauses": [{"clause_type": "other", "title": "Rent", "text": "The Tenant pays the rent."}]}"#;
+                        ("200 OK", serde_json::json!({ "response": clause, "prompt_eval_count": 10, "done_reason": "stop" }).to_string())
+                    }
+                };
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+            parts
+        });
+        let pages: Vec<ReadPage> = (1..=9).map(|number| ReadPage { number, text: "The Tenant pays the rent. ".repeat(95) }).collect();
+        let provider: Arc<dyn AiProvider> = Arc::new(OllamaProvider::new(format!("http://{address}"), "llama3".into()));
+        let coverage = read_contract(&provider, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        drop(std::net::TcpStream::connect(address).unwrap());
+        let parts = ended(server).await;
+        assert!(coverage.windows_total >= 3, "{coverage:?}");
+        assert_eq!((coverage.windows_ok, parts), (coverage.windows_total - 1, coverage.windows_ok));
+        assert!(!coverage.read_pages.is_empty());
+    }
+
     #[test]
     fn the_limit_is_named_only_when_it_was_reached() {
         for (waited, limit, named) in [

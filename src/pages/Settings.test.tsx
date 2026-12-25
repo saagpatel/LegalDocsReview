@@ -1,22 +1,36 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
+import type { ProviderChoice } from "@/lib/privacy";
 import Settings from "./Settings";
 
 const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
 vi.mock("react-hot-toast", () => ({ default: toast }));
 
-let stored: Record<string, string>;
+let stored: Partial<ProviderChoice>;
+/** What a save waits for. */
+let onItsWay: Promise<void>;
 let broken: string[];
 beforeEach(() => {
   stored = {};
   broken = [];
   toast.error.mockClear();
+  onItsWay = Promise.resolve();
   invoke.mockImplementation(async (command: string, args) => {
-    const { key, value } = args as { key: string; value: string };
-    if (broken.includes(`${command} ${key}`)) throw new Error("It broke");
-    if (command === "set_setting") stored[key] = value;
-    return stored[key] ?? null;
+    if (broken.includes(command)) throw new Error("It broke");
+    if (command === "save_provider_choice") {
+      const { choice } = args as { choice: ProviderChoice };
+      await onItsWay;
+      stored = { ...choice };
+    }
+    if (command === "get_provider_choice")
+      return {
+        provider: "ollama",
+        ollamaUrl: "http://localhost:11434",
+        ollamaModel: "llama3",
+        ...stored,
+      };
+    return null;
   });
 });
 
@@ -37,7 +51,7 @@ it("starts with nothing leaving this Mac", async () => {
 });
 
 it("puts what applies now first until the choice is saved", async () => {
-  stored.ai_provider = "claude";
+  stored.provider = "claude";
   render(<Settings />);
   const status = within(await box()).getByRole("status");
   await change("AI Provider", "ollama");
@@ -59,7 +73,7 @@ it("puts what applies now first until the choice is saved", async () => {
   expect(await box()).toHaveTextContent(
     /while that runs, the app stops at once.*already sent or is on its way cannot be taken back/,
   );
-  expect(stored.ai_provider).toBe("ollama");
+  expect(stored.provider).toBe("ollama");
 });
 
 it("speaks once the typing stops, not after every letter", async () => {
@@ -105,19 +119,51 @@ it("does not save an Ollama address without a computer in it", async () => {
   expect(stored).toEqual({});
 });
 
-it("shows what is stored after a save that failed halfway", async () => {
+it("says that a save failed and goes on showing what is stored", async () => {
   render(<Settings />);
   await change("AI Provider", "claude");
-  broken = ["set_setting ollama_model"];
+  broken = ["save_provider_choice"];
   save();
-  await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
-  await vi.waitFor(async () =>
-    expect(await box()).toHaveTextContent("In use now: Anthropic."),
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Not saved: It broke"),
   );
+  await vi.waitFor(async () =>
+    expect(await box()).toHaveTextContent(
+      "Not saved. After saving: Anthropic. Until then: this Mac only.",
+    ),
+  );
+  expect(stored).toEqual({});
+});
+
+const saves = () =>
+  invoke.mock.calls.filter(([command]) => command === "save_provider_choice");
+
+it("says that both may apply while a save runs, and starts no second one", async () => {
+  let finish = () => {};
+  onItsWay = new Promise((resolve) => (finish = resolve));
+  invoke.mockClear();
+  const { unmount } = render(<Settings />);
+  await change("AI Provider", "claude");
+  save();
+  const during = "Being saved. Before: this Mac only. From now on: Anthropic.";
+  await vi.waitFor(async () => expect(await box()).toHaveTextContent(during));
+  // The box stays with what is being saved, also when something else is chosen meanwhile.
+  await change("AI Provider", "openai");
+  expect(await box()).toHaveTextContent(during);
+  save();
+  expect(saves()).toHaveLength(1);
+
+  // A page that is left and opened again waits, or it would show the choice from before.
+  unmount();
+  render(<Settings />);
+  expect(screen.queryByText("What leaves this Mac")).not.toBeInTheDocument();
+  finish();
+  expect(await box()).toHaveTextContent("In use now: Anthropic.");
+  expect(saves()).toHaveLength(1);
 });
 
 it("shows no box when the settings cannot be read", async () => {
-  broken = ["get_setting ollama_url"];
+  broken = ["get_provider_choice"];
   render(<Settings />);
   await screen.findByLabelText("AI Provider");
   expect(toast.error).toHaveBeenCalledWith("Failed to load settings: It broke");

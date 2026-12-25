@@ -205,6 +205,10 @@ it.each([
     "src-tauri/src/commands/template_commands.rs",
     "run_extraction_with(&db, p, &id, 12).await",
   ],
+  [
+    "src/pages/Upload.tsx",
+    'invoke("save_provider_choice", { choice: { provider: "openai" } })',
+  ],
   // Another way to change who gets the contract, which would stop nothing.
   [
     "src-tauri/src/commands/template_commands.rs",

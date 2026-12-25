@@ -192,12 +192,14 @@ impl OllamaProvider {
         temperature: f64,
         num_predict: usize,
     ) -> AppResult<String> {
+        let since = Instant::now();
         let (truncate_known, version_answered) = self.check_version().await?;
         let limit = self.model_limit().await;
         if !truncate_known && limit.is_none() && !version_answered {
-            return Err(AppError::Stopped(
-                "Ollama did not answer questions about its version or the model, so the app cannot tell whether the text fits. Check that Ollama is running and the model name is right.".to_string(),
-            ));
+            let words = "Ollama did not answer questions about its version or the model, so the app cannot tell whether the text fits. Check that Ollama is running and the model name is right.".to_string();
+            // A server that says nothing for so long would keep every other part waiting too. One that
+            // only failed to answer this time may answer for the next part.
+            return Err(if since.elapsed() >= QUICK_ANSWER { AppError::Stopped(words) } else { AppError::AiProvider(words) });
         }
         let prompt_bytes = system.len() + prompt.len();
         let plan = match limit {

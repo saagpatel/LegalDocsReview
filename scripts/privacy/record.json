@@ -57,10 +57,18 @@
       "src-tauri/src/commands/report_commands.rs": 2
     },
     "settings::set": {
-      "src-tauri/src/commands/settings_commands.rs": 1
+      "src-tauri/src/commands/settings_commands.rs": 2
+    },
+    "save_provider_choice": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/settings_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "saveProviderChoice": {
+      "src/lib/commands.ts": 1,
+      "src/pages/Settings.tsx": 2
     },
     "create_provider": {
-      "src/pages/Settings.tsx": 1,
       "src-tauri/src/ai/factory.rs": 1,
       "src-tauri/src/ai/mod.rs": 1,
       "src-tauri/src/commands/analysis_commands.rs": 2,
@@ -160,7 +168,8 @@
       "Ok(Arc::new(UntilChanged::new(provider, CHOICE.clone())))"
     ],
     "src-tauri/src/commands/settings_commands.rs": [
-      "store(&db, &key, &value, &CHOICE)"
+      "save_choice(&db, &choice, &CHOICE)",
+      "if CHOSEN_TOGETHER.contains(&key) { return Err("
     ],
     "src-tauri/src/ai/http.rs": [
       "Client::builder().redirect(Policy::none()).timeout(limit)",

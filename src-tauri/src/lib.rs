@@ -68,6 +68,8 @@ pub fn run() {
             // Settings
             get_setting,
             set_setting,
+            get_provider_choice,
+            save_provider_choice,
             // Analysis
             analyze_document,
             get_extractions,

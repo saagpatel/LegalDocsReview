@@ -8,6 +8,8 @@ interface PrivacyBoxProps {
   choice: ProviderChoice;
   /** What the app uses until the form is saved. */
   saved: ProviderChoice;
+  /** `choice` is on its way into the database, so either may apply. */
+  saving?: boolean;
 }
 
 function Lines({ lines }: { lines: PrivacyLines }) {
@@ -23,7 +25,7 @@ function Lines({ lines }: { lines: PrivacyLines }) {
   );
 }
 
-function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
+function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
   const next = describePrivacy(choice);
   const now = describePrivacy(saved);
   const unsaved = now.to !== next.to;
@@ -31,7 +33,9 @@ function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
   const Icon = leaves ? Send : Laptop;
 
   const sentence = unsaved
-    ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
+    ? saving
+      ? `Being saved. Before: ${now.toShort}. From now on: ${next.toShort}.`
+      : `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
     : `In use now: ${now.toShort}.`;
   // Spoken once the typing stops, not after every letter.
   const [spoken, setSpoken] = useState(sentence);
@@ -62,12 +66,16 @@ function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
         {spoken}
       </p>
       {unsaved && (
-        <h3 className="mt-4 text-sm font-semibold">Until you save</h3>
+        <h3 className="mt-4 text-sm font-semibold">
+          {saving ? "Before" : "Until you save"}
+        </h3>
       )}
       <Lines lines={now} />
       {unsaved && (
         <>
-          <h3 className="mt-4 text-sm font-semibold">After saving</h3>
+          <h3 className="mt-4 text-sm font-semibold">
+            {saving ? "From now on" : "After saving"}
+          </h3>
           <Lines lines={next} />
         </>
       )}

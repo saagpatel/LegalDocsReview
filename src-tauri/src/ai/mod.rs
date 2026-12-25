@@ -11,7 +11,7 @@ mod openai;
 
 pub(crate) use provider::AiProvider;
 pub(crate) use types::*;
-pub(crate) use factory::{create_provider, recipient};
+pub(crate) use factory::{create_provider, recipient, stored_choice, ProviderChoice};
 pub(crate) use until_changed::{Choice, CHOICE};
 #[cfg(test)]
 pub(crate) use {claude::ClaudeProvider, ollama::OllamaProvider, openai::OpenAiProvider};

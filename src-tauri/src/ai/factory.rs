@@ -13,11 +13,38 @@ pub enum Recipient {
     Other(String),
 }
 
+/// The choice in Settings as the window shows it. The address and the model are kept, also while
+/// another provider is in use.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderChoice {
+    pub provider: String,
+    pub ollama_url: String,
+    pub ollama_model: String,
+}
+
+fn chosen_provider(conn: &rusqlite::Connection) -> AppResult<String> {
+    Ok(settings::get(conn, "ai_provider")?.unwrap_or_else(|| "ollama".to_string()))
+}
+
+/// Address and model.
+fn chosen_ollama(conn: &rusqlite::Connection) -> AppResult<(String, String)> {
+    let url = settings::get(conn, "ollama_url")?.unwrap_or_else(|| "http://localhost:11434".to_string());
+    let model = settings::get(conn, "ollama_model")?.unwrap_or_else(|| "llama3".to_string());
+    Ok((url, model))
+}
+
+/// Give this and `recipient` the connection out of one database lock, so that all parts belong together.
+pub fn stored_choice(conn: &rusqlite::Connection) -> AppResult<ProviderChoice> {
+    let (ollama_url, ollama_model) = chosen_ollama(conn)?;
+    Ok(ProviderChoice { provider: chosen_provider(conn)?, ollama_url, ollama_model })
+}
+
 pub fn recipient(conn: &rusqlite::Connection) -> AppResult<Recipient> {
-    let setting = |key: &str, default: &str| Ok::<_, AppError>(settings::get(conn, key)?.unwrap_or_else(|| default.to_string()));
-    Ok(match setting("ai_provider", "ollama")? {
+    Ok(match chosen_provider(conn)? {
         name if name == "ollama" => {
-            Recipient::Ollama { url: setting("ollama_url", "http://localhost:11434")?, model: setting("ollama_model", "llama3")? }
+            let (url, model) = chosen_ollama(conn)?;
+            Recipient::Ollama { url, model }
         }
         name => Recipient::Other(name),
     })
