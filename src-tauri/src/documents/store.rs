@@ -122,12 +122,12 @@ impl Leftover {
         if stored.is_empty() {
             return None;
         }
-        if !is_own {
-            return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself."));
-        }
         // A link or a folder is not what the app has put there. If one takes the place of the file right
         // after this look, `remove_file` removes at most the link itself, and never what it leads to.
         let removed = match fs::symlink_metadata(&stored) {
+            Ok(_) if !is_own => {
+                return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself."));
+            }
             Ok(entry) if !entry.is_file() => return Some(format!("There is a link or a folder in place of its file, which was left alone: {stored}")),
             Ok(_) => fs::remove_file(&stored),
             Err(error) => Err(error),
@@ -351,6 +351,8 @@ mod tests {
                 assert_eq!(text(doc), "a contract");
             }
         }
+        let gone = old_row(&conn, &elsewhere.join("gone.pdf"));
+        assert!(app.delete(&conn, &gone.id).unwrap().unwrap().contains("not found"));
         assert_eq!(app.delete(&conn, &docs[0].id).unwrap(), None);
         assert!(!Path::new(&docs[0].stored_path).exists() && Path::new(&docs[1].stored_path).exists());
         // The same document seen from a copy of the data folder.
