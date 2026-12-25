@@ -1,0 +1,27 @@
+{
+  "thisMac": [
+    "http://localhost:11434",
+    "http://LOCALHOST",
+    "http://localhost.:11434",
+    "http://ollama.localhost:11434",
+    "http://127.0.0.1:11434",
+    "http://127.8.9.1",
+    "http://127.1:11434",
+    "http://0.0.0.0:11434",
+    "http://[::1]:11434",
+    "http://[::]:11434",
+    "http://[::ffff:127.0.0.1]:11434"
+  ],
+  "elsewhere": [
+    "http://192.168.1.5:11434",
+    "http://[2001:db8::1]:11434",
+    "http://[::ffff:192.168.1.5]:11434",
+    "http://ollama:11434",
+    "http://localhost.example.com",
+    "http://notlocalhost:11434",
+    "http://localhost@example.com",
+    "https://127.0.0.1.example.com",
+    "localhost:11434",
+    ""
+  ]
+}

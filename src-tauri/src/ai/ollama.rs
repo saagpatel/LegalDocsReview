@@ -5,12 +5,13 @@ use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use super::context;
+use super::http::{client_for, refuse_redirect};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
 
 pub struct OllamaProvider {
-    client: Client,
+    pub(super) client: Client,
     base_url: String,
     model: String,
     /// The model's context limit, read once from `/api/show`.
@@ -93,8 +94,10 @@ pub(crate) fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
 
 impl OllamaProvider {
     pub fn new(base_url: String, model: String) -> Self {
+        // Ollama answers a path that starts with two slashes with a redirect.
+        let base_url = base_url.trim().trim_end_matches('/').to_string();
         Self {
-            client: Client::new(),
+            client: client_for(&base_url),
             base_url,
             model,
             limit: Mutex::new(None),
@@ -112,8 +115,12 @@ impl OllamaProvider {
             return Ok((true, true));
         }
         let url = format!("{}/api/version", self.base_url);
+        let reply = self.client.get(&url).send().await.ok();
+        if let Some(r) = &reply {
+            refuse_redirect(r, "/api/version")?;
+        }
         let version = async {
-            let body: serde_json::Value = self.client.get(&url).send().await.ok()?.json().await.ok()?;
+            let body: serde_json::Value = reply?.json().await.ok()?;
             body.get("version")?.as_str().map(|s| s.to_string())
         }
         .await;
@@ -238,6 +245,7 @@ impl OllamaProvider {
                 .await
                 .map_err(|e| fail(format!("Ollama connection failed: {e}")))?;
 
+            refuse_redirect(&response, "/api/generate")?;
             if !response.status().is_success() {
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
