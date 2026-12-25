@@ -43,7 +43,8 @@ pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
     let _stop = StopOnDrop(cancelled.clone());
     match tauri::async_runtime::spawn_blocking(move || helper::read(&path, &cancelled)).await {
         Ok(result) => result,
-        Err(_) => Err(AppError::PdfExtraction(CRASHED.into())),
+        // The app's own side failed, not the file.
+        Err(_) => Err(std::io::Error::other(helper::NOT_SAFE).into()),
     }
 }
 
