@@ -155,6 +155,11 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// Whether reports were written for a document.
+pub fn has_reports(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM reports WHERE document_id = ?1)", params![id], |row| row.get(0))?)
+}
+
 /// The stored files of all documents.
 pub fn stored_paths(conn: &Connection) -> AppResult<Vec<String>> {
     let mut stmt = conn.prepare("SELECT stored_path FROM documents")?;
@@ -353,5 +358,27 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         let result = get_by_id(&conn, "nonexistent");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_comparison_left_without_its_second_document_goes_at_the_next_start() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let [a, b] = [0, 1].map(|_| insert(&conn, &sample_create()).unwrap().id);
+        for (id, second, kind) in [
+            ("lost", None, "exact_words"),
+            ("old and lost", None, "document_vs_document"),
+            ("whole", Some(&b), "exact_words"),
+            ("with a template", None, "document_vs_template"),
+        ] {
+            conn.execute(
+                "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences) VALUES (?1, ?2, ?3, ?4, '[]')",
+                params![id, a, second, kind],
+            ).unwrap();
+        }
+        crate::db::migrations::run(&conn).unwrap();
+        let mut left = conn.prepare("SELECT id FROM comparisons ORDER BY id").unwrap();
+        let left: Vec<String> = left.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, ["whole", "with a template"]);
     }
 }

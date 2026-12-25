@@ -98,8 +98,10 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
+    app_handle: tauri::AppHandle,
 ) -> AppResult<Option<String>> {
-    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id)?;
+    let reports = app_handle.path().app_data_dir().expect("failed to get app data dir").join("reports");
+    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id, &reports)?;
     // A disk that does not answer must not stop everything else that needs the database.
     let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
     Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))

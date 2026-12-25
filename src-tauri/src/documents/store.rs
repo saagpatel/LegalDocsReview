@@ -88,18 +88,21 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
 pub struct Leftover {
     stored: String,
     is_shared: bool,
+    /// The folder with the text files of its reports, if it had any. They quote the contract.
+    reports: Option<PathBuf>,
 }
 
 /// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
 /// crash can leave a document without its file.
-pub fn forget(conn: &Connection, id: &str) -> AppResult<Leftover> {
+pub fn forget(conn: &Connection, id: &str, reports_dir: &Path) -> AppResult<Leftover> {
     let stored = documents::get_by_id(conn, id)?.stored_path;
+    let reports = documents::has_reports(conn, id)?.then(|| reports_dir.to_path_buf());
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, id)?;
     // No upload gives a file this name again, so what is true now stays true.
     let is_shared = documents::stored_paths(&tx)?.iter().any(|other| may_be_one_file(&stored, other));
     tx.commit()?;
-    Ok(Leftover { stored, is_shared })
+    Ok(Leftover { stored, is_shared, reports })
 }
 
 /// Whether two stored paths may lead to one file in the app's folder. Only names count: the app makes
@@ -118,10 +121,16 @@ fn letters_of(name: &str) -> String {
 }
 
 impl Leftover {
-    /// Removes the file, unless another document may use it. Returns a sentence for the person when it
-    /// was not there or is still there. It can wait for a slow disk, so do not hold the database here.
+    /// Removes the file, unless another document may use it. Returns what the person has to know about
+    /// files that are still there. It can wait for a slow disk, so do not hold the database here.
     pub fn clean_up(self) -> Option<String> {
-        let Leftover { stored, is_shared } = self;
+        let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports are still there, in the folder {}", folder.display()));
+        let notes: Vec<String> = self.remove_file().into_iter().chain(reports).collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    fn remove_file(self) -> Option<String> {
+        let Leftover { stored, is_shared, .. } = self;
         if stored.is_empty() {
             return None;
         }
@@ -138,7 +147,7 @@ impl Leftover {
         match removed {
             Ok(()) => None,
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-                Some(format!("Its file was not found: {stored}. If it is on a disk that is not connected, it is still there."))
+                Some(format!("Its file was not found: {stored}. It may still be somewhere else, for example on a disk that is not connected or in a folder that was moved."))
             }
             Err(e) => Some(format!("Its file could not be removed ({e}). It is still there, maybe locked in Finder: {stored}")),
         }
@@ -320,7 +329,7 @@ mod tests {
     }
 
     fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
-        Ok(forget(conn, id)?.clean_up())
+        Ok(forget(conn, id, Path::new("/app/reports"))?.clean_up())
     }
 
     fn old_row(conn: &Connection, stored: &Path) -> Document {
@@ -401,6 +410,18 @@ mod tests {
         let missing = delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
         assert!(missing.unwrap().contains(&format!("not found: {}", doc.stored_path)));
         assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+    }
+
+    #[test]
+    fn report_files_that_stay_are_said() {
+        let app = app();
+        let [with, without] = ["one", "two"].map(|content| app.upload(content).unwrap());
+        let conn = app.db.conn.lock().unwrap();
+        crate::db::reports::insert(&conn, &with.id, "full_analysis", "It quotes the contract.", "text").unwrap();
+        assert_eq!(delete(&conn, &without.id).unwrap(), None);
+        fs::remove_file(&with.stored_path).unwrap();
+        let note = delete(&conn, &with.id).unwrap().unwrap();
+        assert!(note.contains("not found") && note.ends_with("The text files of its reports are still there, in the folder /app/reports"), "{note}");
     }
 
     #[test]

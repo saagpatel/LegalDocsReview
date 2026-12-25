@@ -262,7 +262,7 @@ function Review({ id }: { id: string | undefined }) {
         // The only place that says where a contract may still be, so it stays until it is closed.
         toast.success(
           (shown) => (
-            <span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">
               {name} was deleted. {note}{" "}
               <button
                 type="button"

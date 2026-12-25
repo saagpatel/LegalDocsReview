@@ -132,5 +132,10 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             conn.execute(&format!("ALTER TABLE risk_assessments ADD COLUMN {column} {kind}"), [])?;
         }
     }
+    // Earlier versions kept the comparison with a deleted document, and its quotes, without a name.
+    conn.execute(
+        "DELETE FROM comparisons WHERE document_b_id IS NULL AND comparison_type IN ('exact_words', 'document_vs_document')",
+        [],
+    )?;
     Ok(())
 }
