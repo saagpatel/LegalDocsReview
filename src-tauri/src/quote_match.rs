@@ -286,7 +286,7 @@ impl<'a> Contract<'a> {
         if marks_are_behind(line, &marks) {
             return false;
         }
-        let alone = |line: &str| marks_of(line).iter().any(|(from, to)| line[*from..*to] == *line.trim());
+        let alone = |line: &str| marks_of(line).iter().any(|(from, to)| line[*from..*to] == *line.trim_matches(|c: char| c.is_whitespace() || matches!(c, '\u{FE0E}' | '\u{FE0F}')));
         marks.iter().any(|(from, _)| *from < at) || self.line_before(origin.page, from).is_some_and(alone)
     }
 
@@ -312,8 +312,9 @@ impl<'a> Contract<'a> {
     fn is_asked(&self, text: &Folded, end: usize) -> bool {
         let last = text.origin[end - 1];
         let near = self.pages[last.page].text[last.end..].chars().take(24).collect::<String>().to_lowercase();
-        let answer = near.split(|c: char| !c.is_alphanumeric()).find(|word| !matches!(*word, "" | "x"));
-        matches!(answer, Some("yes" | "no")) && (near.contains(TICKS) || !self.marks.brackets(&near).is_empty())
+        let words: Vec<&str> = near.split(|c: char| !c.is_alphanumeric()).filter(|word| !matches!(*word, "" | "x")).collect();
+        // Both, because many a sentence begins with "No".
+        matches!(words.first(), Some(&("yes" | "no"))) && words.contains(&"yes") && words.contains(&"no") && (near.contains(TICKS) || !self.marks.brackets(&near).is_empty())
     }
 
     /// Whether the tick mark of the quote stands behind it: "The Tenant agrees ☐", "Yes ☐ No ☑".
@@ -600,10 +601,10 @@ fn stands_at(text: &[char], start: usize, quote: &[char]) -> Option<usize> {
     (!cuts(text, start) && !cuts(text, i)).then_some(i)
 }
 
-/// Whether a cut before `at` parts "5 / 8", "12 - 18" or a date, with or without spaces.
-fn parts_two_numbers(text: &[char], at: usize) -> bool {
+/// Whether a cut before `at` parts "5 / 8" or a date, with or without spaces at the slash.
+fn parts_at_a_slash(text: &[char], at: usize) -> bool {
     let no_gap = |c: &&char| !matches!(**c, ' ' | MAYBE_SPACE);
-    let slash = |c: Option<&char>| matches!(c, Some('/' | '-' | '\u{2044}' | '\u{2215}'));
+    let slash = |c: Option<&char>| matches!(c, Some('/' | '\u{2044}' | '\u{2215}'));
     let digit = |c: Option<&char>| c.is_some_and(char::is_ascii_digit);
     let mut before = text[..at].iter().rev().filter(no_gap);
     let mut after = text[at..].iter().filter(no_gap);
@@ -659,7 +660,7 @@ fn cuts(text: &[char], at: usize) -> bool {
         || (number && b == ' ' && percent(after))
         || (digit(a) && b == ' ' && (fraction(at + 1) || (text[at..].starts_with(&[' ', 'a', 'n', 'd', ' ']) && fraction(at + 5))))
         || (digit(before) && a == ' ' && fraction(at))
-        || parts_two_numbers(text, at)
+        || parts_at_a_slash(text, at)
         || (number && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
         || (digit(a) && b == ',' && after == ' ' && group(at + 2))
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
@@ -1255,6 +1256,19 @@ mod tests {
                      "Ask Mr. [ ] and\nThe Landlord pays for all repairs"] {
             assert_eq!(found(&[text], REPAIRS).len(), 1, "{text}");
         }
+        // The next line may begin with "No", or with a number behind its dash.
+        for (text, quote) in [
+            ("\u{25CF} pay the rent on time\n\u{25CF} No pets are allowed here", "pay the rent on time"),
+            ("\u{2610} Smoking is allowed outside\n\u{2610} No pets are allowed", "\u{2610} Smoking is allowed outside"),
+            ("The Tenant pays the rent on time.\n[x] No pets are allowed", "The Tenant pays the rent on time."),
+            ("- a late fee of $50\n- 30 days notice before any change", "a late fee of $50"),
+            ("- a late fee of $50\n- 30 days notice before any change", "30 days notice before any change"),
+            ("The lease ends in 2031 \u{2014} 30 days notice is needed", "The lease ends in 2031"),
+        ] {
+            assert_eq!(found(&[text], quote).len(), 1, "{quote:?} of {text:?}");
+        }
+        // One alone in its line, also as an emoji.
+        assert!(other_mark(&["\u{2610}\u{FE0F}\nThe Landlord pays for all repairs"], REPAIRS).is_some());
         // One that is alone at the end of a page, above its footer.
         let pages = ["Repairs are paid as marked here.\n\u{2610}\nLease 1", "The Landlord pays for all repairs\nLease 2", "Pets are allowed in the garden.\nLease 3"];
         assert!(other_mark(&pages, REPAIRS).is_some());
@@ -1281,7 +1295,7 @@ mod tests {
     #[test]
     fn a_number_keeps_what_belongs_to_it() {
         for (text, part) in [
-            ("The deposit is -$500 a month in winter", "$500 a month in winter"), ("A term of 12 - 18 months in all", "A term of 12"), ("A term of 12 - 18 months in all", "18 months in all"),
+            ("The deposit is -$500 a month in winter", "$500 a month in winter"), ("A term of 12-18 months in all", "A term of 12"),
             ("The late fee is five (5) percent of it", "The late fee is five (5)"), ("The late fee is five (5)% of it", "The late fee is five (5)"),
             ("The late fee is 5 and 1/2 percent of it", "The late fee is 5"), ("The late fee is 5\u{BD} % of it", "The late fee is 5\u{BD}"), ("The late fee is 5\u{BD} percent of it", "The late fee is 5\u{BD}"),
         ] {
