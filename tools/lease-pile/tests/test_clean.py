@@ -191,6 +191,18 @@ class NothingIsLost(unittest.TestCase):
             "$500<sup><a>1</a></sup> a month": "$500 1 a month",
             "the 1<sup>st</sup> day<sup>2</sup>": "the 1st day2",
             "H<sub>2</sub>O": "H2O",
+            '$500<span style="vertical-align:super">1</span>': "$500 1",
+            '$500<span style="position:relative; top:-3pt">1</span>': "$500 1",
+            '8<font size="1">1/2</font>%': "8 1/2%",
+            '8<span style="font-size:6pt">1</span>/<small>2</small>%': "8 1/2%",
+            "$4,500.<sup>1</sup> Tenant": "$4,500. 1 Tenant",
+            "$4,500,<sup>1</sup>": "$4,500, 1",
+            '<font size="2">$4,500</font><font size="2">.00</font>': "$4,500.00",
+            '<font size="2">$4,</font><font size="2">500</font>': "$4,500",
+            '<font size=2>$4<b>5</b></font><span style="font-size:10pt">,000</span>': "$45,000",
+            '<sup>1</sup><sup>2</sup> x<sub>1</sub><sub>0</sub>': "12 x10",
+            '<span style="vertical-align:baseline">$45</span>0': "$450",
+            '<font face="Times">$4</font>50': "$450",
         }.items():
             self.assertEqual(paragraphs(f"<p>{page}</p>"), [wanted])
 
@@ -201,6 +213,9 @@ class NothingIsLost(unittest.TestCase):
         self.assertEqual(paragraphs(" "), [])
         with self.assertRaises(ValueError):
             paragraphs("<p>Lease</p><!-- a --><!-- <p>Tenant pays.</p>")
+        for page in ("<p>Lease</p><SCRIPT>a<p>b</p>", "<p>Lease</p><style>p {}<p>b</p>"):
+            with self.assertRaises(ValueError):
+                paragraphs(page)
         self.assertEqual(paragraphs("<!-- a --><p>Lease</p><!-- b -->"), ["Lease"])
 
     def test_what_follows_a_table_is_outside_it(self) -> None:

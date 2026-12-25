@@ -44,8 +44,14 @@ GAP = re.compile(
     re.IGNORECASE,
 )
 """Styles that set a piece of a line apart, where the text itself has no space."""
+SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]+(?:pt|px|em|rem|%))", re.IGNORECASE)
+HEIGHT = re.compile(r"(?<![-\w])(vertical-align|top|bottom)\s*:\s*([^;]+)", re.IGNORECASE)
+LEVEL = re.compile(r"baseline|auto|inherit|initial|unset|[-+]?0*\.?0*(pt|px|em|in|%)?", re.IGNORECASE)
+"""Values that leave a piece of a line at the height of the rest."""
 OWN_LINE = re.compile(r"display\s*:\s*(?:block|flex|table|list-item)\b(?!-)", re.IGNORECASE)
 
+Look = tuple[str, str]
+"""The size and the height of a piece of a line. A digit that looks different is not part of the number beside it."""
 Line = tuple[str, bool]
 """A line or a mark, and whether it stands in a table."""
 
@@ -81,6 +87,22 @@ def _list_kind(given: dict[str, str | None], usual: str | None) -> str | None:
     return KINDS.get(given.get("type") or "", usual)
 
 
+def _look(tag: str, given: dict[str, str | None], around: Look) -> Look:
+    size, height = around
+    style = given.get("style") or ""
+    if tag in {"small", "big"}:
+        size = tag + size
+    elif tag == "font" and given.get("size"):
+        size = f"size {given['size']}".strip()
+    if found := SIZE.search(style):
+        size = (found[1] or found[2]).strip().lower()
+    if tag in {"sub", "sup"}:
+        height = tag
+    for name, value in HEIGHT.findall(style):
+        height = "" if LEVEL.fullmatch(value.strip()) else f"{name} {value.strip()}".lower()
+    return size, height
+
+
 def _whole_number(text: str | None) -> int | None:
     found = re.match(r"\s*([-+]?\d{1,6})(?!\d)", text or "")
     return int(found[1]) if found else None
@@ -90,8 +112,11 @@ class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.lines: list[Line] = [("", False)]
-        self.open: list[tuple[str, bool, str]] = []
-        """The elements around the current place, whether a new page follows each, and what else does: a gap or a new line."""
+        self.open: list[tuple[str, bool, str, Look]] = []
+        """The elements around the current place, whether a new page follows each, what else does (a gap or a
+        new line), and how the text in it looks."""
+        self.look: Look = ("", "")
+        """How the last piece of text looked."""
         self.depth: Counter[str] = Counter()
         """How many of each kind are open."""
         self.lists: list[tuple[int, str | None, int]] = []
@@ -115,11 +140,8 @@ class _Text(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = dict(attrs)
         style = given.get("style") or ""
-        if tag in {"sub", "sup"}:
-            after = RAISED
-        elif tag in BLOCKS | CELLS:
-            after = ""
-        else:
+        after = ""
+        if tag not in BLOCKS | CELLS:
             after = "\n" if OWN_LINE.search(style) else " " if GAP.search(style) else ""
         if tag in BLOCKS - {"br", "table"}:
             self._close("p", not_through={"table"})
@@ -127,7 +149,8 @@ class _Text(HTMLParser):
         if tag == "li":
             self._close("li", not_through={"table"} | LISTS)
         if tag not in EMPTY:
-            self.open.append((tag, bool(BREAK_AFTER.search(style)), after))
+            around = self.open[-1][3] if self.open else ("", "")
+            self.open.append((tag, bool(BREAK_AFTER.search(style)), after, _look(tag, given, around)))
             self.depth[tag] += 1
         if tag == "hr" or BREAK_BEFORE.search(style):
             self._line(PAGE_BREAK)
@@ -166,7 +189,7 @@ class _Text(HTMLParser):
         elif self._inside(tag):
             # The end of a font or a link ends nothing else, however the page mixed them up.
             at = next(at for at in reversed(range(len(self.open))) if self.open[at][0] == tag)
-            _, new_page, after = self.open.pop(at)
+            _, new_page, after, _ = self.open.pop(at)
             self.depth[tag] -= 1
             self._apart(after)
             if new_page:
@@ -184,7 +207,7 @@ class _Text(HTMLParser):
                 return
         closed = ""
         while closed != tag:
-            closed, new_page, after = self.open.pop()
+            closed, new_page, after, _ = self.open.pop()
             self.depth[closed] -= 1
             self._apart(after)
             if closed in LISTS:
@@ -205,6 +228,9 @@ class _Text(HTMLParser):
         if data.strip():
             data = "".join(self.numbers) + data
             self.numbers.clear()
+        look = self.open[-1][3] if self.open else ("", "")
+        if look != self.look and data:
+            data, self.look = RAISED + data, look
         # Outside <pre>, line breaks inside a tag are only how the file was typed.
         first, *more = data.split("\n") if self._inside("pre") else [data.replace("\n", " ")]
         self.lines[-1] = (self.lines[-1][0] + first, self.lines[-1][1])
@@ -227,6 +253,9 @@ def paragraphs(html: str) -> list[str]:
     """
     if html.rfind("<!--") > max(html.rfind("-->"), html.rfind("--!>")):
         raise ValueError("this page has a comment that never ends, and all behind it would be lost")
+    for tag in ("script", "style", "title", "textarea"):
+        if len(re.findall(rf"<{tag}\b", html, re.IGNORECASE)) > len(re.findall(rf"</{tag}\b", html, re.IGNORECASE)):
+            raise ValueError(f"this page has a {tag} that never ends, and all behind it would be lost")
     parser = _Text()
     parser.feed(html.replace("\r\n", "\n").replace("\r", "\n"))
     parser.close()
@@ -240,7 +269,7 @@ def paragraphs(html: str) -> list[str]:
 
 def _plain(text: str) -> str:
     # "$500" and a raised 1 behind it are not $5001, but "1" and a raised "st" are 1st.
-    text = re.sub(f"(?<=\\d){RAISED}+(?=\\d)", " ", text).replace(RAISED, "")
+    text = re.sub(f"(?<=\\d)([.,]?){RAISED}+(?=\\d)", r"\1 ", text).replace(RAISED, "")
     return re.sub(r"\s+", " ", text).strip()
 
 
