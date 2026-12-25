@@ -98,6 +98,7 @@ pub fn list_all(conn: &Connection) -> AppResult<Vec<Document>> {
     Ok(docs)
 }
 
+#[cfg(test)]
 pub fn update_text(conn: &Connection, id: &str, raw_text: &str, page_count: i32) -> AppResult<()> {
     let rows = conn.execute(
         "UPDATE documents SET raw_text = ?1, page_count = ?2, processing_status = 'extracted',

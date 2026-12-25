@@ -99,10 +99,11 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
 
-        -- Documents whose pages could not be read from the stored PDF (a scan with no text, or a
-        -- file the PDF library cannot read), so that the same file is not read again on every open.
+        -- Documents whose stored PDF the PDF library could not read, with the library version that
+        -- failed, so the same file is not read again on every open but a newer library tries again.
         CREATE TABLE IF NOT EXISTS page_backfill_failed (
             document_id TEXT PRIMARY KEY,
+            reader_version TEXT NOT NULL DEFAULT '',
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
 
