@@ -1,10 +1,11 @@
 //! Reading a contract in windows of whole pages, and saying how much was read.
 //!
 //! A window is a run of whole pages that fits the model's text budget. A window of two or more
-//! pages shares its last page with the next window. A window of a single page shares none, so a
-//! clause over that page edge may be cut in two: the edge is recorded in the coverage and the
-//! reading is not called complete. There are at most [`MAX_WINDOWS`] windows, and the answers are
-//! merged. Coverage is the union of the pages of windows that came back as valid JSON, nothing more.
+//! pages shares its last page with the next window. Where a window held a single page there is no
+//! shared page, so the next window starts with the tail of the page before it. If even that is
+//! impossible the edge is recorded in the coverage. There are at most [`MAX_WINDOWS`] windows, and
+//! the answers are merged. Coverage is the union of the pages of windows that came back as valid
+//! JSON, nothing more.
 
 use std::sync::Arc;
 
@@ -12,6 +13,12 @@ use crate::ai::{AiProvider, ContractType, Coverage, ExtractedClause, ExtractionR
 use crate::error::{AppError, AppResult};
 
 pub const MAX_WINDOWS: usize = 12;
+
+/// Bytes of the previous page carried into a window that shares no page with the one before it.
+pub const TAIL_BYTES: usize = 1200;
+
+/// A tail shorter than this (unless it is the whole page) is not worth carrying.
+const MIN_TAIL: usize = 200;
 
 /// One page of the contract. `number` 0 means an unpaged text.
 #[derive(Debug, Clone)]
@@ -66,6 +73,87 @@ pub fn plan_windows(pages: &[ReadPage], budget_bytes: Option<usize>, max_windows
         start = if last > start { last } else { last + 1 };
     }
     windows
+}
+
+/// True when `line` starts a clause and the line before it ended a sentence. A PDF breaks every
+/// visual line, so a wrapped line must not pass: only a top-level number followed by a capital
+/// letter ("8. Rent"), or "Section 8" followed by a stop, a colon or a short capitalised heading.
+/// Sub-numbers ("7.4 The ..."), decimals ("1.5 times ..."), "30. days after ..." and "Section 12
+/// shall ..." are lines inside a clause. When in doubt the answer is no.
+fn starts_a_clause(previous_line: &str, line: &str) -> bool {
+    if !previous_line.trim_end().ends_with(['.', '!', '?']) {
+        return false;
+    }
+    let l = line.trim_start();
+    let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 {
+        let rest = &l[digits..];
+        // "8. Rent": a stop, a space, a capital letter. Not "7.4" and not "30. days".
+        return rest
+            .strip_prefix('.')
+            .and_then(|r| r.strip_prefix(' '))
+            .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_uppercase()));
+    }
+    let Some(after) = l.strip_prefix("Section ") else { return false };
+    let n = after.chars().take_while(|c| c.is_ascii_digit()).count();
+    if n == 0 {
+        return false;
+    }
+    let rest = &after[n..];
+    rest.starts_with(['.', ':'])
+        || (rest.starts_with(' ')
+            && rest.trim().len() <= 60
+            && rest.trim_start().starts_with(|c: char| c.is_uppercase()))
+}
+
+/// The end of a page, at most `max` bytes. The flag says whether the tail starts where a clause
+/// starts (the whole page, or a top-level section after a finished sentence), so a clause that
+/// begins on this page is carried whole. A tail that starts anywhere else cannot promise that.
+fn tail_of(page: &ReadPage, max: usize) -> (String, bool) {
+    let t = page.text.trim_end();
+    if t.len() <= max {
+        return (t.to_string(), true);
+    }
+    let mut start = t.len() - max;
+    while !t.is_char_boundary(start) {
+        start += 1;
+    }
+    for (i, _) in t.match_indices('\n') {
+        if i + 1 < start {
+            continue;
+        }
+        let previous_line = t[..i].rsplit('\n').next().unwrap_or("");
+        let rest = &t[i + 1..];
+        if starts_a_clause(previous_line, rest.lines().next().unwrap_or("")) {
+            return (rest.to_string(), true);
+        }
+    }
+    let cut = &t[start..];
+    let snapped = match cut.find(char::is_whitespace) {
+        Some(i) => cut[i..].trim_start(),
+        None => cut,
+    };
+    (snapped.to_string(), false)
+}
+
+/// The text of a window that shares no page with the one before it: the tail of the page before
+/// it (as much as the budget has room for, at most `TAIL_BYTES`) followed by the window. `budget`
+/// of `None` carries no tail. The flag says whether a clause over the page edge is seen whole.
+pub fn window_with_tail(pages: &[ReadPage], w: Window, budget: Option<usize>) -> (String, bool) {
+    let body = window_text(pages, w);
+    if w.first == 0 {
+        return (body, true);
+    }
+    let Some(budget) = budget else { return (body, false) };
+    let prev = &pages[w.first - 1];
+    let header = format!("[End of page {}, repeated for context; its start was read in the window before]\n", prev.number);
+    let free = budget.saturating_sub(body.len() + header.len() + 1);
+    let wanted = prev.text.trim_end().len().min(MIN_TAIL);
+    if free < wanted {
+        return (body, false);
+    }
+    let (tail, boundary) = tail_of(prev, free.min(TAIL_BYTES));
+    (format!("{header}{tail}\n{body}"), boundary)
 }
 
 pub fn window_text(pages: &[ReadPage], w: Window) -> String {
@@ -149,13 +237,26 @@ pub async fn read_contract(
     let all_pages = pages;
     let pages = &with_text[..];
     let budget = provider.text_budget_bytes(contract_type).await?;
+    // A tail only rides along in a window that shares no page with the one before it, and is cut
+    // to the room that window leaves. The plan uses the full budget, so tails never cost a page.
+    let tail_ok = budget.is_some_and(|b| b >= 4 * TAIL_BYTES);
+    let tail_budget = budget.filter(|_| tail_ok);
     let windows = plan_windows(pages, budget, max_windows);
     let mut parts = Vec::new();
     let mut ok_windows: Vec<bool> = Vec::new();
+    // Whether a clause over the edge before each window is seen whole (a shared page, or a tail
+    // that starts where a clause starts).
+    let mut edge_seen_whole: Vec<bool> = Vec::new();
     let mut read: Vec<i32> = Vec::new();
     let mut last_error: Option<AppError> = None;
-    for w in &windows {
-        let text = window_text(pages, *w);
+    for (i, w) in windows.iter().enumerate() {
+        let shares_a_page = i > 0 && windows[i - 1].last >= w.first;
+        let (text, whole) = if shares_a_page || i == 0 {
+            (window_text(pages, *w), true)
+        } else {
+            window_with_tail(pages, *w, tail_budget)
+        };
+        edge_seen_whole.push(whole);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
                 parts.push(r);
@@ -179,12 +280,14 @@ pub async fn read_contract(
     }
     read.sort_unstable();
 
-    // An edge between two windows that share no page may cut a clause in two.
+    // An edge between two windows that share no page is covered only by a carried tail that starts
+    // where a clause starts, and only when both windows came back. Otherwise a clause over that
+    // edge may be cut in two.
     let mut split_edges: Vec<i32> = Vec::new();
     if paged {
         for i in 1..windows.len() {
             let shares_a_page = windows[i - 1].last >= windows[i].first;
-            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] {
+            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] && !edge_seen_whole[i] {
                 split_edges.push(pages[windows[i].first - 1].number as i32);
             }
         }
@@ -328,6 +431,7 @@ mod tests {
 
     struct Fake {
         budget: Option<usize>,
+        /// Windows (0-based call numbers) that fail.
         fail: Vec<usize>,
         seen: Mutex<Vec<String>>,
     }
@@ -343,9 +447,12 @@ mod tests {
         fn name(&self) -> &str { "fake" }
         async fn text_budget_bytes(&self, _c: &ContractType) -> AppResult<Option<usize>> { Ok(self.budget) }
         async fn extract_clauses(&self, text: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
-            let mut seen = self.seen.lock().unwrap();
-            seen.push(text.to_string());
-            if self.fail.contains(&(seen.len() - 1)) {
+            let n = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(text.to_string());
+                seen.len() - 1
+            };
+            if self.fail.contains(&n) {
                 return Err(AppError::AiProvider("window failed".into()));
             }
             Ok(part(&[], vec![]))
@@ -356,7 +463,12 @@ mod tests {
     }
 
     fn words(n: usize, tag: &str) -> String {
-        format!("{}{tag}", "lorem ipsum ".repeat(n / 12 + 1))
+        let mut t = String::new();
+        while t.len() < n {
+            t.push_str("lorem ipsum ");
+        }
+        t.push_str(tag);
+        t
     }
 
     fn lettered(sizes: &[usize]) -> Vec<ReadPage> {
@@ -375,7 +487,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_window_that_fails_in_the_middle_leaves_its_pages_unread() {
-        // One page per window (a budget a little over one page), the second window fails.
+        // One page per window (a budget a little over one page, no tail), the second window fails.
         let pages = lettered(&[900, 900, 900]);
         let fake = Fake::new(Some(1100), &[1]);
         let p: Arc<dyn AiProvider> = fake.clone();
@@ -400,8 +512,108 @@ mod tests {
         assert!(!fake.seen.lock().unwrap()[0].contains("[Page 2]"));
     }
 
+    /// A page of about `n` bytes, in wrapped lines, whose last 900 bytes or so are a numbered
+    /// section that starts after a finished sentence.
+    fn sectioned(n: usize, tag: &str) -> String {
+        format!("{}.\n8. Rent is due monthly. {}", words(n - 900, ""), words(900, tag))
+    }
+
     #[tokio::test]
-    async fn an_edge_between_single_page_windows_is_recorded_in_the_coverage() {
+    async fn the_tail_of_the_previous_page_crosses_an_edge_that_no_window_shares() {
+        // Pages of about 3000 bytes, budget 5000: one page fits a window, and the tail fits too.
+        let pages: Vec<ReadPage> = (1..=3)
+            .map(|i| ReadPage { number: i, text: sectioned(3000, &format!(" END{i}")) })
+            .collect();
+        let fake = Fake::new(Some(5000), &[]);
+        let p: Arc<dyn AiProvider> = fake.clone();
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.windows_total, 3);
+        assert!(c.complete && c.split_edges.is_empty(), "the tail starts at a numbered section: {c:?}");
+        let seen = fake.seen.lock().unwrap();
+        assert!(!seen[0].contains("repeated"));
+        assert!(seen[1].starts_with("[End of page 1"), "{}", &seen[1][..60]);
+        assert!(!seen[1].contains("stays whole"), "the marker promises nothing");
+        assert!(seen[1].contains("END1"), "the end of page 1 is in window 2");
+        assert!(seen[1].contains("[Page 2]") && !seen[1].contains("END3"));
+        assert!(seen[2].contains("END2"));
+    }
+
+    async fn edges_of(first_page: String) -> Vec<i32> {
+        let pages = vec![ReadPage { number: 1, text: first_page }, ReadPage { number: 2, text: words(3000, " END2") }];
+        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
+        read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap().split_edges
+    }
+
+    #[tokio::test]
+    async fn a_tail_that_starts_mid_sentence_does_not_count_as_covering_the_edge() {
+        let pages = lettered(&[3000, 3000]);
+        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.split_edges, vec![1]);
+        assert!(!c.complete);
+    }
+
+    #[tokio::test]
+    async fn wrapped_lines_inside_a_long_clause_do_not_pass_as_a_clause_start() {
+        // Each line follows a line that ends a sentence, so only the shape of the line can refuse it.
+        for line in [
+            "Section 12 shall survive termination of this Lease.",
+            "30. days after notice the Tenant may cure the default.",
+            "1.5 times the monthly rent is due as a late charge.",
+            "7.4 The Indemnitor shall defend the Landlord.",
+        ] {
+            let text = format!("{}.\n{line}\n{}", words(1800, ""), words(900, " END1"));
+            assert_eq!(edges_of(text).await, vec![1], "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_clause_starts_after_a_finished_sentence_count() {
+        for line in ["8. Rent is due monthly.", "Section 8. Rent", "Section 8: Rent", "Section 8 Rent"] {
+            let text = format!("{}.\n{line}\n{}", words(1800, ""), words(900, " END1"));
+            assert!(edges_of(text).await.is_empty(), "{line}");
+        }
+        // The same line after an unfinished sentence is only a wrapped line.
+        let wrapped = format!("{}\n8. Rent is due monthly.\n{}", words(1800, ""), words(900, " END1"));
+        assert_eq!(edges_of(wrapped).await, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn tails_never_cost_a_page() {
+        // 40 pages: the plan uses the full budget, so no page is read less than without tails.
+        for size in [2400usize, 3000, 4500] {
+            let pages = lettered(&[size; 40]);
+            let expected: usize = {
+                let mut seen = std::collections::BTreeSet::new();
+                for w in plan_windows(&pages, Some(10_150), MAX_WINDOWS) {
+                    seen.extend(w.first..=w.last);
+                }
+                seen.len()
+            };
+            let p: Arc<dyn AiProvider> = Fake::new(Some(10_150), &[]);
+            let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+            assert!(c.read_pages.len() >= expected, "{size}: {} < {expected}", c.read_pages.len());
+        }
+    }
+
+    #[test]
+    fn the_tail_is_cut_to_the_room_the_marker_and_window_leave() {
+        // A page of 9000 bytes fits a budget of 10000 alone, but not with a full tail.
+        let pages = vec![
+            ReadPage { number: 1, text: sectioned(3000, " END1") },
+            ReadPage { number: 2, text: words(9000, " END2") },
+        ];
+        let w = Window { first: 1, last: 1 };
+        let (text, _) = window_with_tail(&pages, w, Some(10_000));
+        assert!(text.len() <= 10_000, "{} bytes does not fit the budget", text.len());
+        assert!(text.contains("END1"));
+        // With no room at all, there is no tail and the edge is not covered.
+        let (text, whole) = window_with_tail(&pages, w, Some(9_050));
+        assert!(!text.contains("repeated") && !whole);
+    }
+
+    #[tokio::test]
+    async fn an_edge_that_cannot_carry_a_tail_is_recorded_in_the_coverage() {
         let pages = lettered(&[1500, 1500, 1500]);
         let p: Arc<dyn AiProvider> = Fake::new(Some(2000), &[]);
         let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();

@@ -90,7 +90,9 @@ pub async fn run_extraction_with(
         }
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-                documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
+            // The text is still there, so the document goes back to "extracted" (Analyze stays
+            // available, for example after choosing a larger model) and keeps the message.
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
             Err(e)
         }
     }
@@ -282,6 +284,16 @@ mod tests {
         let summary = ra.summary.unwrap();
         assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
         assert!(summary.contains("cover only what was read"));
+    }
+
+    #[tokio::test]
+    async fn a_result_without_coverage_counts_as_a_part_reading() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, None);
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert_eq!(flags.len(), 3, "nothing is deleted, no rule flag is added");
+        assert!(ra.summary.unwrap().starts_with("How much was read is not recorded."));
     }
 
     #[tokio::test]
