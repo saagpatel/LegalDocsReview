@@ -144,6 +144,29 @@ it("drops an analysis that arrives after the page moved to another document", as
   expect(screen.queryByText("88/100")).not.toBeInTheDocument();
 });
 
+it.each([
+  [null, /Quotes not checked for this score/],
+  [0, null],
+  [1, /Quotes checked by other rules for this score/],
+])(
+  "says when a stored score left out %s clauses and today it would be 0",
+  async (leftOut, note) => {
+    const risk = {
+      extraction_id: "e1",
+      overall_score: 40,
+      risk_level: "medium",
+      flags: "[]",
+      summary: null,
+      unconfirmed_clauses: leftOut,
+    };
+    open({ get_risk_assessments: Promise.resolve([risk]) });
+    await screen.findByText(/1 of 1 quotes confirmed/);
+    expect(screen.getByText("40/100")).toBeInTheDocument();
+    if (note) expect(await screen.findByRole("note")).toHaveTextContent(note);
+    else expect(screen.queryByRole("note")).toBeNull();
+  },
+);
+
 it("takes the open contract and the clauses away with their document", async () => {
   open({});
   fireEvent.click(
