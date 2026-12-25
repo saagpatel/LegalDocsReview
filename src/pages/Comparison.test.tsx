@@ -47,6 +47,7 @@ it("shows a dropped word in place, in words as well as in colour", async () => {
         ],
         page_a: 2,
         page_b: null,
+        moved: true,
       },
     ],
     notes: [],
@@ -55,6 +56,7 @@ it("shows a dropped word in place, in words as well as in colour", async () => {
   const change = await screen.findByRole("listitem");
   expect(change.querySelector("del")).toHaveTextContent("not");
   expect(change).toHaveTextContent("The Tenant shall Removed: not. sublease");
+  expect(change).toHaveTextContent("Moved: the same words stand in another");
   expect(change).toHaveTextContent("first: page 2, second: page not known");
   expect(screen.getByText("1 change found.")).toBeInTheDocument();
 
