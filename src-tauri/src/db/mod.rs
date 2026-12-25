@@ -84,6 +84,25 @@ fn has_moved(_conn: &Connection) -> AppResult<bool> {
     Ok(false)
 }
 
+/// Not every disk can hold what SQLite needs for its log. It then goes on without one.
+fn use_log(conn: &Connection) -> AppResult<()> {
+    let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+    if mode == "wal" { Ok(()) } else { Err(AppError::Validation("The database cannot keep its log on the disk of the data folder. Please move the folder to another disk.".into())) }
+}
+
+/// Closing would delete the log by its path, and that could be the one of another folder by then. So
+/// the log stays, and is emptied.
+fn keep_log_when_closing(conn: &Connection) -> AppResult<()> {
+    use rusqlite::ffi;
+    let mut keep: std::os::raw::c_int = 1;
+    // SAFETY: the connection is open, and for this SQLite reads and writes one int at the address.
+    let answer = unsafe { ffi::sqlite3_file_control(conn.handle(), c"main".as_ptr(), ffi::SQLITE_FCNTL_PERSIST_WAL, (&raw mut keep).cast()) };
+    if answer != ffi::SQLITE_OK {
+        return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(answer), None).into());
+    }
+    Ok(conn.execute_batch("PRAGMA journal_size_limit=0;")?)
+}
+
 /// The path must lead to the file in the open folder, and SQLite must have opened that one.
 fn must_be_in(folder: &DataFolder, conn: &Connection) -> AppResult<()> {
     if folder.holds(FILE)? && !has_moved(conn)? { Ok(()) } else { Err(moved()) }
@@ -103,7 +122,7 @@ impl Database {
         let conn = connect(&in_use.folder)?;
         must_be_in(&in_use.folder, &conn)?;
         before_the_log();
-        conn.execute_batch("PRAGMA journal_mode=WAL;")?;
+        use_log(&conn)?;
         conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |_| Ok(()))?;
         after_it();
         // The log and its index are now open. They must be those of this folder, wherever its path leads.
@@ -112,6 +131,7 @@ impl Database {
                 return Err(moved());
             }
         }
+        keep_log_when_closing(&conn)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         Self::start(conn, Some(in_use))
     }
@@ -229,6 +249,28 @@ mod tests {
         assert!(refused.to_string().contains("was moved"), "{refused}");
         let ((own, own_tables), (others, other_tables)) = (content(&first), content(&other));
         assert_eq!((own, others, own_tables), (0, 1, other_tables));
+    }
+
+    /// SQLite would delete both by their paths, which can lead to another folder by then.
+    #[test]
+    fn closing_empties_the_log_and_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("data");
+        let db = only_one::open(&folder).unwrap();
+        db.conn.lock().unwrap().execute_batch("CREATE TABLE own (a)").unwrap();
+        assert!(fs::metadata(folder.join(LOG)).unwrap().len() > 0);
+        drop(db);
+        assert_eq!(fs::metadata(folder.join(LOG)).unwrap().len(), 0);
+        assert!(folder.join(INDEX).exists());
+        in_folder(&folder).query_row("SELECT COUNT(*) FROM own", [], |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn a_disk_on_which_the_database_can_keep_no_log_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        // This way of opening files knows no index of a log, like some disks.
+        let conn = Connection::open_with_flags_and_vfs(dir.path().join("a.db"), OpenFlags::default(), "unix-dotfile").unwrap();
+        assert!(use_log(&conn).unwrap_err().to_string().contains("cannot keep its log"));
     }
 
     /// Beside an empty database SQLite deletes the log it finds.
