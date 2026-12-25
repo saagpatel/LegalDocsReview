@@ -5,7 +5,7 @@ description = "Legal Document Review Assistant"
 authors = ["LegalDocsReview"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.95"
 
 [lib]
 name = "app_lib"
@@ -21,10 +21,13 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.40", features = ["bundled"] }
 reqwest = { version = "0.12", features = ["json"] }
 pdf-extract = "0.7"
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 thiserror = "1"
 async-trait = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

@@ -32,7 +32,7 @@ pub async fn upload_document(
     let docs_dir = app_data.join("documents");
     std::fs::create_dir_all(&docs_dir)?;
 
-    let stored_name = format!("{}_{}", &file_hash[..8], &filename);
+    let stored_name = format!("{}_{}", &file_hash[..8], filename);
     let stored_path = docs_dir.join(&stored_name);
     std::fs::copy(&source, &stored_path)?;
 
