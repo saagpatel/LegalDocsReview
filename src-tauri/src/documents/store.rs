@@ -135,6 +135,42 @@ fn undo(folder: &DataFolder, docs: &OpenFolder, name: &str, error: AppError) -> 
     }
 }
 
+/// Removes the PDF of a document whose row is gone. The file of an upload has the document's id as its
+/// name, and the one in the open folder is removed, wherever the stored path leads. The files of earlier
+/// versions have other names, so a row of theirs finds none here, and nothing else can be hit. For them
+/// the stored path counts. Returns what the person has to know when the PDF stays.
+pub fn remove(folder: &DataFolder, doc: &Document) -> Option<String> {
+    if is_uploaded(&doc.id) {
+        let name = file_name(&doc.id);
+        match folder.folder(DOCUMENTS).and_then(|docs| docs.remove(&name)) {
+            Ok(()) => return None,
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Some(format!("Its PDF could not be removed: {} ({e}).", folder.name_of(&format!("{DOCUMENTS}/{name}")))),
+        }
+    }
+    let stored = Path::new(&doc.stored_path);
+    match folder.remove(DOCUMENTS, stored) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Some(why_not_removed(folder, stored, &e)),
+        _ => None,
+    }
+}
+
+/// The stored path can be an old one of this data folder. So this also says when a file of that name is in
+/// the folder as it is now.
+fn why_not_removed(folder: &DataFolder, stored: &Path, error: &io::Error) -> String {
+    if let Some(name) = folder.own_name(DOCUMENTS, stored) {
+        return format!("Its PDF could not be removed: {} ({error}).", folder.name_of(&format!("{DOCUMENTS}/{name}")));
+    }
+    let mut says = match fs::symlink_metadata(stored) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => format!("Its PDF was not there: {}.", stored.display()),
+        _ => format!("Its PDF could not be removed: {} ({error}).", stored.display()),
+    };
+    if let Some(here) = folder.with_same_name(DOCUMENTS, stored) {
+        says += &format!(" A PDF of that name is still in {here}.");
+    }
+    says
+}
+
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
 fn copy_into(source: &Path, folder: &DataFolder, docs: &OpenFolder, name: &str) -> AppResult<File> {
@@ -559,10 +595,10 @@ mod tests {
 
     #[cfg(not(unix))]
     #[test]
-    fn where_no_delete_is_safe_a_failed_upload_is_kept_and_said() {
+    fn a_failed_upload_leaves_nothing_here_too() {
         let app = app();
         app.run("CREATE TRIGGER no BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;");
-        let error = app.upload("a contract").unwrap_err().to_string();
-        assert!(error.contains("no safe way") && error.contains(&app.files()[0]), "{error}");
+        assert!(app.upload("a contract").is_err());
+        assert!(app.files().is_empty() && documents::list_all(&app.db.conn.lock().unwrap()).unwrap().is_empty());
     }
 }

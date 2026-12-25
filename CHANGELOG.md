@@ -15,8 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A document is deleted in the database before its PDF is removed, so a delete that fails leaves both
 - A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
 - On macOS and Linux the app takes its lock in the data folder that it has opened. A link or a pipe in place of the lock file is refused
-- On macOS and Linux the text file of a report is written, and removed again after an error, in the data folder that the app has opened. A link in place of the folder `reports` is refused
-- On macOS and Linux deleting a document removes its PDF only from the app's own data folder. A PDF that is stored elsewhere is kept. The app says where it is stored or that it was not there, and also when a PDF of the same name is still in its own folder
+- On macOS and Linux the app no longer starts when its data folder was moved or replaced by another one while it started
+- On macOS and Linux deleting a document removes the PDF in the app's own data folder, also in one that was copied, moved or renamed, and never that of another installation. A PDF of an earlier version that is stored elsewhere is kept, and the app says where
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
 - When an upload ends after you have gone to another page, the app stays there

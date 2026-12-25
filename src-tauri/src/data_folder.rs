@@ -1,6 +1,6 @@
 //! The data folder of the app, opened once at the start. A path can lead somewhere else later, for
 //! example to a copy of the folder. So on macOS and Linux a link to the folder is followed only once, and
-//! the app goes to its own files through the open folder. Only SQLite opens the database by its path.
+//! the app goes to its PDFs through the open folder. SQLite opens the database by its path.
 
 use std::fs::File;
 use std::io;
@@ -15,6 +15,9 @@ pub struct DataFolder {
     given: PathBuf,
     #[cfg(unix)]
     open: File,
+    /// The lock that the app holds in it: the name, the disk and the number of the file.
+    #[cfg(unix)]
+    lock: Option<(&'static str, u64, u64)>,
 }
 
 /// A folder in the data folder, open for as long as something is done with its files.
@@ -50,6 +53,13 @@ mod unix {
         let mut found: stat = unsafe { std::mem::zeroed() };
         checked(unsafe { fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) })?;
         Ok(found)
+    }
+
+    fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
+        match is_it {
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
+            is_it => is_it,
+        }
     }
 
     /// Opens a folder also when its owner may write in it but not list it.
@@ -96,11 +106,18 @@ mod unix {
             let given = path.to_path_buf();
             let path = std::fs::canonicalize(path)?;
             let open = File::options().read(true).custom_flags(TO_WORK_IN | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path)?;
-            Ok(Self { path, given, open })
+            Ok(Self { path, given, open, lock: None })
+        }
+
+        /// From now on the folder is in its place only as long as this file has this name in it.
+        pub fn is_locked_by(&mut self, name: &'static str, file: &File) -> io::Result<()> {
+            let file = file.metadata()?;
+            self.lock = Some((name, file.dev(), file.ino()));
+            Ok(())
         }
 
         pub fn try_clone(&self) -> io::Result<Self> {
-            Ok(Self { path: self.path.clone(), given: self.given.clone(), open: self.open.try_clone()? })
+            Ok(Self { path: self.path.clone(), given: self.given.clone(), open: self.open.try_clone()?, lock: self.lock })
         }
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
@@ -133,16 +150,21 @@ mod unix {
             }
         }
 
-        /// Removes the file at a stored path, if that is byte for byte the path of a file directly in this
-        /// folder of the open one. As a `Path` it would also be equal with a slash or a dot too many. The
-        /// path itself is not followed, because it can come to lead to another installation.
-        pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
-            let name = stored.to_str().and_then(|stored| stored.rsplit_once('/')).map_or("", |(_, name)| name);
+        /// The name of the file at a stored path, if that is byte for byte the path of a file directly in
+        /// this folder of the open one. As a `Path` it would also be equal with a slash or a dot too many.
+        pub fn own_name<'a>(&self, folder: &str, stored: &'a Path) -> Option<&'a str> {
+            let (_, name) = stored.to_str()?.rsplit_once('/')?;
             let is_own = |own: &PathBuf| own.join(folder).join(name).as_os_str() == stored.as_os_str();
-            if matches!(name, "" | "." | "..") || !(is_own(&self.path) || is_own(&self.given)) {
-                return Err(io::Error::other("the path is not one that this app gives its files"));
+            (!matches!(name, "" | "." | "..") && (is_own(&self.path) || is_own(&self.given))).then_some(name)
+        }
+
+        /// Removes the own file at a stored path. The path itself is not followed, because it can come to
+        /// lead to another installation.
+        pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
+            match self.own_name(folder, stored) {
+                Some(name) => self.folder(folder)?.remove(name),
+                None => Err(io::Error::other("the path is not one that this app gives its files")),
             }
-            self.folder(folder)?.remove(name)
         }
 
         /// Where a plain file with the name of the stored one is, if it is in this folder of the open one
@@ -169,6 +191,31 @@ mod unix {
                 None => format!("{inside} in the data folder of this app"),
             }
         }
+
+        /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
+        /// the lock is still in it. Without that file another copy of the app would make a new one.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
+        pub fn is_in_place(&self) -> io::Result<bool> {
+            let own = self.open.metadata()?;
+            for path in [&self.path, &self.given] {
+                if !unless_gone(std::fs::metadata(path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))? {
+                    return Ok(false);
+                }
+            }
+            let Some((name, disk, number)) = self.lock else { return Ok(true) };
+            let now = look(&self.open, &CString::new(name)?, libc::AT_SYMLINK_NOFOLLOW);
+            unless_gone(now.map(|now| (now.st_dev as u64, now.st_ino as u64) == (disk, number)))
+        }
+
+        /// Whether the file at this path is the one that has this name in the open folder. It is not
+        /// opened: to close it again would end the locks that SQLite has on it.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
+        pub fn has(&self, name: &str, path: &Path) -> io::Result<bool> {
+            unless_gone(std::fs::metadata(path).and_then(|now| {
+                let own = look(&self.open, &CString::new(name)?, 0)?;
+                Ok((now.dev(), now.ino()) == (own.st_dev as u64, own.st_ino as u64))
+            }))
+        }
     }
 }
 
@@ -176,7 +223,7 @@ mod unix {
 #[cfg(not(unix))]
 impl OpenFolder {
     pub fn create(&self, name: &str) -> io::Result<File> {
-        File::options().read(true).write(true).create_new(true).open(self.0.join(name))
+        crate::private_file::create_new(&self.0.join(name))
     }
 
     pub fn open(&self, name: &str) -> io::Result<File> {
@@ -213,6 +260,10 @@ impl DataFolder {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
     }
 
+    pub fn own_name<'a>(&self, _folder: &str, _stored: &'a Path) -> Option<&'a str> {
+        None
+    }
+
     pub fn remove(&self, _folder: &str, stored: &Path) -> io::Result<()> {
         std::fs::remove_file(stored)
     }
@@ -223,6 +274,18 @@ impl DataFolder {
 
     pub fn name_of(&self, inside: &str) -> String {
         self.path.join(inside).display().to_string()
+    }
+
+    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    pub fn is_in_place(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    pub fn has(&self, _name: &str, _path: &Path) -> io::Result<bool> {
+        Ok(true)
     }
 }
 

@@ -1,9 +1,7 @@
-use std::io::ErrorKind;
 use std::path::Path;
 
 use tauri::State;
 
-use crate::data_folder::DataFolder;
 use crate::db::{wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
@@ -125,27 +123,10 @@ fn delete_with_its_pdf(db: &Database, document_id: &str) -> AppResult<Option<Str
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, document_id)?;
     tx.commit()?;
-    let stored = Path::new(&doc.stored_path);
-    let pdf = match db.folder().remove("documents", stored) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Some(why_not_removed(db.folder(), stored, &e)),
-        _ => None,
-    };
+    let pdf = store::remove(db.folder(), &doc);
     let text = wipe_deleted(&conn);
     let notes: Vec<_> = [pdf, text].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))
-}
-
-/// The stored path can be an old one of this data folder. So this also says when a file of that name is in
-/// the folder as it is now.
-fn why_not_removed(folder: &DataFolder, stored: &Path, error: &std::io::Error) -> String {
-    let mut says = match std::fs::symlink_metadata(stored) {
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => format!("Its PDF was not there: {}.", stored.display()),
-        _ => format!("Its PDF could not be removed: {} ({error}).", stored.display()),
-    };
-    if let Some(here) = folder.with_same_name("documents", stored) {
-        says += &format!(" A PDF of that name is still in {here}.");
-    }
-    says
 }
 
 #[tauri::command]
@@ -372,6 +353,15 @@ mod tests {
         }
     }
 
+    /// As an earlier version stored it: under another name, and with this path in the row.
+    #[cfg(unix)]
+    fn stored_by_an_earlier_version(db: &Database, doc: &Document, folder: &Path) -> std::path::PathBuf {
+        let old = folder.join("documents/3f1c9ab0_Lease.pdf");
+        std::fs::rename(&doc.stored_path, &old).unwrap();
+        db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [old.to_str().unwrap()]).unwrap();
+        old
+    }
+
     /// Rows of earlier versions hold the path as it was given, which can be a link.
     #[cfg(unix)]
     #[test]
@@ -383,11 +373,11 @@ mod tests {
             std::fs::create_dir(&first).unwrap();
             symlink(&first, &link).unwrap();
             let (db, doc) = installation(&link);
-            let pdf = Path::new("documents").join(Path::new(&doc.stored_path).file_name().unwrap());
+            let stored = if by_link { stored_by_an_earlier_version(&db, &doc, &link) } else { doc.stored_path.clone().into() };
+            let pdf = Path::new("documents").join(stored.file_name().unwrap());
             std::fs::create_dir_all(copy.join("documents")).unwrap();
             std::fs::copy(first.join(&pdf), copy.join(&pdf)).unwrap();
             let (own, other) = if by_link {
-                db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [link.join(&pdf).to_str().unwrap()]).unwrap();
                 std::fs::remove_file(&link).unwrap();
                 symlink(&copy, &link).unwrap();
                 (&first, &copy)
@@ -401,35 +391,51 @@ mod tests {
         }
     }
 
+    /// The row holds the path of the upload, and that is an old one, or one of the first installation.
     #[cfg(unix)]
     #[test]
-    fn a_pdf_outside_the_data_folder_stays_and_is_named() {
-        let dir = tempfile::tempdir().unwrap();
-        let [first, copy] = ["first", "copy"].map(|name| dir.path().join(name));
-        let (db, doc) = installation(&first);
-        drop(db);
-        // The rows of a copied data folder hold the paths of the first one.
-        std::fs::create_dir(&copy).unwrap();
-        std::fs::copy(first.join("legal_docs_review.db"), copy.join("legal_docs_review.db")).unwrap();
-        let db = crate::only_one::open(&copy).unwrap();
-        let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
-        assert!(note.contains(&doc.stored_path) && note.contains("not one that this app gives"), "{note}");
-        assert!(Path::new(&doc.stored_path).exists());
+    fn a_folder_with_another_path_loses_its_own_pdf_and_no_other() {
+        for case in ["renamed", "linked and moved", "copied", "copied without its files"] {
+            let dir = tempfile::tempdir().unwrap();
+            let [first, other, link] = ["first", "other", "link"].map(|name| dir.path().join(name));
+            std::fs::create_dir(&first).unwrap();
+            std::os::unix::fs::symlink(if case == "linked and moved" { &first } else { &other }, &link).unwrap();
+            let (db, doc) = installation(if case == "linked and moved" { &link } else { &first });
+            drop(db);
+            let pdf = Path::new("documents").join(format!("{}.pdf", doc.id));
+            if case.starts_with("copied") {
+                std::fs::create_dir_all(other.join("documents")).unwrap();
+                std::fs::copy(first.join("legal_docs_review.db"), other.join("legal_docs_review.db")).unwrap();
+                if case == "copied" {
+                    std::fs::copy(first.join(&pdf), other.join(&pdf)).unwrap();
+                }
+            } else {
+                std::fs::rename(&first, &other).unwrap();
+                std::fs::remove_file(&link).unwrap();
+                std::os::unix::fs::symlink(&other, &link).unwrap();
+            }
+            let db = crate::only_one::open(&link).unwrap();
+            let says = (case == "copied without its files")
+                .then(|| format!("Its PDF could not be removed: {} (the path is not one that this app gives its files).", doc.stored_path));
+            assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap(), says, "{case}");
+            assert_eq!((other.join(&pdf).exists(), first.join(&pdf).exists()), (false, case.starts_with("copied")), "{case}");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_pdf_stored_under_the_old_name_of_the_data_folder_is_named() {
+    fn a_pdf_of_an_earlier_version_under_the_old_name_of_the_data_folder_is_named() {
         let dir = tempfile::tempdir().unwrap();
         let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
         let (db, doc) = installation(&old);
+        let stored = stored_by_an_earlier_version(&db, &doc, &old);
         drop(db);
         std::fs::rename(&old, &new).unwrap();
         let db = crate::only_one::open(&new).unwrap();
         let here = new.canonicalize().unwrap().join("documents");
         let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
-        assert_eq!(note, format!("Its PDF was not there: {}. A PDF of that name is still in {}.", doc.stored_path, here.display()));
-        assert!(here.join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+        assert_eq!(note, format!("Its PDF was not there: {}. A PDF of that name is still in {}.", stored.display(), here.display()));
+        assert!(here.join(stored.file_name().unwrap()).exists());
     }
 
     #[cfg(unix)]
@@ -440,12 +446,15 @@ mod tests {
             let (db, doc) = installation(&dir.path().join("data"));
             let other = dir.path().join("lease.pdf");
             let here = dir.path().canonicalize().unwrap().join("data/documents");
+            // The row is one of an earlier version, so there is no file with its id.
+            let away = dir.path().join("away.pdf");
+            std::fs::rename(&doc.stored_path, &away).unwrap();
             if is_stored {
                 std::fs::write(&other, "").unwrap();
             }
             match own {
                 "file" => std::fs::write(here.join("lease.pdf"), "").unwrap(),
-                "link" => std::os::unix::fs::symlink(&doc.stored_path, here.join("lease.pdf")).unwrap(),
+                "link" => std::os::unix::fs::symlink(&away, here.join("lease.pdf")).unwrap(),
                 _ => {}
             }
             let stored = other.to_str().unwrap();
@@ -480,11 +489,12 @@ mod tests {
         ] {
             let dir = tempfile::tempdir().unwrap();
             let (db, doc) = installation(&dir.path().join("data"));
-            let stored = doc.stored_path.replace(own, other);
+            let exact = stored_by_an_earlier_version(&db, &doc, &dir.path().join("data"));
+            let stored = exact.to_str().unwrap().replace(own, other);
             db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [&stored]).unwrap();
             let note = delete_with_its_pdf(&db, &doc.id).unwrap();
-            let is_exact = stored == doc.stored_path;
-            assert_eq!(Path::new(&doc.stored_path).exists(), !is_exact, "{stored}");
+            let is_exact = stored == exact.to_str().unwrap();
+            assert_eq!(exact.exists(), !is_exact, "{stored}");
             assert_eq!(note.is_some_and(|note| note.contains(&stored) && note.contains("A PDF of that name is still in")), !is_exact, "{stored}");
         }
         let dir = tempfile::tempdir().unwrap();
@@ -492,7 +502,7 @@ mod tests {
         for name in ["", ".", "..", "nul\0.pdf"] {
             let stored = format!("{}/data/documents/{name}", dir.path().display());
             let refused = db.folder().remove("documents", Path::new(&stored)).unwrap_err();
-            assert_ne!(refused.kind(), ErrorKind::NotFound, "{stored}");
+            assert_ne!(refused.kind(), std::io::ErrorKind::NotFound, "{stored}");
         }
     }
 
@@ -526,6 +536,13 @@ mod tests {
         let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
         assert!(note.starts_with(&format!("Its PDF could not be removed: {} (", doc.stored_path)), "{note}");
         assert!(documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).is_err());
+        // The path leads to another folder by then.
+        #[cfg(unix)]
+        {
+            std::fs::rename(dir.path().join("data"), dir.path().join("away")).unwrap();
+            let says = store::remove(db.folder(), &doc).unwrap();
+            assert!(!says.contains(&doc.stored_path) && says.contains(".pdf in the data folder of this app"), "{says}");
+        }
     }
 
     #[test]
