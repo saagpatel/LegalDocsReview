@@ -19,6 +19,48 @@ pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) -> Vec<RiskFlag> {
     left_out
 }
 
+/// Words by which a flag names a clause type, beside the type's own name.
+fn words_for(clause_type: &str) -> &'static [&'static str] {
+    match clause_type {
+        "governing_law" => &["governing law", "jurisdiction", "choice of law"],
+        "term_and_duration" | "lease_term" => &["duration", "expir", "term of the", "lease term"],
+        "term_and_termination" | "termination_and_renewal" => &["terminat", "renew"],
+        "rent_and_payment" | "payment_terms" => &["rent", "payment"],
+        "security_deposit" => &["deposit"],
+        "maintenance_and_repairs" => &["maintenance", "repair"],
+        "insurance_requirements" => &["insurance"],
+        "limitation_of_liability" => &["liability"],
+        "indemnification" => &["indemnif", "indemnit"],
+        "intellectual_property" => &["intellectual property", "ip ownership"],
+        "definition_of_confidential_info" | "confidentiality" | "obligations_of_receiving_party" => &["confidential"],
+        "exclusions" => &["exclusion"],
+        "default_and_remedies" | "remedies" => &["remed", "default"],
+        "dispute_resolution" => &["dispute", "arbitration"],
+        "warranties" => &["warrant"],
+        "premises_description" => &["premises"],
+        "scope_of_services" => &["scope"],
+        "use_restrictions" => &["restriction"],
+        "non_solicitation" => &["solicit"],
+        "return_of_materials" => &["return of"],
+        _ => &[],
+    }
+}
+
+/// The model was not shown the clauses that are not confirmed, so whatever it says is missing about
+/// their types proves nothing. Those flags are left out and returned. A flag that says it is about
+/// something the contract does contain stays.
+pub fn leave_out_unconfirmed(flags: &mut Vec<RiskFlag>, unconfirmed_types: &[String]) -> Vec<RiskFlag> {
+    let about = |f: &RiskFlag| {
+        let text = f.description.to_lowercase();
+        unconfirmed_types.iter().any(|t| {
+            f.category.eq_ignore_ascii_case(t) || text.contains(&t.replace('_', " ")) || words_for(t).iter().any(|w| text.contains(w))
+        })
+    };
+    let (left_out, kept) = std::mem::take(flags).into_iter().partition(|f| f.about_absence != Some(false) && about(f));
+    *flags = kept;
+    left_out
+}
+
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
 /// whole contract was read.
 pub fn apply_rules(extraction: &ExtractionResponse, contract_type: &ContractType, complete: bool) -> Vec<RiskFlag> {
@@ -259,6 +301,20 @@ mod tests {
         assert_eq!(text.len(), 2, "{text:?}");
         assert_eq!(text[0], "Tenant defaults after one missing payment");
         assert!(text[1].ends_with(UNCHECKED_NOTE), "a flag without the field is kept and labelled: {text:?}");
+    }
+
+    #[test]
+    fn flags_about_the_lack_of_an_unconfirmed_type_are_left_out() {
+        let mut flags = vec![
+            flag("No governing law clause found.", Some(true)),
+            flag("Jurisdiction is not given.", None),
+            flag("The governing law favours the Landlord.", Some(false)),
+            flag("There is no indemnification clause.", Some(true)),
+        ];
+        let left = leave_out_unconfirmed(&mut flags, &["governing_law".to_string()]);
+        assert_eq!(left.len(), 2);
+        assert_eq!(flags.len(), 2);
+        assert!(leave_out_unconfirmed(&mut flags, &[]).is_empty());
     }
 
     #[test]
