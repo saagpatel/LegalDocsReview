@@ -1,5 +1,7 @@
 use std::io::ErrorKind;
 use std::path::Path;
+
+use rusqlite::{Transaction, TransactionBehavior};
 use tauri::State;
 
 use crate::db::{wipe_deleted, Database};
@@ -118,12 +120,26 @@ pub async fn delete_document(
 /// The database comes first: when its delete fails, the document is still there with its PDF. Cleaning up
 /// comes last, because it can take many seconds. Returns what the person has to know when something stays.
 fn delete_with_its_pdf(db: &Database, document_id: &str) -> AppResult<Option<String>> {
+    delete_while(db, document_id, || ())
+}
+
+/// The stored path can come to lead to another installation. So the app looks before it deletes the row,
+/// after any wait for the database, and before it removes the file. A test can move the folder between.
+fn delete_while(db: &Database, document_id: &str, between: impl FnOnce()) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    let doc = documents::get_by_id(&conn, document_id)?;
-    let tx = conn.unchecked_transaction()?;
+    let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
+    if !db.is_in_place(&conn)? {
+        return Err(AppError::Validation("The data folder was moved or changed while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
+    }
+    let doc = documents::get_by_id(&tx, document_id)?;
     documents::delete(&tx, document_id)?;
     tx.commit()?;
-    let pdf = match std::fs::remove_file(&doc.stored_path) {
+    between();
+    let removed = match db.is_in_place(&conn) {
+        Ok(true) => std::fs::remove_file(&doc.stored_path),
+        _ => Err(std::io::Error::other("the data folder was moved or changed")),
+    };
+    let pdf = match removed {
         Err(e) if e.kind() != ErrorKind::NotFound => Some(format!("Its PDF could not be removed: {} ({e}).", doc.stored_path)),
         _ => None,
     };
@@ -347,6 +363,40 @@ mod tests {
         for file in ["app.db", "app.db-wal"] {
             let content = std::fs::read(dir.path().join(file)).unwrap();
             assert!(!content.windows(8).any(|w| w == b"A line 1"), "{file}");
+        }
+    }
+
+    /// The data folder is a link, and that is turned to a copy before the delete, or between the row and
+    /// the PDF.
+    #[cfg(unix)]
+    #[test]
+    fn a_delete_takes_no_pdf_of_a_copy_that_the_link_leads_to_now() {
+        use std::os::unix::fs::symlink;
+        for is_early in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let [source, first, copy, link] = ["c.pdf", "first", "copy", "link"].map(|name| dir.path().join(name));
+            std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
+            std::fs::create_dir(&first).unwrap();
+            symlink(&first, &link).unwrap();
+            let db = crate::only_one::open(&link).unwrap();
+            let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
+            let name = Path::new(&doc.stored_path).file_name().unwrap();
+            let [own, other] = [&first, &copy].map(|folder| folder.join("documents").join(name));
+            std::fs::create_dir_all(copy.join("documents")).unwrap();
+            std::fs::copy(&own, &other).unwrap();
+            let turn = || {
+                std::fs::remove_file(&link).unwrap();
+                symlink(&copy, &link).unwrap();
+            };
+            if is_early {
+                turn();
+                assert!(delete_with_its_pdf(&db, &doc.id).unwrap_err().to_string().contains("nothing was deleted"));
+            } else {
+                let note = delete_while(&db, &doc.id, turn).unwrap().unwrap();
+                assert!(note.contains(&doc.stored_path) && note.contains("was moved or changed"), "{note}");
+            }
+            assert_eq!(documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).is_ok(), is_early);
+            assert!(own.exists() && other.exists());
         }
     }
 

@@ -101,7 +101,7 @@ impl Database {
         if in_use.folder.is_in_place()? {
             let conn = open(&in_use.folder.path.join(FILE))?;
             if is_in_place(&in_use.folder, &conn)? {
-                return Self::start(conn, Some(in_use));
+                return Self::start(Some(in_use), conn);
             }
         }
         Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
@@ -116,12 +116,19 @@ impl Database {
         self.in_use.as_ref().map(|in_use| &in_use.folder)
     }
 
-    #[cfg(test)]
-    pub fn new(path: &Path) -> AppResult<Self> {
-        Self::start(Connection::open(path)?, None)
+    /// Whether the database is still that of the locked folder, and the paths still lead there.
+    pub fn is_in_place(&self, conn: &Connection) -> AppResult<bool> {
+        self.in_use.as_ref().map_or(Ok(true), |in_use| is_in_place(&in_use.folder, conn))
     }
 
-    fn start(conn: Connection, in_use: Option<InUse>) -> AppResult<Self> {
+    #[cfg(test)]
+    pub fn new(path: &Path) -> AppResult<Self> {
+        Self::start(None, Connection::open(path)?)
+    }
+
+    /// The lock comes first here, because after an error the last one goes first: the database is closed
+    /// while the app still holds the lock.
+    fn start(in_use: Option<InUse>, conn: Connection) -> AppResult<Self> {
         // secure_delete overwrites what is deleted or replaced. Without it, that text stays readable in
         // the database file until its space is used again.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
