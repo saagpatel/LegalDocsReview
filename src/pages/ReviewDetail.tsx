@@ -32,6 +32,7 @@ import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
 import CoverageNotice from "@/components/analysis/CoverageNotice";
 import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
+import { useFocusMain } from "@/lib/useFocusMain";
 import { isFromEarlierReading } from "@/lib/coverage";
 
 function ReviewDetail() {
@@ -51,6 +52,7 @@ function ReviewDetail() {
   const [extractionId, setExtractionId] = useState<string | null>(null);
   const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
+  useFocusMain(loading);
   useStatus(
     (analyzing && "Analyzing the contract") ||
       (generatingReport && "Writing the report"),
