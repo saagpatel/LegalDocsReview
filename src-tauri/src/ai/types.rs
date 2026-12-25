@@ -65,10 +65,17 @@ pub struct Coverage {
     /// to the model, so they are never counted as read.
     #[serde(default)]
     pub empty_pages: Vec<i32>,
+    /// Pages with only a few letters (a stamp, a page number). They were sent and count as read,
+    /// but the line says they hold almost nothing.
+    #[serde(default)]
+    pub thin_pages: Vec<i32>,
     /// Page edges (page n into page n + 1) where a clause could be cut in two without any window
     /// seeing it whole.
     #[serde(default)]
     pub split_edges: Vec<i32>,
+    /// Things the reading noticed that the reader should know, such as two dates that disagree.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl Coverage {
@@ -93,11 +100,19 @@ impl Coverage {
             [p] => line = add_sentence(&line, &format!("Page {p} has no text; it may be a scan.")),
             many => line = add_sentence(&line, &format!("Pages {} have no text; they may be scans.", page_ranges(many))),
         }
+        match self.thin_pages.as_slice() {
+            [] => {}
+            [p] => line = add_sentence(&line, &format!("Page {p} has very little text.")),
+            many => line = add_sentence(&line, &format!("Pages {} have very little text.", page_ranges(many))),
+        }
         if !self.split_edges.is_empty() {
             line = add_sentence(&line, &format!(
                 "A clause running over the edge after page {} may have been cut in two.",
                 page_ranges(&self.split_edges)
             ));
+        }
+        for n in &self.notes {
+            line = add_sentence(&line, n);
         }
         line
     }
@@ -148,6 +163,10 @@ pub struct RiskAssessmentResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskFlag {
+    /// True when the model says this flag is about something the contract does NOT contain.
+    /// Missing in answers that did not give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about_absence: Option<bool>,
     pub category: String,
     pub severity: String,
     pub description: String,
