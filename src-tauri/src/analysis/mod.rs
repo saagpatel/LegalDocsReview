@@ -12,10 +12,19 @@ use crate::ai::RiskFlag;
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
-/// Pages to read. Documents whose PDF is gone fall back to the whole text without page numbers.
-fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
+/// Fill in the stored pages of an older document before a reading starts. The PDF is read with
+/// the database lock free, and a failure only means the reading falls back to the whole text.
+pub(crate) fn backfill_pages(db: &Database, document_id: &str) {
+    if let Err(e) = pages::ensure(db, document_id) {
+        log::warn!("Could not store the pages of document {document_id}: {e}");
+    }
+}
+
+/// The stored pages of a document. One that has none (its PDF is gone or could not be read) falls
+/// back to the whole text, without page numbers.
+pub(crate) fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
     let doc = documents::get_by_id(conn, document_id)?;
-    let stored = pages::ensure(conn, document_id)?;
+    let stored = pages::list(conn, document_id)?;
     let read_pages: Vec<reading::ReadPage> = if stored.is_empty() {
         let text = doc.raw_text.ok_or_else(|| {
             AppError::Validation("Document text not yet extracted".to_string())
@@ -44,6 +53,7 @@ pub async fn run_extraction_with(
     document_id: &str,
     max_windows: usize,
 ) -> AppResult<extractions::Extraction> {
+    backfill_pages(db, document_id);
     let (read_pages, contract_type_str) = {
         let conn = db.conn.lock().expect("db lock poisoned");
         pages_to_read(&conn, document_id)?
