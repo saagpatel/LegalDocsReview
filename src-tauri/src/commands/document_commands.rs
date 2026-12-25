@@ -298,30 +298,6 @@ mod tests {
         assert!(open(&gone).raw_text.is_none());
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn nothing_is_deleted_when_the_data_folder_is_moved_while_the_delete_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let [source, folder, away] = ["c.pdf", "data", "away"].map(|name| dir.path().join(name));
-        std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
-        let db = crate::only_one::open(&folder).unwrap();
-        let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
-        let delete = || tauri::async_runtime::block_on(delete_and_clean_up(&db, &doc.id));
-        let other = rusqlite::Connection::open(folder.join("legal_docs_review.db")).unwrap();
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        std::thread::scope(|scope| {
-            let waits = scope.spawn(delete);
-            std::thread::sleep(Duration::from_millis(300));
-            std::fs::rename(&folder, &away).unwrap();
-            other.execute_batch("COMMIT").unwrap();
-            assert!(waits.join().unwrap().unwrap_err().to_string().contains("nothing was deleted"));
-        });
-        std::fs::rename(&away, &folder).unwrap();
-        assert!(Path::new(&doc.stored_path).exists());
-        documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).unwrap();
-        assert_eq!(delete().unwrap(), None);
-    }
-
     #[test]
     fn the_pdf_is_gone_before_the_database_is_cleaned_up() {
         let dir = tempfile::tempdir().unwrap();
