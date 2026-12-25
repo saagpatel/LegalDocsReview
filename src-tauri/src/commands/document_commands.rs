@@ -414,7 +414,7 @@ mod tests {
         std::fs::copy(first.join("legal_docs_review.db"), copy.join("legal_docs_review.db")).unwrap();
         let db = crate::only_one::open(&copy).unwrap();
         let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
-        assert!(note.contains(&doc.stored_path) && note.contains("not in the data folder"), "{note}");
+        assert!(note.contains(&doc.stored_path) && note.contains("not one that this app gives"), "{note}");
         assert!(Path::new(&doc.stored_path).exists());
     }
 
@@ -428,8 +428,42 @@ mod tests {
         std::fs::rename(&old, &new).unwrap();
         let db = crate::only_one::open(&new).unwrap();
         let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
-        assert!(note.contains(&doc.stored_path) && note.contains("not in the data folder"), "{note}");
+        assert!(note.contains(&doc.stored_path) && note.contains("not one that this app gives"), "{note}");
         assert!(new.join("documents").join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+    }
+
+    /// Most of them name the very same file to a `Path`, and some of them to the disk too.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_pdf_at_exactly_the_own_path_is_removed() {
+        for (own, other) in [
+            (".pdf", ".pdf/"),
+            (".pdf", ".pdf/."),
+            ("/documents/", "/documents//"),
+            ("/documents/", "/documents/./"),
+            ("/documents/", "//documents/"),
+            ("/documents/", "/documents/../documents/"),
+            ("/data/", "/DATA/"),
+            ("/documents/", "/Documents/"),
+            ("/documents/", "/documents/more/"),
+            ("", ""),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (db, doc) = installation(&dir.path().join("data"));
+            let stored = doc.stored_path.replace(own, other);
+            db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [&stored]).unwrap();
+            let note = delete_with_its_pdf(&db, &doc.id).unwrap();
+            let is_exact = stored == doc.stored_path;
+            assert_eq!(Path::new(&doc.stored_path).exists(), !is_exact, "{stored}");
+            assert_eq!(note.is_some_and(|note| note.contains(&format!("{stored} (the path is not one"))), !is_exact, "{stored}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (db, _) = installation(&dir.path().join("data"));
+        for name in ["", ".", "..", "nul\0.pdf"] {
+            let stored = format!("{}/data/documents/{name}", dir.path().display());
+            let refused = db.folder().remove("documents", Path::new(&stored)).unwrap_err();
+            assert_ne!(refused.kind(), ErrorKind::NotFound, "{stored}");
+        }
     }
 
     /// The folder `documents`, or the file in it.

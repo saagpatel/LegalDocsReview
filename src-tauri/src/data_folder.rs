@@ -54,7 +54,7 @@ mod unix {
 
     fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
         match is_it {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
             is_it => is_it,
         }
     }
@@ -80,7 +80,7 @@ mod unix {
         pub fn remove(&self, name: &str) -> io::Result<()> {
             let name = CString::new(name)?;
             if look(&self.0, &name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT != libc::S_IFREG {
-                return Err(io::Error::other("there is a link or a folder in its place"));
+                return Err(io::Error::other("there is a link, a folder or something else in its place"));
             }
             // SAFETY: the folder stays open and the name lives through the call.
             checked(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
@@ -123,13 +123,15 @@ mod unix {
             open_in(&self.open, name, TO_WORK_IN | libc::O_DIRECTORY, 0).map(OpenFolder).map_err(|error| self.say_link(name, error))
         }
 
-        /// Removes the file at a stored path, if that path is one directly in this folder of the open
-        /// one. The path itself is not followed, because it can come to lead to another installation.
+        /// Removes the file at a stored path, if that is byte for byte the path of a file directly in this
+        /// folder of the open one. As a `Path` it would also be equal with a slash or a dot too many. The
+        /// path itself is not followed, because it can come to lead to another installation.
         pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
-            let is_own = [&self.path, &self.given].iter().any(|own| stored.parent() == Some(&own.join(folder)));
-            let Some(name) = stored.file_name().and_then(|name| name.to_str()).filter(|_| is_own) else {
-                return Err(io::Error::other("it is not in the data folder of this app"));
-            };
+            let name = stored.to_str().and_then(|stored| stored.rsplit_once('/')).map_or("", |(_, name)| name);
+            let is_own = |own: &PathBuf| own.join(folder).join(name).as_os_str() == stored.as_os_str();
+            if matches!(name, "" | "." | "..") || !(is_own(&self.path) || is_own(&self.given)) {
+                return Err(io::Error::other("the path is not one that this app gives its files"));
+            }
             self.folder(folder)?.remove(name)
         }
 

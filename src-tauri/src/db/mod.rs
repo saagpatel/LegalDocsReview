@@ -99,9 +99,11 @@ impl Database {
     /// `open` is SQLite's opening. A test can exchange the folder there.
     fn open_with(in_use: InUse, open: impl FnOnce(&Path) -> rusqlite::Result<Connection>) -> AppResult<Self> {
         if in_use.folder.is_in_place()? {
-            let conn = open(&in_use.folder.path.join(FILE))?;
-            if is_in_place(&in_use.folder, &conn)? {
-                return Self::start(Some(in_use), conn);
+            match open(&in_use.folder.path.join(FILE)) {
+                Ok(conn) if is_in_place(&in_use.folder, &conn)? => return Self::start(Some(in_use), conn),
+                // SQLite does not say that the folder is gone, only that it cannot open the file.
+                Err(error) if in_use.folder.is_in_place().unwrap_or(true) => return Err(error.into()),
+                _ => {}
             }
         }
         Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
@@ -192,6 +194,27 @@ mod tests {
         rename(&first, &other).unwrap();
         assert_eq!(status("SELECT processing_status FROM documents"), "analyzing");
         assert!(refused.contains("was moved"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_database_that_cannot_be_opened_says_whether_the_folder_was_moved() {
+        use std::fs::{rename, write};
+        for (what, says) in [("nothing", "unable to open"), ("the folder", "was moved"), ("the one above", "was moved")] {
+            let dir = tempfile::tempdir().unwrap();
+            let [above, away] = ["above", "away"].map(|name| dir.path().join(name));
+            let in_use = {
+                drop(only_one::open(&above.join("data")).unwrap());
+                only_one::lock(&above.join("data")).unwrap()
+            };
+            let opened = Database::open_with(in_use, |path| match what {
+                "nothing" => Connection::open(path.join("no folder")),
+                "the folder" => rename(above.join("data"), &away).map(|()| Connection::open(path)).unwrap(),
+                _ => rename(&above, &away).and_then(|()| write(&above, "")).map(|()| Connection::open(path)).unwrap(),
+            });
+            let refused = opened.err().unwrap().to_string();
+            assert!(refused.contains(says), "{what}: {refused}");
+        }
     }
 
     /// The names of the files in the folder that contain these words.
