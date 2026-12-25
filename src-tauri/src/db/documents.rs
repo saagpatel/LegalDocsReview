@@ -322,6 +322,7 @@ mod tests {
     fn fill(conn: &Connection, id: &str) {
         crate::db::pages::store_extraction(conn, id, "one two", Some(2), &["one".into(), "two".into()]).unwrap();
         crate::db::reports::insert(conn, id, "full_analysis", "text", "text").unwrap();
+        crate::db::baselines::mark(conn, id).unwrap();
         conn.execute_batch(&format!(
             "INSERT INTO extractions (id, document_id, ai_provider, contract_type, extracted_data)
                  VALUES ('e-{id}', '{id}', 'ollama', 'lease', '{{}}');
@@ -362,7 +363,7 @@ mod tests {
             conn.execute(sql, [a, b]).unwrap();
         }
         let before = rows_of(&conn, &gone);
-        assert_eq!(before.len(), 7, "a new table with a document in it: fill it in this test");
+        assert_eq!(before.len(), 8, "a new table with a document in it: fill it in this test");
         assert!(before.iter().all(|(_, n)| *n > 0), "{before:?}");
 
         delete(&conn, &gone).unwrap();
