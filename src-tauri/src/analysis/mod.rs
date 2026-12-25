@@ -14,9 +14,9 @@ use crate::error::{AppError, AppResult};
 
 /// Fill in the stored pages of an older document before a reading starts. The PDF is read with
 /// the database lock free, and a failure only means the reading falls back to the whole text.
-pub(crate) fn backfill_pages(db: &Database, document_id: &str) {
-    if let Err(e) = pages::ensure(db, document_id) {
-        log::warn!("Could not store the pages of document {document_id}: {e}");
+pub(crate) async fn backfill_pages(db: &Database, document_id: &str) {
+    if let Err(e) = pages::ensure(db, document_id).await {
+        log::warn!("pages: document {document_id}: not stored ({})", pages::error_kind(&e));
     }
 }
 
@@ -53,7 +53,7 @@ pub async fn run_extraction_with(
     document_id: &str,
     max_windows: usize,
 ) -> AppResult<extractions::Extraction> {
-    backfill_pages(db, document_id);
+    backfill_pages(db, document_id).await;
     let (read_pages, contract_type_str) = {
         let conn = db.conn.lock().expect("db lock poisoned");
         pages_to_read(&conn, document_id)?
