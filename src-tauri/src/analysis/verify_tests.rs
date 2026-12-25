@@ -177,3 +177,30 @@ async fn a_true_quote_under_the_wrong_type_is_confirmed_and_on_a_page_with_littl
     };
     assert_eq!((page(&checks[0]), page(&checks[1])), (1, 2));
 }
+
+#[tokio::test]
+async fn the_screen_gets_ranges_into_the_very_text_it_is_given_with_and_without_pages() {
+    let db = Database::in_memory().unwrap();
+    let lines = vec![vec!["Page one says nothing of rent.".to_string()], vec!["Rent is due on the first day.".to_string()]];
+    let id = ingest(&db, "screen", &lines, "lease");
+    let provider = scripted(vec![clause("rent_and_payment", "is due on the first day."), clause("governing_law", FAKE_LAW), clause("other", "Net 30")]);
+    let ext = run_extraction(&db, provider, &id).await.unwrap();
+
+    let seen = clause_checks(&db, &ext.id).await.unwrap();
+    let span = &seen.checks[0].spans[0];
+    assert_eq!((seen.pages.len(), span.page), (2, 2));
+    assert_eq!(&seen.pages[1].text[span.start..span.end], "is due on the first day");
+    assert_eq!(seen.checks.iter().map(|c| c.state).collect::<Vec<_>>(), vec!["found", "missing", "too_short"]);
+    assert_eq!(seen.checks[0].before.as_deref(), Some("Page one says nothing of rent. Rent"));
+
+    // A document whose pages are not stored and whose PDF is gone: the text without page numbers.
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("DELETE FROM document_pages", []).unwrap();
+        conn.execute("UPDATE documents SET stored_path = ''", []).unwrap();
+    }
+    let seen = clause_checks(&db, &ext.id).await.unwrap();
+    let span = &seen.checks[0].spans[0];
+    assert_eq!((seen.pages[0].page_number, span.page), (0, 0));
+    assert_eq!(&seen.pages[0].text[span.start..span.end], "is due on the first day");
+}

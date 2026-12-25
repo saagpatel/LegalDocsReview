@@ -27,7 +27,12 @@ const coverage = { page_count: 3, read_pages: [1, 2], paged: true };
 const flag = { category: "term", severity: "medium", description: "No end" };
 const risk = { extraction_id: "e1", overall_score: 40, risk_level: "medium" };
 const difference = { category: "rent", diff_type: "wording", text_a: "a" };
+const checks = {
+  pages: [{ page_number: 1, text: "1,000 a month." }],
+  checks: [{ state: "found", spans: [{ page: 1, start: 0, end: 13 }] }],
+};
 const analyzed = {
+  get_clause_checks: checks,
   get_extractions: [
     {
       id: "e2",
@@ -95,6 +100,7 @@ const SCREENS: [
   ["Document, error", "/documents/d1", "It broke", undefined, { get_document: failed }],
   ["Document, analyzed", "/documents/d1", /^Read pages 1-2 of 3/, undefined, analyzed],
   ["Document, clause open", "/documents/d1", /From an earlier/, () => press(/^Rent/), analyzed],
+  ["Document, contract beside a clause", "/documents/d1", "Quote for: Rent", () => press(/^Rent.*In the contract/), analyzed],
   ["Comparison", "/compare", "Document Comparison"],
   ["Comparison, busy", "/compare", /^Comparing the/, compare, { compare_documents: never }],
   ["Comparison, done", "/compare", "The rent goes up.", compare],

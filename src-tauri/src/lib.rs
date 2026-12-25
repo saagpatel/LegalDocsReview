@@ -63,6 +63,7 @@ pub fn run() {
             analyze_document,
             get_extractions,
             get_risk_assessments,
+            get_clause_checks,
             // Comparison
             compare_documents,
             // Templates
