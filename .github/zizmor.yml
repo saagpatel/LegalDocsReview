@@ -1,0 +1,7 @@
+rules:
+  # These two call shared workflows that need more than they are given, so GitHub stops every run at the start.
+  # Repairing or dropping them is a change of its own.
+  excessive-permissions:
+    ignore:
+      - git-hygiene.yml
+      - lockfile-rationale.yml
