@@ -90,6 +90,15 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        -- Added after the first release. A new table, so old tables stay as they were.
+        CREATE TABLE IF NOT EXISTS document_pages (
+            document_id TEXT NOT NULL,
+            page_number INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (document_id, page_number),
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_extractions_document ON extractions(document_id);
         CREATE INDEX IF NOT EXISTS idx_risk_document ON risk_assessments(document_id);
         CREATE INDEX IF NOT EXISTS idx_comparisons_doc_a ON comparisons(document_a_id);

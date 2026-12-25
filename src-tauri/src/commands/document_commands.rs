@@ -3,6 +3,7 @@ use tauri::{Manager, State};
 
 use crate::db::Database;
 use crate::db::documents::{self, CreateDocument, Document, DocumentStats};
+use crate::db::pages::{self, PageRow};
 use crate::documents::{compute_file_hash, get_file_size};
 use crate::documents::pdf;
 use crate::error::AppResult;
@@ -69,6 +70,7 @@ pub async fn extract_document_text(
     match result {
         Ok(extraction) => {
             documents::update_text(&conn, &document_id, &extraction.text, extraction.page_count)?;
+            pages::replace(&conn, &document_id, &extraction.pages)?;
         }
         Err(e) => {
             documents::update_status(&conn, &document_id, "error", Some(&e.to_string()))?;
@@ -85,7 +87,18 @@ pub async fn get_document(
     document_id: String,
 ) -> AppResult<Document> {
     let conn = db.conn.lock().expect("db lock poisoned");
+    // Documents saved by older builds get their pages on first open.
+    pages::ensure(&conn, &document_id)?;
     documents::get_by_id(&conn, &document_id)
+}
+
+#[tauri::command]
+pub async fn get_document_pages(
+    db: State<'_, Database>,
+    document_id: String,
+) -> AppResult<Vec<PageRow>> {
+    let conn = db.conn.lock().expect("db lock poisoned");
+    pages::ensure(&conn, &document_id)
 }
 
 #[tauri::command]

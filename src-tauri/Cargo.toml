@@ -28,3 +28,6 @@ uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 thiserror = "1"
 async-trait = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "macros"] }

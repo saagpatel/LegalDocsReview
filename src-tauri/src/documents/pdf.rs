@@ -5,39 +5,40 @@ use crate::error::{AppError, AppResult};
 pub struct PdfExtractionResult {
     pub text: String,
     pub page_count: i32,
+    /// Cleaned text of each page, in order. Page 1 is `pages[0]`.
+    pub pages: Vec<String>,
 }
 
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
     let bytes = std::fs::read(path)?;
+    extract_from_bytes(&bytes, path)
+}
 
-    let text = pdf_extract::extract_text_from_mem(&bytes)
-        .map_err(|e| AppError::PdfExtraction(format!("Failed to extract text from {}: {}", path.display(), e)))?;
+fn extract_from_bytes(bytes: &[u8], path: &Path) -> AppResult<PdfExtractionResult> {
+    let raw_pages = pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|e| {
+        AppError::PdfExtraction(format!("Failed to extract text from {}: {}", path.display(), e))
+    })?;
 
-    let page_count = count_pages(&bytes).unwrap_or(1);
+    let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
 
-    if text.trim().is_empty() {
+    if pages.iter().all(|p| p.trim().is_empty()) {
         return Err(AppError::PdfExtraction(
             "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
         ));
     }
 
-    Ok(PdfExtractionResult {
-        text: clean_text(&text),
-        page_count,
-    })
-}
+    let text = pages
+        .iter()
+        .filter(|p| !p.is_empty())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
 
-fn count_pages(bytes: &[u8]) -> Option<i32> {
-    let content = String::from_utf8_lossy(bytes);
-    let count = content.matches("/Type /Page").count();
-    // Subtract catalog pages — rough heuristic
-    let catalog = content.matches("/Type /Pages").count();
-    let pages = count.saturating_sub(catalog);
-    if pages > 0 {
-        Some(pages as i32)
-    } else {
-        None
-    }
+    Ok(PdfExtractionResult {
+        text,
+        page_count: pages.len() as i32,
+        pages,
+    })
 }
 
 fn clean_text(text: &str) -> String {
@@ -57,6 +58,40 @@ mod tests {
         let input = "  Hello  \n\n  World  \n   \n  Test  ";
         let result = clean_text(input);
         assert_eq!(result, "Hello\nWorld\nTest");
+    }
+
+    fn lines(prefix: &str, n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("{prefix} line {i}")).collect()
+    }
+
+    #[test]
+    fn page_text_round_trips_per_page() {
+        let pdf = crate::testsupport::pdfgen::build_pdf(&[
+            lines("Alpha", 3),
+            lines("Bravo", 4),
+            lines("Charlie", 2),
+        ]);
+        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        assert_eq!(got.page_count, 3);
+        assert_eq!(got.pages.len(), 3);
+        assert_eq!(got.pages[0], "Alpha line 0\nAlpha line 1\nAlpha line 2");
+        assert!(got.pages[1].starts_with("Bravo line 0") && got.pages[1].ends_with("Bravo line 3"));
+        assert!(!got.pages[2].contains("Bravo"));
+        assert!(got.text.contains("Alpha line 2\nBravo line 0"));
+    }
+
+    #[test]
+    fn page_count_is_the_real_count_even_with_an_empty_page() {
+        let pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), vec![], lines("Three", 2)]);
+        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        assert_eq!(got.page_count, 3);
+        assert_eq!(got.pages[1], "");
+    }
+
+    #[test]
+    fn a_pdf_with_no_text_is_an_ocr_error() {
+        let pdf = crate::testsupport::pdfgen::build_pdf(&[vec![], vec![]]);
+        assert!(extract_from_bytes(&pdf, Path::new("t.pdf")).is_err());
     }
 
     #[test]
