@@ -90,11 +90,37 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
 
+        -- Added after the first release. A new table, so old tables stay as they were.
+        CREATE TABLE IF NOT EXISTS document_pages (
+            document_id TEXT NOT NULL,
+            page_number INTEGER NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (document_id, page_number),
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
+        -- Documents whose stored PDF the PDF library could not read, with the library version that
+        -- failed, so the same file is not read again on every open but a newer library tries again.
+        CREATE TABLE IF NOT EXISTS page_backfill_failed (
+            document_id TEXT PRIMARY KEY,
+            reader_version TEXT NOT NULL DEFAULT '',
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_extractions_document ON extractions(document_id);
         CREATE INDEX IF NOT EXISTS idx_risk_document ON risk_assessments(document_id);
         CREATE INDEX IF NOT EXISTS idx_comparisons_doc_a ON comparisons(document_a_id);
         CREATE INDEX IF NOT EXISTS idx_reports_document ON reports(document_id);
         "
     )?;
+    // Flags the model made about something missing, which a part reading leaves out of the count.
+    let has_left_out: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('risk_assessments') WHERE name = 'left_out_flags'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? > 0;
+    if !has_left_out {
+        conn.execute("ALTER TABLE risk_assessments ADD COLUMN left_out_flags TEXT", [])?;
+    }
     Ok(())
 }

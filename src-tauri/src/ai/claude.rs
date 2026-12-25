@@ -3,12 +3,15 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use super::http::client_for;
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
 
+const API_URL: &str = "https://api.anthropic.com/v1/messages";
+
 pub struct ClaudeProvider {
-    client: Client,
+    pub(super) client: Client,
     api_key: String,
     model: String,
 }
@@ -40,7 +43,7 @@ struct ClaudeContent {
 impl ClaudeProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: client_for(API_URL),
             api_key,
             model: model.unwrap_or_else(|| "claude-sonnet-4-5-20250929".to_string()),
         }
@@ -59,7 +62,7 @@ impl ClaudeProvider {
 
         let response = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(API_URL)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
@@ -128,9 +131,9 @@ impl AiProvider for ClaudeProvider {
         contract_type: &ContractType,
     ) -> AppResult<RiskAssessmentResponse> {
         let system = prompts::risk_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
-        let prompt = prompts::risk_user_prompt(&extraction_json, contract_type);
+        let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.call_api(&system, &prompt, 2048).await?;
         let json_str = extract_json_from_text(&response);
         super::ollama::parse_risk_response_public(json_str)
@@ -155,11 +158,11 @@ impl AiProvider for ClaudeProvider {
         risk: &RiskAssessmentResponse,
     ) -> AppResult<String> {
         let system = prompts::summary_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
-        let prompt = prompts::summary_user_prompt(&extraction_json, &risk_json);
+        let prompt = prompts::summary_user_prompt(extraction, &extraction_json, &risk_json);
         self.call_api(&system, &prompt, 2048).await
     }
 }

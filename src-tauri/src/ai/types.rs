@@ -39,6 +39,116 @@ pub struct ExtractionResponse {
     pub clauses: Vec<ExtractedClause>,
     pub contract_type: String,
     pub raw_json: String,
+    /// How much of the contract was read. Missing in results made before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+    /// Clause types the model returned but whose quote is not in the contract. Only set on the
+    /// copy handed to risk scoring, so the model counts them as present but not as evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_types: Vec<String>,
+}
+
+/// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Coverage {
+    /// Pages in the contract. 0 when unknown.
+    pub page_count: i32,
+    /// Page numbers (from 1) that a successful window contained.
+    pub read_pages: Vec<i32>,
+    pub windows_total: i32,
+    pub windows_ok: i32,
+    /// False when the stored PDF is gone and only unpaged text exists.
+    pub paged: bool,
+    /// True when every page (or, unpaged, the whole text) was read.
+    pub complete: bool,
+    /// Pages with no letters in them (a scanned page inside a normal PDF). They are never sent
+    /// to the model, so they are never counted as read.
+    #[serde(default)]
+    pub empty_pages: Vec<i32>,
+    /// Pages with only a few letters (a stamp, a page number). They were sent and count as read,
+    /// but the line says they hold almost nothing.
+    #[serde(default)]
+    pub thin_pages: Vec<i32>,
+    /// Page edges (page n into page n + 1) where a clause could be cut in two without any window
+    /// seeing it whole.
+    #[serde(default)]
+    pub split_edges: Vec<i32>,
+    /// Things the reading noticed that the reader should know, such as two dates that disagree.
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+impl Coverage {
+    /// The one line that heads every analysis and report.
+    pub fn line(&self) -> String {
+        if !self.paged {
+            // Without stored pages nobody can say which parts were read, so it is never "complete".
+            return if self.windows_ok < self.windows_total {
+                "Read part of the stored text; pages could not be checked".to_string()
+            } else {
+                "Read the stored text; pages could not be checked".to_string()
+            };
+        }
+        let mut line = if self.complete && self.empty_pages.is_empty() {
+            let n = self.page_count;
+            let what = if self.thin_pages.is_empty() { "Read all" } else { "Went through all" };
+            format!("{what} {n} {}", if n == 1 { "page" } else { "pages" })
+        } else {
+            format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
+        };
+        match self.empty_pages.as_slice() {
+            [] => {}
+            [p] => line = add_sentence(&line, &format!("Page {p} has no text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have no text; they may be scans.", page_ranges(many))),
+        }
+        match self.thin_pages.as_slice() {
+            [] => {}
+            [p] => line = add_sentence(&line, &format!("Page {p} has very little text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have very little text; they may be scans.", page_ranges(many))),
+        }
+        if !self.split_edges.is_empty() {
+            line = add_sentence(&line, &format!(
+                "A clause running over the edge after page {} may have been cut in two.",
+                page_ranges(&self.split_edges)
+            ));
+        }
+        for n in &self.notes {
+            line = add_sentence(&line, n);
+        }
+        line
+    }
+
+    /// True only when every page was read and none of them holds almost nothing. Pages with only a
+    /// stamp may be scans whose text was never read, so absence cannot be judged.
+    pub fn is_whole(&self) -> bool {
+        self.complete && self.thin_pages.is_empty()
+    }
+}
+
+fn add_sentence(line: &str, sentence: &str) -> String {
+    format!("{}. {sentence}", line.trim_end_matches('.'))
+}
+
+/// `[1,2,3,5,7,8]` becomes `1-3, 5, 7-8`.
+pub fn page_ranges(pages: &[i32]) -> String {
+    let mut sorted: Vec<i32> = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let mut j = i;
+        while j + 1 < sorted.len() && sorted[j + 1] == sorted[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j == i { sorted[i].to_string() } else { format!("{}-{}", sorted[i], sorted[j]) });
+        i = j + 1;
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +170,10 @@ pub struct RiskAssessmentResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskFlag {
+    /// True when the model says this flag is about something the contract does NOT contain.
+    /// Missing in answers that did not give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about_absence: Option<bool>,
     pub category: String,
     pub severity: String,
     pub description: String,

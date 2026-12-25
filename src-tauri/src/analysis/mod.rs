@@ -1,24 +1,60 @@
 mod risk_rules;
+pub(crate) mod reading;
+#[cfg(test)]
+mod reading_flow_tests;
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::ai::{AiProvider, ContractType, ExtractionResponse};
-use crate::db::{Database, documents, extractions, risk_assessments};
+use crate::ai::{AiProvider, ContractType, ExtractionResponse, RiskFlag};
+use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
+
+/// Fill in the stored pages of an older document before a reading starts. The PDF is read with
+/// the database lock free, and a failure only means the reading falls back to the whole text.
+pub(crate) async fn backfill_pages(db: &Database, document_id: &str) {
+    if let Err(e) = pages::ensure(db, document_id).await {
+        log::warn!("pages: document {document_id}: not stored ({})", pages::error_kind(&e));
+    }
+}
+
+/// The stored pages of a document. One that has none (its PDF is gone or could not be read) falls
+/// back to the whole text, without page numbers.
+pub(crate) fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
+    let doc = documents::get_by_id(conn, document_id)?;
+    let stored = pages::list(conn, document_id)?;
+    let read_pages: Vec<reading::ReadPage> = if stored.is_empty() {
+        let text = doc.raw_text.ok_or_else(|| {
+            AppError::Validation("Document text not yet extracted".to_string())
+        })?;
+        vec![reading::ReadPage { number: 0, text }]
+    } else {
+        stored
+            .into_iter()
+            .map(|p| reading::ReadPage { number: p.page_number as u32, text: p.text })
+            .collect()
+    };
+    Ok((read_pages, doc.contract_type))
+}
 
 pub async fn run_extraction(
     db: &Database,
     provider: Arc<dyn AiProvider>,
     document_id: &str,
 ) -> AppResult<extractions::Extraction> {
-    let (raw_text, contract_type_str) = {
+    run_extraction_with(db, provider, document_id, reading::MAX_WINDOWS).await
+}
+
+pub async fn run_extraction_with(
+    db: &Database,
+    provider: Arc<dyn AiProvider>,
+    document_id: &str,
+    max_windows: usize,
+) -> AppResult<extractions::Extraction> {
+    backfill_pages(db, document_id).await;
+    let (read_pages, contract_type_str) = {
         let conn = db.conn.lock().expect("db lock poisoned");
-        let doc = documents::get_by_id(&conn, document_id)?;
-        let text = doc.raw_text.ok_or_else(|| {
-            AppError::Validation("Document text not yet extracted".to_string())
-        })?;
-        (text, doc.contract_type)
+        pages_to_read(&conn, document_id)?
     };
 
     let contract_type = contract_type_str
@@ -32,7 +68,7 @@ pub async fn run_extraction(
     }
 
     let start = Instant::now();
-    let extraction = provider.extract_clauses(&raw_text, &contract_type).await;
+    let extraction = reading::read_contract(&provider, &read_pages, &contract_type, max_windows).await;
     let elapsed_ms = start.elapsed().as_millis() as i64;
 
     match extraction {
@@ -56,7 +92,9 @@ pub async fn run_extraction(
         }
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-            documents::update_status(&conn, document_id, "error", Some(&e.to_string()))?;
+            // The text is still there, so the document goes back to "extracted" (Analyze stays
+            // available, for example after choosing a larger model) and keeps the message.
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
             Err(e)
         }
     }
@@ -81,10 +119,37 @@ pub async fn run_risk_assessment(
     let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
         .map_err(|e| AppError::AiProvider(format!("Failed to parse stored extraction: {e}")))?;
 
+    // Without a recorded full reading (a part reading, or a result from before coverage was
+    // recorded) nothing may be called missing.
+    let complete = extraction.coverage.as_ref().is_some_and(|c| c.is_whole());
+
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
+    let mut left_out_flags: Vec<RiskFlag> = Vec::new();
+
+    if !complete {
+        left_out_flags = risk_rules::limit_to_part_reading(&mut risk_result.flags);
+        let left_out = left_out_flags.len();
+        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && !c.thin_pages.is_empty());
+        let line = extraction
+            .coverage
+            .as_ref()
+            .map(|c| c.line())
+            .unwrap_or_else(|| "How much was read is not recorded".to_string());
+        risk_result.summary = format!(
+            "{}. {}{} {}",
+            line.trim_end_matches('.'),
+            if thin_only {
+                "The score and this summary may miss what is on the pages with very little text."
+            } else {
+                "The score and this summary cover only what was read."
+            },
+            if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because some of the contract could not be read.") },
+            risk_result.summary
+        );
+    }
 
     // Apply rule-based risk checks
-    let rule_flags = risk_rules::apply_rules(&extraction, &contract_type);
+    let rule_flags = risk_rules::apply_rules(&extraction, &contract_type, complete);
     risk_result.flags.extend(rule_flags);
 
     // Recalculate score if rule-based flags bumped severity
@@ -103,6 +168,11 @@ pub async fn run_risk_assessment(
             risk_level: risk_result.risk_level.clone(),
             flags: serde_json::to_string(&risk_result.flags)
                 .map_err(AppError::Json)?,
+            left_out_flags: if left_out_flags.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&left_out_flags).map_err(AppError::Json)?)
+            },
             summary: Some(risk_result.summary),
             ai_provider: provider.name().to_string(),
         },
@@ -121,4 +191,165 @@ pub async fn run_full_analysis(
     let extraction = run_extraction(db, provider.clone(), document_id).await?;
     let risk = run_risk_assessment(db, provider, document_id, &extraction.id).await?;
     Ok((extraction, risk))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::OllamaProvider;
+    use crate::testsupport::mock_ollama::MockOllama;
+
+    fn insert_doc(conn: &rusqlite::Connection) -> String {
+        documents::insert(
+            conn,
+            &documents::CreateDocument {
+                filename: "lease.pdf".into(),
+                original_path: "lease.pdf".into(),
+                stored_path: "lease.pdf".into(),
+                file_hash: "h".into(),
+                file_size: 1,
+                contract_type: "lease".into(),
+            },
+        )
+        .unwrap()
+        .id
+    }
+
+    #[tokio::test]
+    async fn a_refused_analysis_leaves_the_document_ready_to_analyze_again() {
+        let db = Database::in_memory().unwrap();
+        let id = {
+            let conn = db.conn.lock().unwrap();
+            let id = insert_doc(&conn);
+            documents::update_text(&conn, &id, "A short lease.", 1).unwrap();
+            id
+        };
+        let tiny = MockOllama::start(Some(2048), Arc::new(|_| String::new()));
+        let provider: Arc<dyn AiProvider> = Arc::new(OllamaProvider::new(tiny.url.clone(), "m".into()));
+        let err = run_extraction(&db, provider, &id).await.unwrap_err();
+        let conn = db.conn.lock().unwrap();
+        let doc = documents::get_by_id(&conn, &id).unwrap();
+        assert_eq!(doc.processing_status, "extracted", "Analyze must stay available");
+        assert_eq!(doc.error_message.as_deref(), Some(err.to_string().as_str()));
+    }
+
+    use crate::ai::{ComparisonResponse, Coverage, RiskAssessmentResponse, RiskFlag};
+
+    struct RiskFake;
+
+    #[async_trait::async_trait]
+    impl AiProvider for RiskFake {
+        fn name(&self) -> &str { "fake" }
+        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
+            let flag = |d: &str, a: Option<bool>| RiskFlag { about_absence: a, category: "other".into(), severity: "medium".into(), description: d.into(), clause_reference: None, suggestion: None };
+            Ok(RiskAssessmentResponse {
+                overall_score: 40,
+                risk_level: "medium".into(),
+                flags: vec![
+                    flag("There is no indemnification clause.", Some(true)),
+                    flag("Tenant defaults after one missing payment.", Some(false)),
+                    flag("Late fees are 10 percent a month.", None),
+                ],
+                summary: "Looks ordinary.".into(),
+            })
+        }
+        async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
+        async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+    }
+
+    fn stored_extraction(db: &Database, coverage: Option<Coverage>) -> (String, String) {
+        let conn = db.conn.lock().unwrap();
+        let doc = insert_doc(&conn);
+        let data = serde_json::json!({
+            "parties": [], "effective_date": null, "termination_date": null, "clauses": [],
+            "contract_type": "lease", "raw_json": "", "coverage": coverage,
+        });
+        let ext = extractions::insert(
+            &conn,
+            &extractions::CreateExtraction {
+                document_id: doc.clone(),
+                ai_provider: "fake".into(),
+                ai_model: None,
+                contract_type: "lease".into(),
+                extracted_data: data.to_string(),
+                confidence_score: None,
+                processing_time_ms: None,
+            },
+        )
+        .unwrap();
+        (doc, ext.id)
+    }
+
+    fn coverage(complete: bool) -> Coverage {
+        let read_pages = if complete { (1..=10).collect() } else { vec![1, 2, 3] };
+        Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
+    }
+
+    #[tokio::test]
+    async fn on_a_part_reading_the_models_absence_flags_go_and_the_summary_says_what_was_read() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(false)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        let text: Vec<&str> = flags.iter().map(|f| f.description.as_str()).collect();
+        assert_eq!(text.len(), 2, "the absence flag is dropped by its field, no rule flag is added: {text:?}");
+        assert_eq!(text[0], "Tenant defaults after one missing payment.", "wording does not matter");
+        assert!(text[1].ends_with(risk_rules::UNCHECKED_NOTE), "a flag without the field is labelled");
+        let summary = ra.summary.unwrap();
+        assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
+        assert!(summary.contains("cover only what was read"));
+        assert!(summary.contains("1 flag(s) about something missing were left out"), "{summary}");
+    }
+
+    #[tokio::test]
+    async fn a_result_without_coverage_counts_as_a_part_reading() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, None);
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert_eq!(flags.len(), 2, "the absence flag goes, no rule flag is added");
+        assert!(ra.summary.unwrap().starts_with("How much was read is not recorded."));
+    }
+
+    #[tokio::test]
+    async fn a_whole_reading_keeps_flags_unlabelled_and_adds_the_rule_flags() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert!(flags.iter().all(|f| !f.description.ends_with(risk_rules::UNCHECKED_NOTE)));
+        assert!(flags.len() > 3, "the lease has no clauses, so the rule flags are added: {}", flags.len());
+        assert_eq!(ra.summary.as_deref(), Some("Looks ordinary."));
+    }
+
+    #[tokio::test]
+    async fn the_flags_left_out_of_a_part_reading_are_kept_for_the_report() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(false)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let left: Vec<RiskFlag> = serde_json::from_str(&ra.left_out_flags.unwrap()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].description, "There is no indemnification clause.");
+        // A whole reading leaves nothing out.
+        let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
+        let whole = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        assert!(whole.left_out_flags.is_none());
+    }
+
+    #[tokio::test]
+    async fn pages_with_very_little_text_make_a_complete_reading_a_part_reading() {
+        // Every page was read, but some hold only a stamp and may be scans: no rule flags.
+        let db = Database::in_memory().unwrap();
+        let mut c = coverage(true);
+        c.thin_pages = vec![2, 3];
+        let (doc, ext) = stored_extraction(&db, Some(c));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert_eq!(flags.len(), 2, "the model's absence flag goes and no rule flag is added: {flags:?}");
+        let summary = ra.summary.unwrap();
+        assert!(summary.starts_with("Went through all 10 pages."), "{summary}");
+        assert!(summary.contains("may miss what is on the pages with very little text"), "{summary}");
+        assert!(!summary.contains("Read all"), "no contradiction with thin pages: {summary}");
+    }
 }

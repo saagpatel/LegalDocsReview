@@ -8,3 +8,6 @@ package-lock.json
 # Build output and vendored artifacts.
 dist/
 src-tauri/target/
+
+# Test fixtures are written once and compared by hash; formatting them would change what is compared.
+src-tauri/tests/fixtures/

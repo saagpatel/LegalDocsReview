@@ -6,6 +6,9 @@ pub(crate) mod templates;
 pub(crate) mod comparisons;
 pub(crate) mod reports;
 pub(crate) mod settings;
+pub(crate) mod pages;
+#[cfg(test)]
+mod fixture_tests;
 
 use rusqlite::Connection;
 use std::path::Path;
@@ -25,6 +28,13 @@ impl Database {
             conn: Mutex::new(conn),
         };
         db.run_migrations()?;
+        {
+            let conn = db.conn.lock().expect("db lock poisoned");
+            // Failing to tidy old statuses must not stop the app from starting.
+            if let Err(e) = self::documents::reset_interrupted(&conn) {
+                log::warn!("start-up: could not reset stopped analyses: {e}");
+            }
+        }
         Ok(db)
     }
 

@@ -21,9 +21,15 @@ function RiskMeter({ score, level }: { score: number; level: RiskLevel }) {
     <div className="mb-4">
       <div className="flex items-center justify-between mb-2">
         <span className="text-sm text-gray-500">Risk Score</span>
-        <span className={`text-2xl font-bold ${
-          level === "low" ? "text-green-600" : level === "medium" ? "text-yellow-600" : "text-red-600"
-        }`}>
+        <span
+          className={`text-2xl font-bold ${
+            level === "low"
+              ? "text-green-700"
+              : level === "medium"
+                ? "text-yellow-700"
+                : "text-red-600"
+          }`}
+        >
           {score}/100
         </span>
       </div>
@@ -33,7 +39,7 @@ function RiskMeter({ score, level }: { score: number; level: RiskLevel }) {
           style={{ width: `${Math.min(score, 100)}%` }}
         />
       </div>
-      <div className="flex justify-between text-xs text-gray-400 mt-1">
+      <div className="flex justify-between text-xs text-gray-500 mt-1">
         <span>Low Risk</span>
         <span>High Risk</span>
       </div>
@@ -58,9 +64,12 @@ function FlagItem({ flag }: { flag: RiskFlag }) {
 
   return (
     <div className="flex gap-3 p-3 bg-gray-50 rounded-lg">
-      <Icon className={`h-5 w-5 flex-shrink-0 mt-0.5 ${iconColor}`} />
+      <Icon
+        className={`h-5 w-5 flex-shrink-0 mt-0.5 ${iconColor}`}
+        aria-hidden="true"
+      />
       <div className="min-w-0">
-        <div className="flex items-center gap-2 mb-1">
+        <div className="flex flex-wrap items-center gap-2 mb-1">
           <span className="text-xs font-medium text-gray-500 uppercase">
             {flag.category.replace(/_/g, " ")}
           </span>
@@ -70,6 +79,7 @@ function FlagItem({ flag }: { flag: RiskFlag }) {
             }`}
           >
             {flag.severity}
+            <span className="sr-only"> severity</span>
           </span>
         </div>
         <p className="text-sm text-gray-700">{flag.description}</p>
@@ -91,7 +101,9 @@ export default function RiskPanel({
     <div className="bg-white rounded-xl border border-gray-200 p-6">
       <div className="flex items-center justify-between mb-4">
         <h2 className="font-semibold">Risk Assessment</h2>
-        <span className={`text-xs px-2 py-1 rounded-full ${RISK_LEVEL_BG[level]}`}>
+        <span
+          className={`text-xs px-2 py-1 rounded-full ${RISK_LEVEL_BG[level]}`}
+        >
           {level.toUpperCase()}
         </span>
       </div>

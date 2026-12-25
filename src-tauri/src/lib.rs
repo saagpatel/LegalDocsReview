@@ -4,6 +4,9 @@ mod ai;
 mod documents;
 mod analysis;
 mod commands;
+mod navigation;
+#[cfg(test)]
+mod testsupport;
 
 use tauri::Manager;
 
@@ -19,6 +22,7 @@ use commands::report_commands::*;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(navigation::guard())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
@@ -47,6 +51,7 @@ pub fn run() {
             upload_document,
             extract_document_text,
             get_document,
+            get_document_pages,
             list_documents,
             delete_document,
             get_document_stats,

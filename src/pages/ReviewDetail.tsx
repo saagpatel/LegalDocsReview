@@ -9,6 +9,8 @@ import {
   Loader2,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { useStatus } from "@/components/Status";
+import Loading from "@/components/Loading";
 import {
   getDocument,
   deleteDocument,
@@ -19,9 +21,19 @@ import {
 } from "@/lib/commands";
 import type { AnalysisResult } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
-import type { Document, ExtractedClause, RiskFlag, RiskLevel } from "@/types";
+import type {
+  Coverage,
+  Document,
+  ExtractedClause,
+  RiskFlag,
+  RiskLevel,
+} from "@/types";
 import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
+import CoverageNotice from "@/components/analysis/CoverageNotice";
+import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
+import { useFocusMain } from "@/lib/useFocusMain";
+import { isFromEarlierReading } from "@/lib/coverage";
 
 function ReviewDetail() {
   const { id } = useParams<{ id: string }>();
@@ -36,6 +48,15 @@ function ReviewDetail() {
   const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null);
   const [riskFlags, setRiskFlags] = useState<RiskFlag[]>([]);
   const [riskSummary, setRiskSummary] = useState<string | null>(null);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [extractionId, setExtractionId] = useState<string | null>(null);
+  const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
+
+  useFocusMain(loading);
+  useStatus(
+    (analyzing && "Analyzing the contract") ||
+      (generatingReport && "Writing the report"),
+  );
 
   const loadDocument = useCallback(async () => {
     if (!id) return;
@@ -56,8 +77,11 @@ function ReviewDetail() {
           try {
             const data = JSON.parse(latestExt.extracted_data) as {
               clauses?: ExtractedClause[];
+              coverage?: Coverage;
             };
             setClauses(data.clauses ?? []);
+            setCoverage(data.coverage ?? null);
+            setExtractionId(latestExt.id);
           } catch {
             // extraction data not parseable
           }
@@ -70,6 +94,7 @@ function ReviewDetail() {
           setRiskScore(latestRisk.overall_score);
           setRiskLevel(latestRisk.risk_level as RiskLevel);
           setRiskSummary(latestRisk.summary);
+          setRiskExtractionId(latestRisk.extraction_id);
           try {
             const flags = JSON.parse(latestRisk.flags) as RiskFlag[];
             setRiskFlags(flags);
@@ -96,8 +121,12 @@ function ReviewDetail() {
       const result: AnalysisResult = await analyzeDocument(id);
       const data = result.extraction_data as {
         clauses?: ExtractedClause[];
+        coverage?: Coverage;
       };
       setClauses(data.clauses ?? []);
+      setCoverage(data.coverage ?? null);
+      setExtractionId(result.extraction_id);
+      setRiskExtractionId(result.extraction_id);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -110,10 +139,13 @@ function ReviewDetail() {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      // A new extraction may have been stored before the risk step failed: show what is stored,
+      // with an older risk result marked as such.
+      await loadDocument();
     } finally {
       setAnalyzing(false);
     }
-  }, [id]);
+  }, [id, loadDocument]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -144,17 +176,13 @@ function ReviewDetail() {
   }, [id, navigate]);
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="animate-spin h-8 w-8 border-2 border-brand-600 border-t-transparent rounded-full" />
-      </div>
-    );
+    return <Loading label="Loading document" />;
   }
 
   if (error || !doc) {
     return (
       <div className="p-8">
-        <div className="bg-red-50 text-red-700 p-4 rounded-lg">
+        <div role="alert" className="bg-red-50 text-red-700 p-4 rounded-lg">
           {error ?? "Document not found"}
         </div>
       </div>
@@ -172,9 +200,10 @@ function ReviewDetail() {
         <div className="flex items-center gap-4">
           <button
             onClick={() => navigate("/")}
+            aria-label="Back to all documents"
             className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
           >
-            <ArrowLeft className="h-5 w-5" />
+            <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </button>
           <div>
             <h1 className="text-2xl font-bold">{doc.filename}</h1>
@@ -192,9 +221,9 @@ function ReviewDetail() {
               className="flex items-center gap-2 bg-brand-600 text-white px-4 py-2 rounded-lg hover:bg-brand-700 disabled:opacity-50 transition-colors text-sm font-medium"
             >
               {analyzing ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
-                <Brain className="h-4 w-4" />
+                <Brain className="h-4 w-4" aria-hidden="true" />
               )}
               {analyzing ? "Analyzing..." : "Run AI Analysis"}
             </button>
@@ -206,18 +235,18 @@ function ReviewDetail() {
               className="flex items-center gap-2 bg-gray-800 text-white px-4 py-2 rounded-lg hover:bg-gray-900 disabled:opacity-50 transition-colors text-sm font-medium"
             >
               {generatingReport ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               ) : (
-                <FileBarChart className="h-4 w-4" />
+                <FileBarChart className="h-4 w-4" aria-hidden="true" />
               )}
-              Generate Report
+              {generatingReport ? "Generating..." : "Generate Report"}
             </button>
           )}
           <button
             onClick={handleDelete}
-            className="flex items-center gap-2 text-red-500 hover:text-red-700 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"
+            className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"
           >
-            <Trash2 className="h-4 w-4" />
+            <Trash2 className="h-4 w-4" aria-hidden="true" />
             Delete
           </button>
         </div>
@@ -247,10 +276,16 @@ function ReviewDetail() {
               </div>
               <div>
                 <dt className="text-gray-500">Hash</dt>
-                <dd className="font-mono text-xs">{doc.file_hash}</dd>
+                <dd className="font-mono text-xs break-all">{doc.file_hash}</dd>
               </div>
             </dl>
           </div>
+
+          {/* How much of the contract the reading covered, above every result */}
+          <CoverageNotice
+            coverage={coverage}
+            show={clauses.length > 0 || riskScore !== null}
+          />
 
           {/* Extracted clauses */}
           {clauses.length > 0 && (
@@ -268,7 +303,12 @@ function ReviewDetail() {
           {doc.raw_text && clauses.length === 0 && (
             <div className="bg-white rounded-xl border border-gray-200 p-6">
               <h2 className="font-semibold mb-4">Extracted Text</h2>
-              <pre className="text-sm text-gray-700 whitespace-pre-wrap max-h-96 overflow-y-auto bg-gray-50 p-4 rounded-lg">
+              <pre
+                tabIndex={0}
+                role="region"
+                aria-label="Extracted text"
+                className="text-sm text-gray-700 whitespace-pre-wrap max-h-96 overflow-y-auto bg-gray-50 p-4 rounded-lg"
+              >
                 {doc.raw_text}
               </pre>
             </div>
@@ -287,7 +327,7 @@ function ReviewDetail() {
           <div className="bg-white rounded-xl border border-gray-200 p-6">
             <h2 className="font-semibold mb-4">Status</h2>
             <div className="flex items-center gap-3">
-              <FileText className="h-8 w-8 text-brand-500" />
+              <FileText className="h-8 w-8 text-brand-500" aria-hidden="true" />
               <div>
                 <p className="font-medium">
                   {STATUS_LABELS[doc.processing_status]}
@@ -307,19 +347,27 @@ function ReviewDetail() {
 
           {/* Risk panel */}
           {riskScore !== null && riskLevel && (
-            <RiskPanel
-              score={riskScore}
-              level={riskLevel}
-              flags={riskFlags}
-              summary={riskSummary}
-            />
+            <>
+              {isFromEarlierReading(extractionId, riskExtractionId) && (
+                <EarlierReadingNote />
+              )}
+              <RiskPanel
+                score={riskScore}
+                level={riskLevel}
+                flags={riskFlags}
+                summary={riskSummary}
+              />
+            </>
           )}
 
           {/* Placeholder if no analysis yet */}
           {riskScore === null && (
             <div className="bg-gray-50 rounded-xl border border-dashed border-gray-300 p-6 text-center">
-              <Brain className="h-8 w-8 text-gray-300 mx-auto mb-2" />
-              <p className="text-sm text-gray-400">
+              <Brain
+                className="h-8 w-8 text-gray-300 mx-auto mb-2"
+                aria-hidden="true"
+              />
+              <p className="text-sm text-gray-500">
                 Run AI analysis to see risk assessment
               </p>
             </div>
