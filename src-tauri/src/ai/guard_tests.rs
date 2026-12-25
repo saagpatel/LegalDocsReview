@@ -73,7 +73,7 @@ async fn an_oversize_call_is_refused_before_it_is_sent_on_every_path() {
 fn a_prompt_that_the_model_counts_as_not_fitting_is_an_error_even_when_it_ended_normally() {
     use super::ollama::check_counts;
     assert!(check_counts(Some(3000), 7096, 4096).is_ok());
-    assert!(check_counts(None, 7096, 4096).is_ok());
+    assert!(check_counts(None, 7096, 4096).is_err(), "no count and no known version cannot be checked");
     // An Ollama that cut the prompt reports about num_ctx tokens: prompt plus reply no longer fit.
     assert!(check_counts(Some(7096), 7096, 4096).is_err());
     assert!(check_counts(Some(3001), 7096, 4096).is_err());
@@ -135,17 +135,76 @@ async fn a_reply_cut_at_the_length_limit_is_an_error() {
 
 #[tokio::test]
 async fn text_with_more_tokens_than_the_estimate_is_not_refused_after_a_good_answer() {
-    // A text of digits: the model counts about twice the tokens the 3 bytes a token estimate says.
+    // A text of digits: the mock counts 1.5 times its 4 bytes a token, which is 1.125 times the
+    // app's estimate of 3 bytes a token. The headroom of a quarter covers that.
     let text = "1234567890 ".repeat(2700); // about 30 KB
-    let known = MockOllama::start_full(Some(131072), "0.13.0", 2.0, reply());
+    let known = MockOllama::start_full(Some(131072), "0.13.0", 1.5, reply());
     let p = OllamaProvider::new(known.url.clone(), "m".into());
     let r = p.extract_clauses(&text, &ContractType::Lease).await;
     assert!(r.is_ok(), "a valid contract must not fail after the model answered: {r:?}");
+    assert_eq!(known.generate_requests().len(), 1);
     // Where the version is unknown, the model's own count is still checked afterwards.
     let unknown = MockOllama::start_full(Some(131072), "0.0.0", 2.0, reply());
     let q = OllamaProvider::new(unknown.url.clone(), "m".into());
     let err = q.extract_clauses(&text, &ContractType::Lease).await.unwrap_err();
     assert!(err.to_string().contains("do not fit"), "{err}");
+}
+
+#[tokio::test]
+async fn a_400_below_the_models_limit_is_retried_once_at_the_limit() {
+    // 200 KB at 1.8 x bytes / 4 tokens is more than the headroom gives, but far below 131072.
+    let text = "1234567890 ".repeat(18_200);
+    let server = MockOllama::start_full(Some(131072), "0.13.0", 1.8, reply());
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    let r = p.extract_clauses(&text, &ContractType::Lease).await;
+    assert!(r.is_ok(), "{r:?}");
+    let reqs = server.generate_requests();
+    assert_eq!(reqs.len(), 2, "one try and exactly one retry");
+    assert!(reqs[0]["options"]["num_ctx"].as_u64().unwrap() < 131072);
+    assert_eq!(reqs[1]["options"]["num_ctx"].as_u64().unwrap(), 131072);
+}
+
+#[tokio::test]
+async fn a_400_at_the_limit_is_an_error_after_exactly_one_retry() {
+    let server = MockOllama::start_full(Some(131072), "0.13.0", 400.0, reply());
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    let err = p.extract_clauses(&"word ".repeat(400), &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("400"), "{err}");
+    assert_eq!(server.generate_requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_reply_that_ran_out_of_room_is_retried_once_at_the_limit() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let c = calls.clone();
+    let handler: Handler = Arc::new(move |p: &str| {
+        let first = c.fetch_add(1, Ordering::SeqCst) == 0;
+        if first { "CUT:part".to_string() } else { reply()(p) }
+    });
+    let server = MockOllama::start(Some(32768), handler);
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    assert!(p.extract_clauses("A short lease.", &ContractType::Lease).await.is_ok());
+    let reqs = server.generate_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[1]["options"]["num_ctx"].as_u64().unwrap(), 32768);
+}
+
+#[tokio::test]
+async fn a_server_that_answers_neither_version_nor_model_is_refused_plainly() {
+    let server = MockOllama::start_with_version(None, "none", reply());
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    let err = p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("did not answer"), "{err}");
+    assert!(server.generate_requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_version_with_no_prompt_count_cannot_be_checked() {
+    let server = MockOllama::start_full(Some(8192), "0.0.0", 0.0, reply());
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    let err = p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("did not say how many prompt tokens"), "{err}");
 }
 
 #[tokio::test]

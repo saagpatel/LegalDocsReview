@@ -119,6 +119,8 @@ fn serve(
     let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     requests.lock().unwrap().push((path.clone(), value.clone()));
     match path.as_str() {
+        // A version of "none" stands for a server that does not answer /api/version.
+        "/api/version" if version == "none" => respond(&mut stream, 404, "{}"),
         "/api/version" => respond(&mut stream, 200, &json!({ "version": version }).to_string()),
         "/api/show" => {
             let info = match context_length {
@@ -149,7 +151,13 @@ fn serve(
             respond(
                 &mut stream,
                 200,
-                &json!({ "response": reply, "prompt_eval_count": tokens, "done_reason": reason }).to_string(),
+                &if count_factor == 0.0 {
+                    // A factor of 0 stands for a server that reports no prompt count.
+                    json!({ "response": reply, "done_reason": reason })
+                } else {
+                    json!({ "response": reply, "prompt_eval_count": tokens, "done_reason": reason })
+                }
+                .to_string(),
             );
         }
         _ => respond(&mut stream, 404, "{}"),
