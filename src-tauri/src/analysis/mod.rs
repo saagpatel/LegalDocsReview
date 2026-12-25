@@ -14,6 +14,7 @@ use std::time::Instant;
 use crate::ai::{level_of, AiProvider, ContractType, ExtractionResponse, RiskFlag};
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
+use crate::quote_match::Lookup;
 
 /// Fill in the stored pages of an older document before a reading starts. The PDF is read with
 /// the database lock free, and a failure only means the reading falls back to the whole text.
@@ -141,8 +142,9 @@ pub async fn run_risk_assessment(
     let total = extraction.clauses.len();
     let unconfirmed = total - seen.clauses.len();
     if total > 0 && seen.clauses.is_empty() {
+        let other_mark = if checks.iter().any(|k| matches!(k, Lookup::OtherMark(_))) { format!(" Some of the words {}", verify::OTHER_MARK) } else { String::new() };
         let error = AppError::Validation(format!(
-            "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made. The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
+            "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made.{other_mark} The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
         ));
         let conn = db.conn.lock().expect("db lock poisoned");
         documents::update_status(&conn, document_id, "extracted", Some(&error.to_string()))?;
@@ -190,9 +192,12 @@ pub async fn run_risk_assessment(
             .filter(|(_, k)| !verify::is_confirmed(k))
             .map(|(c, _)| c.title.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
+        // Words that stand there must not be called missing.
+        let other_marks = checks.iter().filter(|k| matches!(k, Lookup::OtherMark(_))).count();
+        let other_mark = if other_marks == 0 { String::new() } else { format!(" The words of {other_marks} of them {}", verify::OTHER_MARK) };
         // A paragraph of its own, so that the report can tell it from the model's summary.
         risk_result.summary = format!(
-            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract or is too short to check): {}. The model did not see them when it gave the score.\n\n{}",
+            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract, is too short to check or has another mark beside it): {}.{other_mark} The model did not see them when it gave the score.\n\n{}",
             titles.join(", "),
             risk_result.summary
         );
@@ -357,7 +362,8 @@ mod tests {
         let doc = insert_doc(&conn);
         documents::update_text(&conn, &doc, "A short lease.", 1).unwrap();
         let data = serde_json::json!({
-            "parties": [], "effective_date": null, "termination_date": null, "clauses": [],
+            "parties": [], "effective_date": null, "termination_date": null,
+            "clauses": [{"clause_type": "other", "title": "Lease", "text": "A short lease.", "section_reference": null, "importance": "low"}],
             "contract_type": "lease", "raw_json": "", "coverage": coverage,
         });
         let ext = extractions::insert(
@@ -464,7 +470,7 @@ mod tests {
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
         assert!(flags.iter().all(|f| !f.description.ends_with(risk_rules::UNCHECKED_NOTE)));
-        assert!(flags.len() > 3, "the lease has no clauses, so the rule flags are added: {}", flags.len());
+        assert!(flags.len() > 3, "the lease names one clause of no known type, so the rule flags are added: {}", flags.len());
         assert_eq!(ra.summary.as_deref(), Some("Looks ordinary."));
     }
 
