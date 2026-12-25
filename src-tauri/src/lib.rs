@@ -7,13 +7,12 @@ mod quote_match;
 mod analysis;
 mod commands;
 mod navigation;
+mod only_one;
 #[cfg(test)]
 mod testsupport;
 
 pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
-
-use db::Database;
 
 use commands::baseline_commands::*;
 use commands::document_commands::*;
@@ -29,6 +28,17 @@ pub fn run() {
         .plugin(navigation::guard())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            let app_data = app.handle().path().app_data_dir()
+                .expect("failed to get app data dir");
+            match only_one::open(&app_data) {
+                Ok(database) => app.manage(database),
+                Err(refused) => {
+                    only_one::remember(app.handle(), &refused);
+                    return Ok(());
+                }
+            };
+
+            // After the lock, because the log can be in the data folder.
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -37,17 +47,11 @@ pub fn run() {
                 )?;
             }
 
-            let app_data = app.handle().path().app_data_dir()
-                .expect("failed to get app data dir");
-            std::fs::create_dir_all(&app_data)
-                .expect("failed to create app data directory");
-
-            let db_path = app_data.join("legal_docs_review.db");
-            let database = Database::new(&db_path)
-                .expect("failed to initialize database");
-
-            app.manage(database);
-
+            // Only now, so that a copy that does not start shows no window, and no page asks for data
+            // before there is any.
+            for window in &app.config().app.windows {
+                tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -79,6 +83,11 @@ pub fn run() {
             generate_report,
             get_reports,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Ready) {
+                only_one::say_if_refused(app);
+            }
+        });
 }
