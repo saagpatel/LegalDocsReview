@@ -6,6 +6,8 @@ pub(crate) mod templates;
 pub(crate) mod comparisons;
 pub(crate) mod reports;
 pub(crate) mod settings;
+#[cfg(test)]
+mod fixture_tests;
 
 use rusqlite::Connection;
 use std::path::Path;

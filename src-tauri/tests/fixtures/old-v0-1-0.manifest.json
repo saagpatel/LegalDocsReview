@@ -1,0 +1,98 @@
+{
+  "comparisons": {
+    "columns": [
+      "id",
+      "document_a_id",
+      "document_b_id",
+      "template_id",
+      "comparison_type",
+      "differences",
+      "summary",
+      "ai_provider",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "2b8a98200e035697fb5f84b4a1ed396e730d56124f54d181179379310b783a8c"
+  },
+  "documents": {
+    "columns": [
+      "id",
+      "filename",
+      "original_path",
+      "stored_path",
+      "file_hash",
+      "file_size",
+      "contract_type",
+      "raw_text",
+      "page_count",
+      "processing_status",
+      "error_message",
+      "created_at",
+      "updated_at"
+    ],
+    "rows": 4,
+    "sha256": "1957049e0948028ab4ca0f0fdecdc896db271735ead2e8c7e1effaf00f38a2c3"
+  },
+  "extractions": {
+    "columns": [
+      "id",
+      "document_id",
+      "ai_provider",
+      "ai_model",
+      "contract_type",
+      "extracted_data",
+      "confidence_score",
+      "processing_time_ms",
+      "created_at"
+    ],
+    "rows": 3,
+    "sha256": "80c1782421a51933099ce20155404f3adaebb04f817441e69a412aa266eeeb69"
+  },
+  "reports": {
+    "columns": [
+      "id",
+      "document_id",
+      "report_type",
+      "content",
+      "export_path",
+      "format",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "5c6495fe3a2e07b29984ea035ad44abf8048dcbf9cbbc398616daf41b02d9c14"
+  },
+  "risk_assessments": {
+    "columns": [
+      "id",
+      "document_id",
+      "extraction_id",
+      "overall_score",
+      "risk_level",
+      "flags",
+      "summary",
+      "ai_provider",
+      "created_at"
+    ],
+    "rows": 2,
+    "sha256": "478fa65f84d4d72d571382284f49337313bce02fc86604f66ed52d7cb8504283"
+  },
+  "settings": {
+    "columns": ["key", "value", "updated_at"],
+    "rows": 3,
+    "sha256": "d8f1f54be57040c59c1a29e590ac6ab8f269c8d7c978fc1b048505abc3c15904"
+  },
+  "templates": {
+    "columns": [
+      "id",
+      "name",
+      "contract_type",
+      "description",
+      "raw_text",
+      "extracted_data",
+      "created_at",
+      "updated_at"
+    ],
+    "rows": 2,
+    "sha256": "46117678ab8b59c4e707e89d83116aeec29b342cc3b4f53f7f83250df34a73ca"
+  }
+}
