@@ -40,14 +40,18 @@ pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: Stri
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
 fn copy_into(source: &Path, dest: &Path) -> AppResult<()> {
+    // Opening a pipe would wait for somebody who writes, and a device may never end.
+    let not_a_file = || AppError::Validation("This is not a file that can be uploaded.".into());
+    if !fs::metadata(source)?.is_file() {
+        return Err(not_a_file());
+    }
     let mut options = File::options();
     options.read(true);
-    // Opening a pipe would wait for somebody who writes, and a device may never end.
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
     let mut from = options.open(source)?;
     if !from.metadata()?.is_file() {
-        return Err(AppError::Validation("This is not a file that can be uploaded.".into()));
+        return Err(not_a_file());
     }
     let mut to = private_file::create_new(dest)?;
     if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.sync_all()) {
@@ -134,6 +138,7 @@ fn names_of(entry: &fs::Metadata) -> u64 {
     std::os::unix::fs::MetadataExt::nlink(entry)
 }
 
+/// On Windows, Rust does not tell yet. A second name that a person made there is not noticed.
 #[cfg(not(unix))]
 fn names_of(_entry: &fs::Metadata) -> u64 {
     1
