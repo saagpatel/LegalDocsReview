@@ -38,7 +38,7 @@ export async function unmarkBaseline(documentId: string): Promise<void> {
   return invoke<void>("unmark_baseline", { documentId });
 }
 
-/** A sentence about the stored file, when it was not found or is still there. */
+/** What to say about the files: the stored one was not found, or something is still there. */
 export async function deleteDocument(
   documentId: string,
 ): Promise<string | null> {

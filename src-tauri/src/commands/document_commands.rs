@@ -4,7 +4,7 @@ use tauri::{Manager, State};
 use crate::db::Database;
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
-use crate::documents::{pdf, store};
+use crate::documents::{pdf, report_files, store};
 use crate::error::AppResult;
 
 #[tauri::command]
@@ -98,11 +98,18 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
+    app_handle: tauri::AppHandle,
 ) -> AppResult<Option<String>> {
-    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id)?;
+    let reports = app_handle.path().app_data_dir().expect("failed to get app data dir").join("reports");
+    let (leftover, reports) = {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        let reports = report_files::of_document(&conn, &document_id, &reports)?;
+        (store::forget(&conn, &document_id)?, reports)
+    };
     // A disk that does not answer must not stop everything else that needs the database.
-    let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
-    Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))
+    let notes = tauri::async_runtime::spawn_blocking(move || leftover.clean_up().into_iter().chain(reports.remove()).collect::<Vec<_>>()).await;
+    let notes = notes.unwrap_or_else(|_| vec!["The app does not know whether its files were removed.".into()]);
+    Ok((!notes.is_empty()).then(|| notes.iter().map(|note| note.trim_end_matches('.')).collect::<Vec<_>>().join(". ")))
 }
 
 #[tauri::command]
