@@ -75,20 +75,40 @@ pub fn plan_windows(pages: &[ReadPage], budget_bytes: Option<usize>, max_windows
     windows
 }
 
-/// A line that starts a paragraph or a numbered section: "3.", "3)", "Section 3", "Article 3".
-fn starts_a_section(line: &str) -> bool {
+/// True when `line` starts a clause and the line before it ended a sentence. A PDF breaks every
+/// visual line, so a wrapped line must not pass: only a top-level number followed by a capital
+/// letter ("8. Rent"), or "Section 8" followed by a stop, a colon or a short capitalised heading.
+/// Sub-numbers ("7.4 The ..."), decimals ("1.5 times ..."), "30. days after ..." and "Section 12
+/// shall ..." are lines inside a clause. When in doubt the answer is no.
+fn starts_a_clause(previous_line: &str, line: &str) -> bool {
+    if !previous_line.trim_end().ends_with(['.', '!', '?']) {
+        return false;
+    }
     let l = line.trim_start();
     let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
-    if digits > 0 && l[digits..].starts_with(['.', ')']) {
-        return true;
+    if digits > 0 {
+        let rest = &l[digits..];
+        // "8. Rent": a stop, a space, a capital letter. Not "7.4" and not "30. days".
+        return rest
+            .strip_prefix('.')
+            .and_then(|r| r.strip_prefix(' '))
+            .is_some_and(|r| r.trim_start().starts_with(|c: char| c.is_uppercase()));
     }
-    let lower = l.to_lowercase();
-    ["section ", "article ", "clause "].iter().any(|k| lower.starts_with(k))
+    let Some(after) = l.strip_prefix("Section ") else { return false };
+    let n = after.chars().take_while(|c| c.is_ascii_digit()).count();
+    if n == 0 {
+        return false;
+    }
+    let rest = &after[n..];
+    rest.starts_with(['.', ':'])
+        || (rest.starts_with(' ')
+            && rest.trim().len() <= 60
+            && rest.trim_start().starts_with(|c: char| c.is_uppercase()))
 }
 
 /// The end of a page, at most `max` bytes. The flag says whether the tail starts where a clause
-/// starts (the whole page, a paragraph or a numbered section), so a clause that begins on this
-/// page is carried whole. A tail that starts mid-sentence cannot promise that.
+/// starts (the whole page, or a top-level section after a finished sentence), so a clause that
+/// begins on this page is carried whole. A tail that starts anywhere else cannot promise that.
 fn tail_of(page: &ReadPage, max: usize) -> (String, bool) {
     let t = page.text.trim_end();
     if t.len() <= max {
@@ -98,19 +118,17 @@ fn tail_of(page: &ReadPage, max: usize) -> (String, bool) {
     while !t.is_char_boundary(start) {
         start += 1;
     }
+    for (i, _) in t.match_indices('\n') {
+        if i + 1 < start {
+            continue;
+        }
+        let previous_line = t[..i].rsplit('\n').next().unwrap_or("");
+        let rest = &t[i + 1..];
+        if starts_a_clause(previous_line, rest.lines().next().unwrap_or("")) {
+            return (rest.to_string(), true);
+        }
+    }
     let cut = &t[start..];
-    if let Some(i) = cut.find("\n\n") {
-        let rest = cut[i + 2..].trim_start();
-        if !rest.is_empty() {
-            return (rest.to_string(), true);
-        }
-    }
-    for (i, _) in cut.match_indices('\n') {
-        let rest = &cut[i + 1..];
-        if starts_a_section(rest) {
-            return (rest.to_string(), true);
-        }
-    }
     let snapped = match cut.find(char::is_whitespace) {
         Some(i) => cut[i..].trim_start(),
         None => cut,
@@ -219,15 +237,11 @@ pub async fn read_contract(
     let all_pages = pages;
     let pages = &with_text[..];
     let budget = provider.text_budget_bytes(contract_type).await?;
-    // The tail of a page rides along in a window that shares no page with the one before it, so the
-    // window budget leaves room for it. A budget too small for that carries no tail at all.
+    // A tail only rides along in a window that shares no page with the one before it, and is cut
+    // to the room that window leaves. The plan uses the full budget, so tails never cost a page.
     let tail_ok = budget.is_some_and(|b| b >= 4 * TAIL_BYTES);
     let tail_budget = budget.filter(|_| tail_ok);
-    let plan_budget = match budget {
-        Some(b) if tail_ok => Some(b - TAIL_BYTES),
-        other => other,
-    };
-    let windows = plan_windows(pages, plan_budget, max_windows);
+    let windows = plan_windows(pages, budget, max_windows);
     let mut parts = Vec::new();
     let mut ok_windows: Vec<bool> = Vec::new();
     // Whether a clause over the edge before each window is seen whole (a shared page, or a tail
@@ -498,22 +512,23 @@ mod tests {
         assert!(!fake.seen.lock().unwrap()[0].contains("[Page 2]"));
     }
 
-    /// A page of about `n` bytes whose last paragraph (about 900 bytes) starts after a blank line.
-    fn paragraphed(n: usize, tag: &str) -> String {
-        format!("{}\n\n{}", words(n - 900, ""), words(900, tag))
+    /// A page of about `n` bytes, in wrapped lines, whose last 900 bytes or so are a numbered
+    /// section that starts after a finished sentence.
+    fn sectioned(n: usize, tag: &str) -> String {
+        format!("{}.\n8. Rent is due monthly. {}", words(n - 900, ""), words(900, tag))
     }
 
     #[tokio::test]
     async fn the_tail_of_the_previous_page_crosses_an_edge_that_no_window_shares() {
-        // Pages of about 3000 bytes, budget 5000: with the tail reserved, one page fits a window.
+        // Pages of about 3000 bytes, budget 5000: one page fits a window, and the tail fits too.
         let pages: Vec<ReadPage> = (1..=3)
-            .map(|i| ReadPage { number: i, text: paragraphed(3000, &format!(" END{i}")) })
+            .map(|i| ReadPage { number: i, text: sectioned(3000, &format!(" END{i}")) })
             .collect();
         let fake = Fake::new(Some(5000), &[]);
         let p: Arc<dyn AiProvider> = fake.clone();
         let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
         assert_eq!(c.windows_total, 3);
-        assert!(c.complete && c.split_edges.is_empty(), "the tail starts at a paragraph: {c:?}");
+        assert!(c.complete && c.split_edges.is_empty(), "the tail starts at a numbered section: {c:?}");
         let seen = fake.seen.lock().unwrap();
         assert!(!seen[0].contains("repeated"));
         assert!(seen[1].starts_with("[End of page 1"), "{}", &seen[1][..60]);
@@ -523,10 +538,14 @@ mod tests {
         assert!(seen[2].contains("END2"));
     }
 
+    async fn edges_of(first_page: String) -> Vec<i32> {
+        let pages = vec![ReadPage { number: 1, text: first_page }, ReadPage { number: 2, text: words(3000, " END2") }];
+        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
+        read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap().split_edges
+    }
+
     #[tokio::test]
     async fn a_tail_that_starts_mid_sentence_does_not_count_as_covering_the_edge() {
-        // Nothing in the last 1200 bytes starts a paragraph or a section, so a clause that began
-        // earlier on the page is not seen whole by any window.
         let pages = lettered(&[3000, 3000]);
         let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
         let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
@@ -535,19 +554,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_numbered_section_start_counts_as_a_clause_start() {
-        let text = format!("{}\n7. Rent is due monthly. {}", words(2000, ""), words(900, " END1"));
-        let pages = vec![ReadPage { number: 1, text }, ReadPage { number: 2, text: words(3000, " END2") }];
-        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
-        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
-        assert!(c.split_edges.is_empty(), "{c:?}");
+    async fn wrapped_lines_inside_a_long_clause_do_not_pass_as_a_clause_start() {
+        // Each line follows a line that ends a sentence, so only the shape of the line can refuse it.
+        for line in [
+            "Section 12 shall survive termination of this Lease.",
+            "30. days after notice the Tenant may cure the default.",
+            "1.5 times the monthly rent is due as a late charge.",
+            "7.4 The Indemnitor shall defend the Landlord.",
+        ] {
+            let text = format!("{}.\n{line}\n{}", words(1800, ""), words(900, " END1"));
+            assert_eq!(edges_of(text).await, vec![1], "{line}");
+        }
+    }
+
+    #[tokio::test]
+    async fn real_clause_starts_after_a_finished_sentence_count() {
+        for line in ["8. Rent is due monthly.", "Section 8. Rent", "Section 8: Rent", "Section 8 Rent"] {
+            let text = format!("{}.\n{line}\n{}", words(1800, ""), words(900, " END1"));
+            assert!(edges_of(text).await.is_empty(), "{line}");
+        }
+        // The same line after an unfinished sentence is only a wrapped line.
+        let wrapped = format!("{}\n8. Rent is due monthly.\n{}", words(1800, ""), words(900, " END1"));
+        assert_eq!(edges_of(wrapped).await, vec![1]);
+    }
+
+    #[tokio::test]
+    async fn tails_never_cost_a_page() {
+        // 40 pages: the plan uses the full budget, so no page is read less than without tails.
+        for size in [2400usize, 3000, 4500] {
+            let pages = lettered(&[size; 40]);
+            let expected: usize = {
+                let mut seen = std::collections::BTreeSet::new();
+                for w in plan_windows(&pages, Some(10_150), MAX_WINDOWS) {
+                    seen.extend(w.first..=w.last);
+                }
+                seen.len()
+            };
+            let p: Arc<dyn AiProvider> = Fake::new(Some(10_150), &[]);
+            let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+            assert!(c.read_pages.len() >= expected, "{size}: {} < {expected}", c.read_pages.len());
+        }
     }
 
     #[test]
     fn the_tail_is_cut_to_the_room_the_marker_and_window_leave() {
         // A page of 9000 bytes fits a budget of 10000 alone, but not with a full tail.
         let pages = vec![
-            ReadPage { number: 1, text: paragraphed(3000, " END1") },
+            ReadPage { number: 1, text: sectioned(3000, " END1") },
             ReadPage { number: 2, text: words(9000, " END2") },
         ];
         let w = Window { first: 1, last: 1 };
