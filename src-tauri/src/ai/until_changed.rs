@@ -236,4 +236,62 @@ mod tests {
         assert!(saved.load(Ordering::SeqCst) && !sent_after_the_save.load(Ordering::SeqCst), "sent to the old one after the save");
         assert_eq!(*polls.lock().unwrap(), 1);
     }
+
+    /// Holds the turn, then asks for the database. A save that took the database first would wait
+    /// for this turn while this work waits for the database.
+    struct HoldsThenDb {
+        db: Arc<crate::db::Database>,
+        started: Mutex<Option<mpsc::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl AiProvider for HoldsThenDb {
+        fn name(&self) -> &str { "holds" }
+        async fn extract_clauses(&self, _: &str, _: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
+        async fn score_risk(&self, _: &ExtractionResponse, _: &ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
+        async fn generate_summary(&self, _: &ExtractionResponse, _: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+        async fn text_budget_bytes(&self, _: &ContractType) -> AppResult<Option<usize>> {
+            poll_fn(|_| {
+                if let Some(started) = self.started.lock().unwrap().take() {
+                    let _ = started.send(());
+                    // Hold the turn long enough for a save to start and, if it takes the database first, to hold it.
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                let _conn = self.db.conn.lock().unwrap();
+                Poll::Ready(Ok(Some(1000)))
+            })
+            .await
+        }
+    }
+
+    /// The save takes the turn before the database. Work under UntilChanged on the same Choice can
+    /// finish at the same time; a deadlock fails the wait.
+    #[test]
+    fn a_save_takes_the_turn_before_the_database() {
+        use crate::ai::ProviderChoice;
+        use crate::commands::settings_commands::save_choice;
+        use crate::db::Database;
+        let db = Arc::new(Database::in_memory().unwrap());
+        let choice = Arc::new(Choice::default());
+        let here = ProviderChoice { provider: "ollama".into(), ollama_url: "http://localhost:11434".into(), ollama_model: "llama3".into() };
+        save_choice(&db, &here, &choice).unwrap();
+        let (started, is_started) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        let holds = HoldsThenDb { db: db.clone(), started: Mutex::new(Some(started)) };
+        let provider = UntilChanged::new(Box::new(holds), choice.clone());
+        let work_done = done.clone();
+        std::thread::spawn(move || {
+            let _ = tauri::async_runtime::block_on(provider.text_budget_bytes(&ContractType::Lease));
+            let _ = work_done.send("work");
+        });
+        is_started.recv_timeout(Duration::from_secs(1)).unwrap();
+        std::thread::spawn(move || {
+            let next = ProviderChoice { provider: "claude".into(), ollama_url: here.ollama_url, ollama_model: here.ollama_model };
+            save_choice(&db, &next, &choice).unwrap();
+            let _ = done.send("save");
+        });
+        let mut ended = [finished.recv_timeout(Duration::from_secs(2)).ok(), finished.recv_timeout(Duration::from_secs(2)).ok()];
+        ended.sort();
+        assert_eq!(ended, [Some("save"), Some("work")], "a save and running work waited for each other");
+    }
 }

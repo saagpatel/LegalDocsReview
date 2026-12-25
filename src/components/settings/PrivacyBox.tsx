@@ -32,11 +32,11 @@ function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
   const leaves = now.leavesThisMac || next.leavesThisMac;
   const Icon = leaves ? Send : Laptop;
 
-  const sentence = unsaved
-    ? saving
-      ? `Being saved. Before: ${now.toShort}. From now on: ${next.toShort}.`
-      : `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
-    : `In use now: ${now.toShort}.`;
+  const sentence = saving
+    ? `Being saved. Before: ${now.toShort}. From now on: ${next.toShort}.`
+    : unsaved
+      ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
+      : `In use now: ${now.toShort}.`;
   // Spoken once the typing stops, not after every letter.
   const [spoken, setSpoken] = useState(sentence);
   useEffect(() => {

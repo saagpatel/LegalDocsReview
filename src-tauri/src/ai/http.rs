@@ -50,10 +50,14 @@ fn timed_out(waited: Duration, limit: Duration) -> String {
     if waited < limit {
         return "Stopped, because the connection timed out. Nothing more is sent.".to_string();
     }
-    format!(
-        "Stopped, because no full answer came within {} minutes, the limit for each answer. Nothing more is sent. A smaller or faster model may answer in time.",
-        limit.as_secs() / 60
-    )
+    let named = if limit < Duration::from_secs(60) {
+        format!("{} seconds", limit.as_secs())
+    } else {
+        format!("{} minutes", limit.as_secs() / 60)
+    };
+    // A smaller model only helps when a model is writing the answer.
+    let more = if limit == QUICK_ANSWER { "" } else { " A smaller or faster model may answer in time." };
+    format!("Stopped, because no full answer came within {named}, the limit for each answer. Nothing more is sent.{more}")
 }
 
 /// The client for requests to `address`, which waits at most `limit` for an answer. It never follows
@@ -367,10 +371,14 @@ mod tests {
             (OLLAMA_ANSWER - Duration::from_millis(1), OLLAMA_ANSWER, None),
             (OLLAMA_ANSWER, OLLAMA_ANSWER, Some("within 60 minutes")),
             (ONLINE_ANSWER + Duration::from_secs(1), ONLINE_ANSWER, Some("within 10 minutes")),
+            (QUICK_ANSWER, QUICK_ANSWER, Some("within 30 seconds")),
         ] {
             let words = timed_out(waited, limit);
-            assert_eq!(words.contains("minutes") || words.contains("model"), named.is_some(), "{words}");
+            assert_eq!(words.contains("minutes") || words.contains("seconds") || words.contains("model"), named.is_some(), "{words}");
             assert!(words.contains(named.unwrap_or("the connection timed out")) && words.contains("Nothing more is sent"), "{words}");
+            if limit == QUICK_ANSWER && named.is_some() {
+                assert!(!words.contains("minutes") && !words.contains("model"), "{words}");
+            }
         }
     }
 

@@ -47,7 +47,7 @@ fn set_one(db: &Database, key: &str, value: &str) -> AppResult<()> {
 
 /// Store the whole choice or nothing of it. Then everything that still runs with another one is stopped.
 /// The database stays locked until then, so nothing starts in between.
-fn save_choice(db: &Database, new: &ProviderChoice, choice: &Choice) -> AppResult<()> {
+pub(crate) fn save_choice(db: &Database, new: &ProviderChoice, choice: &Choice) -> AppResult<()> {
     if !["ollama", "claude", "openai"].contains(&new.provider.as_str()) {
         return Err(AppError::Validation(format!("Unknown AI provider: {}", new.provider)));
     }
@@ -185,5 +185,39 @@ mod tests {
         start_a_job(&db);
         assert!(!new.requests.lock().unwrap().is_empty());
         assert!(old.requests.lock().unwrap().is_empty(), "an address that nobody chose was asked");
+    }
+
+    /// Once the database can be locked again, running work has already been told of the new choice.
+    #[test]
+    fn a_save_tells_running_work_before_it_lets_go_of_the_database() {
+        let db = Arc::new(Database::in_memory().unwrap());
+        save_choice(&db, &choice_of("ollama", HERE, "llama3"), &Choice::default()).unwrap();
+        for _ in 0..200 {
+            save_choice(&db, &choice_of("ollama", HERE, "llama3"), &Choice::default()).unwrap();
+            let choice = Arc::new(Choice::default());
+            let news = choice.subscribe();
+            let seen = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let watcher = {
+                let (db, seen, stop) = (db.clone(), seen.clone(), stop.clone());
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let conn = db.conn.lock().unwrap();
+                        let now = stored_choice(&conn).unwrap();
+                        if now.provider == "claude" && !news.has_changed().unwrap() {
+                            seen.store(true, Ordering::SeqCst);
+                        }
+                        drop(conn);
+                        // Without a pause the save could wait very long for its turn.
+                        std::thread::sleep(std::time::Duration::from_micros(20));
+                    }
+                })
+            };
+            save_choice(&db, &choice_of("claude", HERE, "llama3"), &choice).unwrap();
+            stop.store(true, Ordering::SeqCst);
+            watcher.join().unwrap();
+            assert!(!seen.load(Ordering::SeqCst), "the new choice was stored before running work was told");
+            save_choice(&db, &choice_of("ollama", HERE, "llama3"), &Choice::default()).unwrap();
+        }
     }
 }

@@ -125,6 +125,29 @@
     },
     "handleGenerateReport": {
       "src/pages/ReviewDetail.tsx": 2
+    },
+    "text_budget_bytes": {
+      "src-tauri/src/ai/context.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 2,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
+      "src-tauri/src/analysis/reading.rs": 1
+    },
+    "check_version": {
+      "src-tauri/src/ai/ollama.rs": 2
+    },
+    "model_limit": {
+      "src-tauri/src/ai/context.rs": 6,
+      "src-tauri/src/ai/ollama.rs": 3
+    },
+    "set_setting": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/settings_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "setSetting": {
+      "src/lib/commands.ts": 1,
+      "src/pages/Settings.tsx": 3
     }
   },
   "networkPackages": ["reqwest"],
@@ -187,7 +210,7 @@
     "src-tauri/src/ai/ollama.rs": [
       "client: client_for(&base_url, OLLAMA_ANSWER)",
       "let url = self.url(\"/api/version\")?;",
-      "let url = self.url(\"/api/show\").ok()?;",
+      "let Ok(url) = self.url(\"/api/show\") else { return Ok(None) };",
       "let url = self.url(\"/api/generate\")?;",
       "Ok(format!(\"{}{path}\", self.base_url))"
     ]

@@ -184,6 +184,12 @@ it.each([
   ],
   [OLLAMA, "self.generate_json(SYSTEM, all).await"],
   [OLLAMA, "self.ask_ollama(SYSTEM, all, false, 0.3, 2048).await"],
+  [OLLAMA, "self.check_version().await"],
+  [OLLAMA, "self.model_limit().await"],
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    "provider.text_budget_bytes(&kind).await",
+  ],
   // More contracts than the one a person chose, through a function that takes a provider.
   [
     "src-tauri/src/commands/analysis_commands.rs",
@@ -214,6 +220,11 @@ it.each([
     "src-tauri/src/commands/template_commands.rs",
     'settings::set(&conn, "ai_provider", "openai")?;',
   ],
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    'invoke("set_setting", { key: "claude_model", value: "x" })',
+  ],
+  ["src/pages/Upload.tsx", 'await setSetting("claude_model", "x");'],
   ["src/pages/Upload.tsx", "await analyzeDocument(doc.id);"],
   ["src/pages/Upload.tsx", 'invoke("analyze_document", { documentId })'],
   [REVIEW, "useEffect(() => { handleAnalyze(); }, []);"],
