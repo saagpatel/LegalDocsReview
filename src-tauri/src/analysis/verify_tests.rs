@@ -55,6 +55,8 @@ fn ten_contracts_every_true_quote_is_confirmed_and_no_planted_fake_is() {
 struct Scripted {
     clauses: Vec<ExtractedClause>,
     scored: Mutex<Vec<ExtractionResponse>>,
+    /// Leaves out of every flag whether it is about something missing.
+    unsaid: bool,
 }
 
 #[async_trait::async_trait]
@@ -74,11 +76,11 @@ impl AiProvider for Scripted {
     }
     async fn score_risk(&self, e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
         self.scored.lock().unwrap().push(e.clone());
-        let flag = |description: &str, about_absence| RiskFlag { about_absence, category: "other".into(), severity: "high".into(), description: description.into(), clause_reference: None, suggestion: None };
+        let flag = |description: &str, about_absence: Option<bool>| RiskFlag { about_absence: about_absence.filter(|_| !self.unsaid), category: "other".into(), severity: "high".into(), description: description.into(), clause_reference: None, suggestion: None };
         Ok(RiskAssessmentResponse {
             overall_score: 5 * e.clauses.len() as i32,
             risk_level: "low".into(),
-            flags: vec![flag("No governing law clause found.", Some(true)), flag("The insurance clause is missing.", None)],
+            flags: vec![flag("No governing law clause found.", Some(true)), flag("The insurance clause is missing.", Some(true))],
             summary: "Fine.".into(),
         })
     }
@@ -87,7 +89,7 @@ impl AiProvider for Scripted {
 }
 
 fn scripted(clauses: Vec<ExtractedClause>) -> Arc<Scripted> {
-    Arc::new(Scripted { clauses, scored: Mutex::new(vec![]) })
+    Arc::new(Scripted { clauses, scored: Mutex::new(vec![]), unsaid: false })
 }
 
 const FAKE_LAW: &str = "This Lease is governed by the laws of the Kingdom of Atlantis.";
@@ -123,10 +125,26 @@ async fn a_clause_that_is_not_confirmed_moves_no_score_and_raises_no_missing_fla
     let left_out: Vec<RiskFlag> = serde_json::from_str(risk.left_out_flags.as_deref().unwrap()).unwrap();
     assert_eq!(left_out.len(), 2, "what was left out is kept for the report");
     let summary = risk.summary.unwrap();
-    assert!(summary.starts_with("3 of 11 clauses are not confirmed"), "{summary}");
+    assert!(summary.starts_with("3 of 11 clauses are not confirmed") && summary.ends_with("after that.\n\nFine."), "{summary}");
     assert!(summary.contains("insurance requirements, governing law, use restrictions"), "{summary}");
     let stored: ExtractionResponse = serde_json::from_str(&ext.extracted_data).unwrap();
     assert_eq!(stored.clauses.len(), 11, "nothing is thrown away");
+}
+
+/// A flag that did not say whether it is about something missing stays, and a high one still lifts
+/// the score, although a clause is not confirmed.
+#[tokio::test]
+async fn a_high_flag_that_is_kept_still_lifts_the_score() {
+    let db = Database::in_memory().unwrap();
+    let id = ingest(&db, "high", &synth::layout(&synth::ten()[0], 55, 30), "lease");
+    let mut clauses: Vec<ExtractedClause> = synth::ten()[0].clauses.iter().map(|(kind, text)| clause(kind, text)).collect();
+    clauses.last_mut().unwrap().text = FAKE_LAW.into();
+    let provider = Arc::new(Scripted { unsaid: true, ..Arc::try_unwrap(scripted(clauses)).ok().unwrap() });
+    let (_, risk) = run_full_analysis(&db, provider, &id).await.unwrap();
+    assert_eq!((risk.overall_score, risk.risk_level.as_str(), risk.unconfirmed_clauses), (67, "high", Some(1)));
+    let flags: Vec<RiskFlag> = serde_json::from_str(&risk.flags).unwrap();
+    assert!(flags[0].description.ends_with(risk_rules::UNCONFIRMED_NOTE), "{flags:?}");
+    assert!(risk.left_out_flags.is_none());
 }
 
 #[tokio::test]

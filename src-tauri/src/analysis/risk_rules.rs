@@ -19,17 +19,21 @@ pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) -> Vec<RiskFlag> {
     left_out
 }
 
-/// Words by which a flag names a clause type, beside the type's own name.
-fn words_for(clause_type: &str) -> &'static [&'static str] {
+/// Appended to a flag that seems to say an unconfirmed clause is missing, but does not say whether
+/// it is about something missing at all.
+pub const UNCONFIRMED_NOTE: &str = " (The model did return a clause of this kind, but its quote is not confirmed.)";
+
+/// The first words by which a flag names a clause type. None for `other` and unknown types.
+fn names_of(clause_type: &str) -> &'static [&'static str] {
     match clause_type {
         "governing_law" => &["governing law", "jurisdiction", "choice of law"],
-        "term_and_duration" | "lease_term" => &["duration", "expir", "term of the", "lease term"],
-        "term_and_termination" | "termination_and_renewal" => &["terminat", "renew"],
+        "term_and_duration" | "lease_term" => &["duration", "lease term", "term of"],
+        "term_and_termination" | "termination_and_renewal" => &["terminat", "renewal"],
         "rent_and_payment" | "payment_terms" => &["rent", "payment"],
-        "security_deposit" => &["deposit"],
+        "security_deposit" => &["security deposit", "deposit"],
         "maintenance_and_repairs" => &["maintenance", "repair"],
         "insurance_requirements" => &["insurance"],
-        "limitation_of_liability" => &["liability"],
+        "limitation_of_liability" => &["limitation of liability", "liability limit", "liability cap"],
         "indemnification" => &["indemnif", "indemnit"],
         "intellectual_property" => &["intellectual property", "ip ownership"],
         "definition_of_confidential_info" | "confidentiality" | "obligations_of_receiving_party" => &["confidential"],
@@ -37,26 +41,48 @@ fn words_for(clause_type: &str) -> &'static [&'static str] {
         "default_and_remedies" | "remedies" => &["remed", "default"],
         "dispute_resolution" => &["dispute", "arbitration"],
         "warranties" => &["warrant"],
-        "premises_description" => &["premises"],
-        "scope_of_services" => &["scope"],
-        "use_restrictions" => &["restriction"],
-        "non_solicitation" => &["solicit"],
+        "premises_description" => &["premises description", "description of the premises"],
+        "scope_of_services" => &["scope of"],
+        "use_restrictions" => &["use restriction"],
+        "non_solicitation" => &["non-solicit", "solicit"],
         "return_of_materials" => &["return of"],
         _ => &[],
     }
 }
 
-/// The model was not shown the clauses that are not confirmed, so whatever it says is missing about
-/// their types proves nothing. Those flags are left out and returned. A flag that says it is about
-/// something the contract does contain stays.
-pub fn leave_out_unconfirmed(flags: &mut Vec<RiskFlag>, unconfirmed_types: &[String]) -> Vec<RiskFlag> {
+/// True when a flag speaks of the clause itself: its name stands right behind a "no" or "missing",
+/// or right before "clause" or "provision". "No cap on late payments" is not about a payment clause.
+fn speaks_of_clause(description: &str, clause_type: &str) -> bool {
+    let words: Vec<String> = description
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '-')
+        .filter(|w| !w.is_empty())
+        .map(str::to_string)
+        .collect();
+    let is = |word: &String, any: &[&str]| any.contains(&word.as_str());
+    (0..words.len()).any(|i| {
+        let named = names_of(clause_type).iter().any(|name| words[i..].join(" ").starts_with(name));
+        named
+            && (words[i.saturating_sub(3)..i].iter().any(|w| is(w, &["no", "missing", "lacks", "lacking", "without", "absent"]))
+                || words[i..].iter().take(5).any(|w| is(w, &["clause", "provision", "section"])))
+    })
+}
+
+/// The model was not shown the clauses that are not confirmed, so when it says that such a clause is
+/// missing, that proves nothing. Only those flags are left out, and returned: the model must have
+/// marked the flag as being about something missing, and the flag must speak of that clause and of
+/// no confirmed one. One that did not say is kept with a note. In doubt a flag stays.
+pub fn leave_out_unconfirmed(flags: &mut Vec<RiskFlag>, unconfirmed: &[String], confirmed: &[&str]) -> Vec<RiskFlag> {
     let about = |f: &RiskFlag| {
-        let text = f.description.to_lowercase();
-        unconfirmed_types.iter().any(|t| {
-            f.category.eq_ignore_ascii_case(t) || text.contains(&t.replace('_', " ")) || words_for(t).iter().any(|w| text.contains(w))
-        })
+        unconfirmed.iter().any(|t| speaks_of_clause(&f.description, t)) && !confirmed.iter().any(|t| speaks_of_clause(&f.description, t))
     };
-    let (left_out, kept) = std::mem::take(flags).into_iter().partition(|f| f.about_absence != Some(false) && about(f));
+    let (left_out, mut kept): (Vec<RiskFlag>, Vec<RiskFlag>) =
+        std::mem::take(flags).into_iter().partition(|f| f.about_absence == Some(true) && about(f));
+    for f in kept.iter_mut().filter(|f| f.about_absence.is_none()) {
+        if about(f) {
+            f.description.push_str(UNCONFIRMED_NOTE);
+        }
+    }
     *flags = kept;
     left_out
 }
@@ -304,17 +330,34 @@ mod tests {
     }
 
     #[test]
-    fn flags_about_the_lack_of_an_unconfirmed_type_are_left_out() {
-        let mut flags = vec![
-            flag("No governing law clause found.", Some(true)),
-            flag("Jurisdiction is not given.", None),
-            flag("The governing law favours the Landlord.", Some(false)),
-            flag("There is no indemnification clause.", Some(true)),
-        ];
-        let left = leave_out_unconfirmed(&mut flags, &["governing_law".to_string()]);
-        assert_eq!(left.len(), 2);
-        assert_eq!(flags.len(), 2);
-        assert!(leave_out_unconfirmed(&mut flags, &[]).is_empty());
+    fn only_a_flag_that_calls_an_unconfirmed_clause_missing_is_left_out() {
+        let left = |unconfirmed: &str, confirmed: &[&str], description: &str, absence: Option<bool>| {
+            let mut flags = vec![flag(description, absence)];
+            let left = leave_out_unconfirmed(&mut flags, &[unconfirmed.to_string()], confirmed);
+            assert_eq!(left.len() + flags.len(), 1);
+            (left.len() == 1, flags.first().is_some_and(|f| f.description.ends_with(UNCONFIRMED_NOTE)))
+        };
+        for (kind, description) in [
+            ("governing_law", "No governing law clause found."),
+            ("insurance_requirements", "The insurance requirements clause is missing."),
+            ("term_and_termination", "The contract lacks termination terms."),
+        ] {
+            assert_eq!(left(kind, &[], description, Some(true)), (true, false), "{description}");
+            assert_eq!(left(kind, &[], description, None), (false, true), "kept with a note: {description}");
+            assert_eq!(left(kind, &[], description, Some(false)), (false, false), "{description}");
+        }
+        for (kind, confirmed, description) in [
+            ("rent_and_payment", &[][..], "There is currently no cap on the Tenant's liability."),
+            ("payment_terms", &[], "The Provider's liability is unlimited, also for late payment by its suppliers."),
+            ("payment_terms", &[], "There is no cap on interest for a late payment."),
+            ("other", &[], "The Landlord may enter at any time without notice."),
+            ("", &[], "No indemnification clause found."),
+            ("payment_terms", &["indemnification"], "No indemnification clause covers a payment to third parties."),
+        ] {
+            for absence in [Some(true), Some(false), None] {
+                assert_eq!(left(kind, confirmed, description, absence), (false, false), "{kind}: {description}");
+            }
+        }
     }
 
     #[test]
