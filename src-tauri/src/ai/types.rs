@@ -102,8 +102,8 @@ impl Coverage {
         }
         match self.thin_pages.as_slice() {
             [] => {}
-            [p] => line = add_sentence(&line, &format!("Page {p} has very little text.")),
-            many => line = add_sentence(&line, &format!("Pages {} have very little text.", page_ranges(many))),
+            [p] => line = add_sentence(&line, &format!("Page {p} has very little text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have very little text; they may be scans.", page_ranges(many))),
         }
         if !self.split_edges.is_empty() {
             line = add_sentence(&line, &format!(
@@ -115,6 +115,12 @@ impl Coverage {
             line = add_sentence(&line, n);
         }
         line
+    }
+
+    /// True only when every page was read and none of them holds almost nothing. Pages with only a
+    /// stamp may be scans whose text was never read, so absence cannot be judged.
+    pub fn is_whole(&self) -> bool {
+        self.complete && self.thin_pages.is_empty()
     }
 }
 

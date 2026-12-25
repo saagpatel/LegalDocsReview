@@ -30,7 +30,10 @@ impl Database {
         db.run_migrations()?;
         {
             let conn = db.conn.lock().expect("db lock poisoned");
-            self::documents::reset_interrupted(&conn)?;
+            // Failing to tidy old statuses must not stop the app from starting.
+            if let Err(e) = self::documents::reset_interrupted(&conn) {
+                log::warn!("start-up: could not reset stopped analyses: {e}");
+            }
         }
         Ok(db)
     }

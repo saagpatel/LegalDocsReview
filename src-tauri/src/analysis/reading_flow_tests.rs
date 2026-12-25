@@ -184,7 +184,7 @@ fn coverage_lines() {
     let partial = Coverage { windows_total: 2, windows_ok: 1, complete: false, ..unpaged };
     assert_eq!(partial.line(), "Read part of the stored text; pages could not be checked");
     let thin = Coverage { thin_pages: vec![2], split_edges: vec![1], ..c(&[1, 2, 3], 3, false) };
-    assert!(thin.line().contains("Page 2 has very little text."));
+    assert!(thin.line().contains("Page 2 has very little text; it may be a scan."));
     assert!(thin.line().contains("after page 1 may have been cut in two"));
 }
 

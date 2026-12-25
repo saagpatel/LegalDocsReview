@@ -344,6 +344,21 @@ fn parse_extraction_response(json_str: &str) -> AppResult<ExtractionResponse> {
     })
 }
 
+/// `about_absence` as the model wrote it. A real true/false is taken; the text "true" or "false"
+/// is taken too. Anything else (a number, null, a sentence) counts as not said, so one odd value
+/// never rejects the whole answer.
+fn lenient_bool(v: Option<&serde_json::Value>) -> Option<bool> {
+    match v? {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::String(s) => match s.trim().to_lowercase().as_str() {
+            "true" => Some(true),
+            "false" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     #[derive(Deserialize)]
     struct RawRisk {
@@ -360,7 +375,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
         description: Option<String>,
         clause_reference: Option<String>,
         suggestion: Option<String>,
-        about_absence: Option<bool>,
+        about_absence: Option<serde_json::Value>,
     }
 
     let raw: RawRisk = serde_json::from_str(json_str)
@@ -380,7 +395,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
             .into_iter()
             .filter(|f| f.description.is_some())
             .map(|f| RiskFlag {
-                about_absence: f.about_absence,
+                about_absence: lenient_bool(f.about_absence.as_ref()),
                 category: f.category.unwrap_or_else(|| "other".to_string()),
                 severity: f.severity.unwrap_or_else(|| "medium".to_string()),
                 description: f.description.unwrap_or_default(),
@@ -616,5 +631,23 @@ mod tests {
     fn test_parse_invalid_json() {
         let result = parse_extraction_response("not json");
         assert!(result.is_err());
+    }
+
+    fn about(v: &str) -> Option<bool> {
+        let json = format!(r#"{{"flags": [{{"description": "d", "about_absence": {v}}}]}}"#);
+        parse_risk_response(&json).unwrap().flags[0].about_absence
+    }
+
+    #[test]
+    fn about_absence_is_read_leniently_and_never_rejects_the_answer() {
+        assert_eq!(about("true"), Some(true));
+        assert_eq!(about("false"), Some(false));
+        assert_eq!(about(r#""true""#), Some(true), "text is accepted");
+        assert_eq!(about(r#" "False ""#), Some(false));
+        assert_eq!(about("1"), None, "a number is not said");
+        assert_eq!(about("null"), None);
+        assert_eq!(about(r#""maybe""#), None);
+        let missing = parse_risk_response(r#"{"flags": [{"description": "d"}]}"#).unwrap();
+        assert_eq!(missing.flags[0].about_absence, None, "a missing field is not said");
     }
 }
