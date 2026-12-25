@@ -309,7 +309,6 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
         description: Option<String>,
         clause_reference: Option<String>,
         suggestion: Option<String>,
-        about_absence: Option<bool>,
     }
 
     let raw: RawRisk = serde_json::from_str(json_str)
@@ -329,7 +328,6 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
             .into_iter()
             .filter(|f| f.description.is_some())
             .map(|f| RiskFlag {
-                about_absence: f.about_absence,
                 category: f.category.unwrap_or_else(|| "other".to_string()),
                 severity: f.severity.unwrap_or_else(|| "medium".to_string()),
                 description: f.description.unwrap_or_default(),

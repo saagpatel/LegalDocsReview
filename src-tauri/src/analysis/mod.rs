@@ -1,7 +1,5 @@
 mod risk_rules;
 pub(crate) mod reading;
-#[cfg(test)]
-mod reading_flow_tests;
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -128,7 +126,7 @@ pub async fn run_risk_assessment(
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
 
     if !complete {
-        risk_rules::limit_to_part_reading(&mut risk_result.flags);
+        risk_result.flags.retain(|f| !risk_rules::claims_missing(&f.description));
         let line = extraction
             .coverage
             .as_ref()

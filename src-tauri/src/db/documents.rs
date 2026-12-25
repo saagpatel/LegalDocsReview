@@ -124,19 +124,6 @@ pub fn update_status(conn: &Connection, id: &str, status: &str, error: Option<&s
     Ok(())
 }
 
-/// An analysis that was running when the app stopped never finishes, so at start-up a document
-/// still marked "analyzing" goes back to "extracted" (Analyze is available again) with a message.
-/// Returns how many documents were reset.
-pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute(
-        "UPDATE documents SET processing_status = 'extracted',
-             error_message = 'The analysis was interrupted when the app stopped. Run it again.',
-             updated_at = datetime('now')
-         WHERE processing_status = 'analyzing'",
-        [],
-    )?)
-}
-
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     let rows = conn.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
     if rows == 0 {
@@ -196,21 +183,6 @@ mod tests {
             file_size: 1024,
             contract_type: "nda".to_string(),
         }
-    }
-
-    #[test]
-    fn a_stopped_analysis_goes_back_to_extracted_at_start_up() {
-        let db = test_db();
-        let conn = db.conn.lock().unwrap();
-        let running = insert(&conn, &sample_create()).unwrap();
-        update_status(&conn, &running.id, "analyzing", None).unwrap();
-        let other = insert(&conn, &sample_create()).unwrap();
-        update_status(&conn, &other.id, "analyzed", None).unwrap();
-        assert_eq!(reset_interrupted(&conn).unwrap(), 1);
-        let after = get_by_id(&conn, &running.id).unwrap();
-        assert_eq!(after.processing_status, "extracted");
-        assert!(after.error_message.unwrap().contains("interrupted"));
-        assert_eq!(get_by_id(&conn, &other.id).unwrap().processing_status, "analyzed");
     }
 
     #[test]

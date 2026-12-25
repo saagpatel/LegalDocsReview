@@ -1,18 +1,13 @@
 use crate::ai::{ContractType, ExtractionResponse, RiskFlag};
 
-/// Appended to a model flag on a part reading that does not say whether it is about an absence.
-pub const UNCHECKED_NOTE: &str = " (Not checked against the whole contract.)";
-
-/// On a part reading, absence proves nothing. The model says per flag whether it is about
-/// something the contract does not contain (`about_absence`): those flags are dropped, and nothing
-/// else is judged by its wording. A flag that did not say is kept and labelled.
-pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) {
-    flags.retain(|f| f.about_absence != Some(true));
-    for f in flags.iter_mut().filter(|f| f.about_absence.is_none()) {
-        if !f.description.ends_with(UNCHECKED_NOTE) {
-            f.description.push_str(UNCHECKED_NOTE);
-        }
-    }
+/// True when a flag's text says a clause is missing. Used to drop such flags from model answers
+/// on a part reading, where absence proves nothing.
+pub fn claims_missing(description: &str) -> bool {
+    let d = description.to_lowercase();
+    ["missing", "absent", "not found", "not included", "not present", "not specified", "not defined", "lacks", "lacking", "does not contain", "does not include", "no clause", "no provision"]
+        .iter()
+        .any(|k| d.contains(k))
+        || (d.starts_with("no ") && (d.contains("clause") || d.contains("provision")))
 }
 
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
@@ -45,7 +40,6 @@ fn check_missing_governing_law(extraction: &ExtractionResponse, flags: &mut Vec<
 
     if !has_governing_law {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "governing_law".to_string(),
             severity: "medium".to_string(),
             description: "No governing law clause found. Disputes may be harder to resolve without a specified jurisdiction.".to_string(),
@@ -67,7 +61,6 @@ fn check_no_termination_clause(extraction: &ExtractionResponse, flags: &mut Vec<
 
     if !has_termination {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "termination".to_string(),
             severity: "high".to_string(),
             description: "No termination clause found. Without clear termination terms, exiting this agreement may be difficult.".to_string(),
@@ -85,7 +78,6 @@ fn apply_nda_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag>) {
 
     if !has_exclusions {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "confidentiality".to_string(),
             severity: "high".to_string(),
             description: "No exclusions to confidential information defined. This could mean publicly available information is improperly classified as confidential.".to_string(),
@@ -101,7 +93,6 @@ fn apply_nda_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag>) {
 
     if !has_duration && extraction.termination_date.is_none() {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "termination".to_string(),
             severity: "medium".to_string(),
             description: "NDA has no specified duration or expiration. Confidentiality obligations may be perpetual.".to_string(),
@@ -119,7 +110,6 @@ fn apply_service_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag
 
     if !has_indemnification {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "indemnification".to_string(),
             severity: "high".to_string(),
             description: "No indemnification clause found. Without indemnification, there is no protection against third-party claims.".to_string(),
@@ -135,7 +125,6 @@ fn apply_service_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag
 
     if !has_liability_limit {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "liability".to_string(),
             severity: "high".to_string(),
             description: "No limitation of liability clause found. Exposure to damages is potentially unlimited.".to_string(),
@@ -151,7 +140,6 @@ fn apply_service_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag
 
     if !has_ip {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "other".to_string(),
             severity: "medium".to_string(),
             description: "No intellectual property clause found. IP ownership of deliverables may be unclear.".to_string(),
@@ -169,7 +157,6 @@ fn apply_lease_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag>)
 
     if !has_security_deposit {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "payment".to_string(),
             severity: "medium".to_string(),
             description: "No security deposit clause found. Terms for deposit handling and return are undefined.".to_string(),
@@ -185,7 +172,6 @@ fn apply_lease_rules(extraction: &ExtractionResponse, flags: &mut Vec<RiskFlag>)
 
     if !has_maintenance {
         flags.push(RiskFlag {
-            about_absence: Some(true),
             category: "other".to_string(),
             severity: "medium".to_string(),
             description: "No maintenance and repairs clause found. Responsibilities for property upkeep are unclear.".to_string(),
@@ -231,30 +217,12 @@ mod tests {
         }
     }
 
-    fn flag(description: &str, absence: Option<bool>) -> RiskFlag {
-        RiskFlag {
-            about_absence: absence,
-            category: "other".into(),
-            severity: "medium".into(),
-            description: description.into(),
-            clause_reference: None,
-            suggestion: None,
-        }
-    }
-
     #[test]
-    fn a_part_reading_filters_on_the_models_own_field_not_on_words() {
-        let mut flags = vec![
-            flag("There is no indemnification clause", Some(true)),
-            flag("The agreement omits any cap", Some(true)),
-            flag("Tenant defaults after one missing payment", Some(false)),
-            flag("Late fees are 10 percent a month", None),
-        ];
-        limit_to_part_reading(&mut flags);
-        let text: Vec<&str> = flags.iter().map(|f| f.description.as_str()).collect();
-        assert_eq!(text.len(), 2, "{text:?}");
-        assert_eq!(text[0], "Tenant defaults after one missing payment");
-        assert!(text[1].ends_with(UNCHECKED_NOTE), "a flag without the field is kept and labelled: {text:?}");
+    fn missing_claims_are_recognised() {
+        assert!(claims_missing("No indemnification clause found."));
+        assert!(claims_missing("The governing law is missing"));
+        assert!(claims_missing("Contract lacks a cap on liability"));
+        assert!(!claims_missing("Rent increases 12 percent a year"));
     }
 
     #[test]

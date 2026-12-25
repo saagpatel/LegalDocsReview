@@ -28,10 +28,6 @@ impl Database {
             conn: Mutex::new(conn),
         };
         db.run_migrations()?;
-        {
-            let conn = db.conn.lock().expect("db lock poisoned");
-            self::documents::reset_interrupted(&conn)?;
-        }
         Ok(db)
     }
 
