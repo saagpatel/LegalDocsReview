@@ -12,9 +12,7 @@ pub(crate) mod pages;
 mod fixture_tests;
 
 use rusqlite::{Connection, ErrorCode};
-#[cfg(test)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::data_folder::DataFolder;
@@ -95,8 +93,13 @@ impl Database {
     /// SQLite opens its files by their paths. So the app looks whether another folder is there by now,
     /// before SQLite makes a file and again before its first statement.
     pub fn open(in_use: InUse) -> AppResult<Self> {
+        Self::open_with(in_use, |path| Connection::open(path))
+    }
+
+    /// `open` is SQLite's opening. A test can exchange the folder there.
+    fn open_with(in_use: InUse, open: impl FnOnce(&Path) -> rusqlite::Result<Connection>) -> AppResult<Self> {
         if in_use.folder.is_in_place()? {
-            let conn = Connection::open(in_use.folder.path.join(FILE))?;
+            let conn = open(&in_use.folder.path.join(FILE))?;
             if is_in_place(&in_use.folder, &conn)? {
                 return Self::start(conn, Some(in_use));
             }
@@ -166,7 +169,32 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::only_one;
     use std::time::Duration;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_exchanged_while_sqlite_opens_the_database_stops_the_start() {
+        use std::fs::rename;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, other, away] = ["first", "other", "away"].map(|name| dir.path().join(name));
+        drop(only_one::open(&first).unwrap());
+        drop(only_one::open(&other).unwrap());
+        let status = |sql: &str| Connection::open(other.join(FILE)).unwrap().query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();
+        // An analysis under way is set back at every start, so it shows whether anybody has written there.
+        let new = "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
+            VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing') RETURNING processing_status";
+        assert_eq!(status(new), "analyzing");
+        let exchanged = Database::open_with(only_one::lock(&first).unwrap(), |path| {
+            rename(&first, &away).and_then(|()| rename(&other, &first)).unwrap();
+            Connection::open(path)
+        });
+        let refused = exchanged.err().map(|error| error.to_string()).unwrap_or_default();
+        rename(&first, &other).unwrap();
+        assert_eq!(status("SELECT processing_status FROM documents"), "analyzing");
+        assert!(refused.contains("was moved"), "{refused}");
+    }
 
     /// The names of the files in the folder that contain these words.
     fn files_with(folder: &Path, words: &str) -> Vec<String> {

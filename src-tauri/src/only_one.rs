@@ -50,7 +50,7 @@ pub fn open(app_data: &Path) -> Result<Database, Refused> {
     Ok(Database::open(lock(app_data)?)?)
 }
 
-fn lock(app_data: &Path) -> Result<InUse, Refused> {
+pub(crate) fn lock(app_data: &Path) -> Result<InUse, Refused> {
     let mut folder = DataFolder::open(app_data)?;
     let file = folder.open_or_create(LOCK)?;
     // A copy that was just closed can take a moment to end.
@@ -149,6 +149,18 @@ mod tests {
         assert!(matches!(open(&folder), Err(Refused::AlreadyOpen)));
     }
 
+    /// So that a group can share the folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_lock_has_the_rights_of_any_new_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("usual"), "").unwrap();
+        drop(open(dir.path()).unwrap());
+        let [new, usual] = [LOCK, "usual"].map(|name| fs::metadata(dir.path().join(name)).unwrap().permissions().mode());
+        assert_eq!(new, usual);
+    }
+
     /// Two installations, the second one with an analysis under way.
     #[cfg(unix)]
     fn two_installations(dir: &Path) -> [PathBuf; 2] {
@@ -226,7 +238,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_lock_that_was_removed_or_exchanged_stops_the_start() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(LOCK);
         for is_exchanged in [false, true] {
@@ -238,12 +249,6 @@ mod tests {
             assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"), "{is_exchanged}");
             assert!(!has_database(dir.path()));
         }
-        // A new one has the rights of any new file, so that a group can share the folder.
-        let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
-        let usual = rights(&path);
-        fs::remove_file(&path).unwrap();
-        drop(open(dir.path()).unwrap());
-        assert_eq!(rights(&path), usual);
     }
 
     /// Each time SQLite opens the database while another folder is there.
