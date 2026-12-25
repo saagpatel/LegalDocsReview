@@ -103,18 +103,18 @@ pub fn forget(conn: &Connection, id: &str) -> AppResult<Leftover> {
 }
 
 /// Whether two stored paths may lead to one file in the app's folder. Only names count: the app makes
-/// no links there. Many disks see no difference between "Lease" and "LEASE", "sale" and "ſale", or two
-/// ways to write "ü". Taking two names for one keeps a file; telling them apart would remove it.
+/// no links there. Many disks see no difference between "Lease" and "LEASE", "sale" and "ſale" or two
+/// ways to write "ü", and each has its own idea of the rest. So only plain letters and digits count.
+/// Taking two names for one keeps a file and says so; telling them apart would remove it.
 fn may_be_one_file(a: &str, b: &str) -> bool {
-    let name = |path: &str| Path::new(path).file_name().map(|name| as_disks_compare(&name.to_string_lossy()));
+    let name = |path: &str| Path::new(path).file_name().map(|name| letters_of(&name.to_string_lossy()));
     name(a).is_some() && name(a) == name(b)
 }
 
-/// Without case, and with every accent as a sign of its own. The capital "ẞ" becomes "ss" only when it
-/// is made small first.
-fn as_disks_compare(name: &str) -> String {
+/// The plain letters and digits, without case and accents. The capital "ẞ" becomes "ss" only when it is made small first.
+fn letters_of(name: &str) -> String {
     let small = name.nfd().collect::<String>().to_lowercase().to_uppercase().to_lowercase();
-    small.nfd().collect()
+    small.nfd().filter(char::is_ascii_alphanumeric).collect()
 }
 
 impl Leftover {
@@ -126,7 +126,7 @@ impl Leftover {
             return None;
         }
         if is_shared {
-            return Some("Its file was kept, because another document uses it.".into());
+            return Some(format!("Its file was kept, because another document may use it: {stored}"));
         }
         // A link or a folder is not what the app has put there. If one takes the place of the file right
         // after this look, `remove_file` removes at most the link itself, and never what it leads to.
@@ -338,7 +338,7 @@ mod tests {
     fn a_file_that_two_old_uploads_share_stays_until_the_last_one_is_deleted() {
         let names = [
             ["Lease", "Lease"], ["Lease", "LEASE"], ["B\u{fc}ro", "Bu\u{308}ro"], ["B\u{fc}ro", "BU\u{308}RO"], ["sale", "\u{17f}ale"],
-            ["Stra\u{df}e", "STRASSE"], ["Stra\u{df}e", "STRA\u{1e9e}E"], ["\u{212a}ing", "king"],
+            ["Stra\u{df}e", "STRASSE"], ["Stra\u{df}e", "STRA\u{1e9e}E"], ["\u{212a}ing", "king"], ["Lease", "Le\u{200c}ase"], ["Lease", "\u{feff}Lease"], ["\u{10a0}", "\u{10d0}"],
         ];
         for [one, two] in names.into_iter().flat_map(|[a, b]| [[a, b], [b, a]]).map(|pair| pair.map(|name| format!("3f1c9ab0_{name}.pdf"))) {
             let app = app();
@@ -347,7 +347,7 @@ mod tests {
             let conn = app.db.conn.lock().unwrap();
             let [first, second] = [&one, &two].map(|name| old_row(&conn, &app.docs.join(name)));
             let note = delete(&conn, &second.id).unwrap();
-            assert_eq!(note.as_deref(), Some("Its file was kept, because another document uses it."), "{two}");
+            assert_eq!(note, Some(format!("Its file was kept, because another document may use it: {}", second.stored_path)), "{two}");
             assert_eq!(text(&first), "a contract");
             assert_eq!(delete(&conn, &first.id).unwrap(), None);
             drop(conn);
