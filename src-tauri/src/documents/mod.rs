@@ -14,7 +14,9 @@ fn hash_of(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-pub fn get_file_size(path: &Path) -> AppResult<i64> {
-    let metadata = std::fs::metadata(path)?;
-    Ok(metadata.len() as i64)
+/// The hash and the size of what is left to read of an open file.
+fn hash_and_size(file: &mut std::fs::File) -> std::io::Result<(String, i64)> {
+    let mut hash = Sha256::new();
+    let size = std::io::copy(file, &mut hash)?;
+    Ok((format!("{:x}", hash.finalize()), size as i64))
 }

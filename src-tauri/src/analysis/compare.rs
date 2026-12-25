@@ -6,7 +6,7 @@ use crate::ai::page_ranges;
 use crate::analysis::reading::{ReadPage, THIN_LETTERS};
 use crate::db::{comparisons, documents, pages, Database};
 use crate::diff::{self, Line, Op, Read};
-use crate::documents::pdf;
+use crate::documents::{pdf, store};
 use crate::error::{AppError, AppResult};
 use crate::quote_match::PageText;
 
@@ -52,7 +52,7 @@ async fn look_again(db: &Database, id: &str) -> AppResult<Option<pdf::Unseen>> {
     if stored.is_empty() {
         return Ok(None);
     }
-    let Ok(read) = pdf::read_blocking(doc.stored_path.into()).await else { return Ok(None) };
+    let Ok(read) = pdf::read_blocking(store::pdf_of(db, &doc)).await else { return Ok(None) };
     let same = read.file_hash == doc.file_hash && read.pages.iter().eq(stored.iter().map(|page| &page.text));
     Ok(same.then_some(read.unseen))
 }

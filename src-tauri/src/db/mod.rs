@@ -43,7 +43,11 @@ impl Database {
 
     /// The folder this database is in.
     pub fn folder(&self) -> &DataFolder {
-        &self.in_use.as_ref().expect("only a test has a database without its folder").folder
+        self.folder_if_any().expect("only a test has a database without its folder")
+    }
+
+    pub fn folder_if_any(&self) -> Option<&DataFolder> {
+        self.in_use.as_ref().map(|in_use| &in_use.folder)
     }
 
     #[cfg(test)]

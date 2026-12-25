@@ -128,8 +128,8 @@ where
     if failed_with.as_deref() == Some(crate::documents::pdf::READER_VERSION) {
         return none(NoPages::Unreadable);
     }
-    let path = std::path::PathBuf::from(&doc.stored_path);
-    if doc.stored_path.is_empty() || !path.is_file() {
+    let path = crate::documents::store::pdf_of(db, &doc);
+    if !path.is_file() {
         return none(NoPages::FileGone);
     }
     // Only the file that was uploaded may fill in its pages.

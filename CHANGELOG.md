@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The app finds the PDF of an uploaded document by the document's id in its own data folder. So a copy of the data folder reads its own files, and an upload lands in the right folder even if that is moved meanwhile
 - The app opens its data folder once, at the start, and stays in it even if a link to it leads elsewhere later. It does not start when a link stands in place of the database or the lock, because that could lead to another installation
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it

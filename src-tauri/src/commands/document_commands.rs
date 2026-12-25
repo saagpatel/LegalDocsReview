@@ -13,7 +13,7 @@ pub async fn upload_document(
     file_path: String,
     contract_type: String,
 ) -> AppResult<Document> {
-    store::upload(&db, Path::new(&file_path), &db.folder().path.join("documents"), contract_type)
+    store::upload(&db, Path::new(&file_path), db.folder(), contract_type)
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
@@ -21,12 +21,8 @@ pub async fn upload_document(
 /// status "error" with a clear message; the read runs on a blocking thread. (A file that makes the
 /// library recurse until the process aborts, or never finishes, is not covered.)
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
-    let stored_path = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        documents::get_by_id(&conn, document_id)?.stored_path
-    };
-
-    let result = pdf::read_blocking(PathBuf::from(&stored_path)).await;
+    let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
+    let result = pdf::read_blocking(store::pdf_of(db, &doc)).await;
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
