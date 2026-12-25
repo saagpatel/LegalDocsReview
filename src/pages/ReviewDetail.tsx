@@ -236,8 +236,12 @@ function Review({ id }: { id: string | undefined }) {
   const handleDelete = useCallback(async () => {
     if (!id) return;
     try {
-      await deleteDocument(id);
-      toast.success("Document deleted");
+      const missing = await deleteDocument(id);
+      toast.success(
+        missing
+          ? `Document deleted. Its file was not found: ${missing}. If it is on a disk that is not connected, it is still there.`
+          : "Document deleted",
+      );
       navigate("/");
     } catch (err) {
       toast.error(

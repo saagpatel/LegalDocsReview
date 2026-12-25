@@ -55,6 +55,36 @@ const goToSecond = async () => {
   await screen.findByRole("heading", { name: "two.pdf" });
 };
 
+it("says when a deleted document's file was not found", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_document")
+      return {
+        id: "one",
+        filename: "one.pdf",
+        file_size: 1,
+        contract_type: "lease",
+        raw_text: "text",
+        processing_status: "extracted",
+      };
+    if (command === "delete_document") return "/data/documents/gone.pdf";
+    return [];
+  });
+  render(
+    <MemoryRouter initialEntries={["/documents/one"]}>
+      <Routes>
+        <Route path="/" element={<p>Home</p>} />
+        <Route path="/documents/:id" element={<ReviewDetail />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await vi.waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "Document deleted. Its file was not found: /data/documents/gone.pdf. If it is on a disk that is not connected, it is still there.",
+    ),
+  );
+});
+
 it("drops an analysis that arrives after the page moved to another document", async () => {
   let answer: (value: unknown) => void = () => {};
   open({ analyze_document: new Promise((done) => (answer = done)) });

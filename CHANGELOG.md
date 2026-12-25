@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another
+- Deleting a document also removes comparisons that named it, and says when its stored file was not found
+
 ## [0.1.0] - 2026-02-17
 
 ### Added
