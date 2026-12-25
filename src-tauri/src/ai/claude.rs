@@ -128,7 +128,7 @@ impl AiProvider for ClaudeProvider {
         contract_type: &ContractType,
     ) -> AppResult<RiskAssessmentResponse> {
         let system = prompts::risk_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
         let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.call_api(&system, &prompt, 2048).await?;
@@ -155,7 +155,7 @@ impl AiProvider for ClaudeProvider {
         risk: &RiskAssessmentResponse,
     ) -> AppResult<String> {
         let system = prompts::summary_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;

@@ -87,10 +87,65 @@ async fn an_oversize_call_is_refused_before_it_is_sent_on_every_path() {
 }
 
 #[test]
-fn counts_that_disagree_with_the_estimate_fail_only_when_the_reply_was_cut() {
+fn a_prompt_that_the_model_counts_as_not_fitting_is_an_error_even_when_it_ended_normally() {
     use super::ollama::check_counts;
-    assert!(check_counts(Some(900), 1000, Some("stop")).is_ok());
-    assert!(check_counts(Some(1500), 1000, Some("stop")).is_ok());
-    assert!(check_counts(Some(1500), 1000, Some("length")).is_err());
-    assert!(check_counts(None, 1000, Some("length")).is_ok());
+    assert!(check_counts(Some(3000), 7096, 4096).is_ok());
+    assert!(check_counts(None, 7096, 4096).is_ok());
+    // An Ollama that cut the prompt reports about num_ctx tokens: prompt plus reply no longer fit.
+    assert!(check_counts(Some(7096), 7096, 4096).is_err());
+    assert!(check_counts(Some(3001), 7096, 4096).is_err());
+}
+
+#[test]
+fn versions_are_read_as_numbers() {
+    use super::ollama::parse_version;
+    assert_eq!(parse_version("0.12.6"), Some((0, 12, 6)));
+    assert_eq!(parse_version("v0.13.0-rc1"), Some((0, 13, 0)));
+    assert_eq!(parse_version("0.9"), Some((0, 9, 0)));
+    assert_eq!(parse_version("dev"), None);
+    assert!(parse_version("0.12.5").unwrap() < (0, 12, 6));
+}
+
+#[tokio::test]
+async fn an_ollama_older_than_0_12_6_is_not_used_and_says_so() {
+    let old = MockOllama::start_with_version(Some(8192), "0.12.5", reply());
+    let p = OllamaProvider::new(old.url.clone(), "m".into());
+    let err = p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("0.12.5") && err.to_string().contains("update Ollama"), "{err}");
+    assert!(old.generate_requests().is_empty());
+    let new = MockOllama::start_with_version(Some(8192), "0.12.6", reply());
+    let q = OllamaProvider::new(new.url.clone(), "m".into());
+    assert!(q.extract_clauses("A short lease.", &ContractType::Lease).await.is_ok());
+}
+
+#[tokio::test]
+async fn an_unknown_limit_does_not_refuse_a_contract_and_is_not_called_the_models_size() {
+    // /api/show says nothing: the call is sent, not refused as "the model holds 8192".
+    let none = MockOllama::start(None, reply());
+    let p = OllamaProvider::new(none.url.clone(), "m".into());
+    let text = "word ".repeat(7000); // about 35 KB: more than 8192 tokens' worth at 3 bytes a token
+    let r = p.extract_clauses(&text, &ContractType::Lease).await;
+    assert!(r.is_ok(), "{r:?}");
+    let ctx = none.generate_requests()[0]["options"]["num_ctx"].as_u64().unwrap();
+    assert!(ctx > 8192, "num_ctx should follow the need when the limit is unknown: {ctx}");
+}
+
+#[tokio::test]
+async fn a_model_with_a_tiny_context_is_told_so_not_that_the_text_is_long() {
+    let tiny = MockOllama::start(Some(4096), reply());
+    let p = OllamaProvider::new(tiny.url.clone(), "m".into());
+    let err = p.extract_clauses("Short.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("too small"), "{err}");
+    assert!(tiny.generate_requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_reply_cut_at_the_length_limit_is_an_error() {
+    // The mock reports done_reason "length" for a reply that starts with CUT:.
+    let cut = MockOllama::start(Some(32768), Arc::new(|_| "CUT:partial".to_string()));
+    let p = OllamaProvider::new(cut.url.clone(), "m".into());
+    let err = p.generate_summary(&extraction_with("x".into()), &crate::ai::RiskAssessmentResponse {
+        overall_score: 1, risk_level: "low".into(), flags: vec![], summary: String::new(),
+    }).await.unwrap_err();
+    assert!(err.to_string().contains("length limit"), "{err}");
 }

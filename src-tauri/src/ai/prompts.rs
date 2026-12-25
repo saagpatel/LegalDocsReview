@@ -26,54 +26,20 @@ pub fn extraction_user_prompt(text: &str, contract_type: &ContractType) -> Strin
     )
 }
 
-/// Clause types the extraction schema asks for, per contract type.
-pub fn expected_clause_types(contract_type: &ContractType) -> &'static [&'static str] {
-    match contract_type {
-        ContractType::Nda => &[
-            "definition_of_confidential_info",
-            "obligations_of_receiving_party",
-            "exclusions",
-            "term_and_duration",
-            "return_of_materials",
-            "remedies",
-            "non_solicitation",
-            "governing_law",
-            "dispute_resolution",
-        ],
-        ContractType::ServiceAgreement => &[
-            "scope_of_services",
-            "payment_terms",
-            "term_and_termination",
-            "indemnification",
-            "limitation_of_liability",
-            "intellectual_property",
-            "confidentiality",
-            "warranties",
-            "force_majeure",
-            "governing_law",
-            "dispute_resolution",
-        ],
-        ContractType::Lease => &[
-            "premises_description",
-            "rent_and_payment",
-            "security_deposit",
-            "lease_term",
-            "maintenance_and_repairs",
-            "use_restrictions",
-            "insurance_requirements",
-            "termination_and_renewal",
-            "default_and_remedies",
-            "governing_law",
-        ],
-    }
-}
-
 fn extraction_schema(contract_type: &ContractType) -> &'static str {
     match contract_type {
         ContractType::Nda => NDA_EXTRACTION_SCHEMA,
         ContractType::ServiceAgreement => SERVICE_AGREEMENT_EXTRACTION_SCHEMA,
         ContractType::Lease => LEASE_EXTRACTION_SCHEMA,
     }
+}
+
+/// The extraction as written into the risk and summary prompts. `raw_json` is the model's own
+/// answer again, so leaving it in would send every clause twice.
+pub fn prompt_json(extraction: &ExtractionResponse) -> serde_json::Result<String> {
+    let mut slim = extraction.clone();
+    slim.raw_json.clear();
+    serde_json::to_string_pretty(&slim)
 }
 
 pub fn risk_system_prompt() -> &'static str {
@@ -84,7 +50,7 @@ pub fn risk_system_prompt() -> &'static str {
 /// Lines added to the risk prompt so the model does not report what was never read or never confirmed.
 fn risk_reading_note(extraction: &ExtractionResponse) -> String {
     let mut note = String::new();
-    if extraction.coverage.as_ref().is_none_or(|c| !c.complete) {
+    if extraction.coverage.as_ref().is_some_and(|c| !c.complete) {
         note.push_str(
             "6. Only part of the contract was read. Do NOT report any clause as missing or absent.\n",
         );
@@ -255,3 +221,46 @@ const COMPARISON_SCHEMA: &str = r#"{
   ],
   "summary": "Overall comparison summary"
 }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::Coverage;
+
+    fn extraction(coverage: Option<Coverage>) -> ExtractionResponse {
+        ExtractionResponse {
+            parties: vec![],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![],
+            contract_type: "lease".into(),
+            raw_json: "{\"the model's own answer\": true}".into(),
+            coverage,
+            unconfirmed_types: vec!["governing_law".into()],
+        }
+    }
+
+    fn coverage(complete: bool) -> Coverage {
+        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![] }
+    }
+
+    #[test]
+    fn the_part_note_appears_only_when_a_reading_is_known_to_be_partial() {
+        let say = "Do NOT report any clause as missing or absent";
+        let none = risk_user_prompt(&extraction(None), "{}", &ContractType::Lease);
+        let full = risk_user_prompt(&extraction(Some(coverage(true))), "{}", &ContractType::Lease);
+        let part = risk_user_prompt(&extraction(Some(coverage(false))), "{}", &ContractType::Lease);
+        // Claude and OpenAI send no coverage: their missing-clause risks must not be suppressed.
+        assert!(!none.contains(say) && !full.contains(say));
+        assert!(part.contains(say));
+        // Unconfirmed types are always named.
+        assert!(none.contains("governing_law"));
+    }
+
+    #[test]
+    fn the_prompt_json_does_not_repeat_the_models_own_answer() {
+        let json = prompt_json(&extraction(None)).unwrap();
+        assert!(!json.contains("the model's own answer"));
+        assert!(!json.contains("raw_json") || json.contains("\"raw_json\": \"\""));
+    }
+}

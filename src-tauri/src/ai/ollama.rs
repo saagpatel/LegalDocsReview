@@ -15,6 +15,8 @@ pub struct OllamaProvider {
     model: String,
     /// The model's context limit, read once from `/api/show`.
     limit: Mutex<Option<usize>>,
+    /// Set once the server is known to be new enough (0.12.6 or later).
+    version_ok: Mutex<bool>,
 }
 
 const EXTRACT_PREDICT: usize = 4096;
@@ -61,24 +63,29 @@ pub(crate) fn context_limit_from_show(body: &serde_json::Value) -> Option<usize>
         .map(|v| v as usize)
 }
 
-/// Compares what the model counted with the estimate. A reply that was cut for length after the
-/// prompt grew past the estimate means the estimate was too low, so the window must not count as read.
-pub(crate) fn check_counts(
-    prompt_eval_count: Option<usize>,
-    estimated_prompt_tokens: usize,
-    done_reason: Option<&str>,
-) -> AppResult<()> {
+/// What the model counted must fit: the counted prompt plus the reply allowance may not be more
+/// than `num_ctx`. If it is, the prompt did not fit (an Ollama that does not know `truncate` cuts
+/// it silently), so the answer cannot be trusted.
+pub(crate) fn check_counts(prompt_eval_count: Option<usize>, num_ctx: usize, num_predict: usize) -> AppResult<()> {
     if let Some(counted) = prompt_eval_count {
-        if counted > estimated_prompt_tokens {
-            if done_reason == Some("length") {
-                return Err(AppError::AiProvider(format!(
-                    "The model counted {counted} prompt tokens, more than the {estimated_prompt_tokens} estimated, and its reply was cut short"
-                )));
-            }
-            log::warn!("Ollama counted {counted} prompt tokens, more than the estimate of {estimated_prompt_tokens}");
+        if counted + num_predict > num_ctx {
+            return Err(AppError::AiProvider(format!(
+                "The model counted {counted} prompt tokens, so the prompt and the {num_predict} token reply do not fit its context of {num_ctx}. The answer may be cut off."
+            )));
         }
     }
     Ok(())
+}
+
+/// `truncate` and `shift` are only known from this Ollama version on; before it a long prompt can
+/// be cut without any error.
+const MIN_OLLAMA: (u32, u32, u32) = (0, 12, 6);
+
+/// "0.12.6" or "0.13.0-rc1" as numbers; `None` when it is not a version.
+pub(crate) fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let core = v.trim().trim_start_matches('v').split(['-', '+']).next()?;
+    let mut it = core.split('.').map(|p| p.parse::<u32>().ok());
+    Some((it.next()??, it.next()??, it.next().flatten().unwrap_or(0)))
 }
 
 impl OllamaProvider {
@@ -88,13 +95,40 @@ impl OllamaProvider {
             base_url,
             model,
             limit: Mutex::new(None),
+            version_ok: Mutex::new(false),
         }
     }
 
-    /// The model's context limit. Falls back to a conservative value if `/api/show` says nothing.
-    async fn model_limit(&self) -> usize {
+    /// Refuse an Ollama older than 0.12.6. If the server does not answer or the answer is not a
+    /// version, nothing is blocked here: the call itself will fail or succeed on its own.
+    async fn check_version(&self) -> AppResult<()> {
+        if *self.version_ok.lock().expect("version lock poisoned") {
+            return Ok(());
+        }
+        let url = format!("{}/api/version", self.base_url);
+        let version = async {
+            let body: serde_json::Value = self.client.get(&url).send().await.ok()?.json().await.ok()?;
+            body.get("version")?.as_str().map(|s| s.to_string())
+        }
+        .await;
+        if let Some(text) = version {
+            if let Some(v) = parse_version(&text) {
+                if v < MIN_OLLAMA {
+                    return Err(AppError::AiProvider(format!(
+                        "This Ollama is version {text}. Versions before 0.12.6 can cut a long contract without saying so, so it is not used. Please update Ollama."
+                    )));
+                }
+                *self.version_ok.lock().expect("version lock poisoned") = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// The model's context limit, or `None` when `/api/show` did not say. Only a limit that was
+    /// read is remembered, so a server that was busy once is asked again next time.
+    async fn model_limit(&self) -> Option<usize> {
         if let Some(l) = *self.limit.lock().expect("limit lock poisoned") {
-            return l;
+            return Some(l);
         }
         let url = format!("{}/api/show", self.base_url);
         let found = async {
@@ -112,19 +146,15 @@ impl OllamaProvider {
             context_limit_from_show(&body)
         }
         .await;
-        match found {
-            Some(limit) => {
-                *self.limit.lock().expect("limit lock poisoned") = Some(limit);
-                limit
-            }
-            // A failed or empty /api/show gets the cautious default for this call only, so a
-            // server that was busy once is asked again next time.
-            None => context::FALLBACK_LIMIT,
+        if let Some(limit) = found {
+            *self.limit.lock().expect("limit lock poisoned") = Some(limit);
         }
+        found
     }
 
     /// One call, with the same guard everywhere: num_ctx from the estimate and the model's limit,
-    /// truncate and shift off, and a refusal before sending if the call cannot fit.
+    /// truncate and shift off, and a refusal before sending if the call cannot fit. When the limit
+    /// is not known nothing is refused for size; the model's own count is checked afterwards.
     async fn generate(
         &self,
         system: &str,
@@ -133,14 +163,25 @@ impl OllamaProvider {
         temperature: f64,
         num_predict: usize,
     ) -> AppResult<String> {
+        self.check_version().await?;
         let limit = self.model_limit().await;
         let prompt_bytes = system.len() + prompt.len();
-        let plan = context::plan(prompt_bytes, num_predict, limit);
+        let plan = match limit {
+            Some(l) => context::plan(prompt_bytes, num_predict, l),
+            None => context::plan_unknown(prompt_bytes, num_predict),
+        };
         if !plan.fits {
-            return Err(AppError::AiProvider(format!(
-                "This text is too long for the model: it needs about {} tokens and the model holds {limit}",
-                plan.need
-            )));
+            let l = limit.unwrap_or(0);
+            return Err(AppError::AiProvider(if l <= num_predict + 512 {
+                format!(
+                    "This model's context ({l} tokens) is too small for the {num_predict} token replies this app asks for. Choose a model with a larger context."
+                )
+            } else {
+                format!(
+                    "This text is too long for the model: it needs about {} tokens and the model holds {l}",
+                    plan.need
+                )
+            }));
         }
         let request = OllamaRequest {
             model: self.model.clone(),
@@ -177,11 +218,12 @@ impl OllamaProvider {
         let ollama_resp: OllamaResponse = response.json().await
             .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
 
-        check_counts(
-            ollama_resp.prompt_eval_count,
-            context::estimate_tokens(prompt_bytes),
-            ollama_resp.done_reason.as_deref(),
-        )?;
+        check_counts(ollama_resp.prompt_eval_count, plan.num_ctx, num_predict)?;
+        if ollama_resp.done_reason.as_deref() == Some("length") {
+            return Err(AppError::AiProvider(
+                "The model stopped at its length limit, so its answer is incomplete.".to_string(),
+            ));
+        }
         Ok(ollama_resp.response)
     }
 
@@ -336,7 +378,7 @@ impl AiProvider for OllamaProvider {
     }
 
     async fn text_budget_bytes(&self, contract_type: &ContractType) -> AppResult<Option<usize>> {
-        let limit = self.model_limit().await;
+        let limit = self.model_limit().await.unwrap_or(context::FALLBACK_LIMIT);
         let scaffold = prompts::extraction_system_prompt(contract_type).len()
             + prompts::extraction_user_prompt("", contract_type).len();
         Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
@@ -359,7 +401,7 @@ impl AiProvider for OllamaProvider {
         contract_type: &ContractType,
     ) -> AppResult<RiskAssessmentResponse> {
         let system = prompts::risk_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
         let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.generate_json(&system, &prompt).await?;
@@ -384,7 +426,7 @@ impl AiProvider for OllamaProvider {
         risk: &RiskAssessmentResponse,
     ) -> AppResult<String> {
         let system = prompts::summary_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize risk: {e}")))?;
