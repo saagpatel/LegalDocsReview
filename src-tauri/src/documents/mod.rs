@@ -7,9 +7,11 @@ use std::path::Path;
 use crate::error::AppResult;
 
 pub fn compute_file_hash(path: &Path) -> AppResult<String> {
-    let bytes = std::fs::read(path)?;
-    let hash = Sha256::digest(&bytes);
-    Ok(format!("{:x}", hash))
+    Ok(hash_of(&std::fs::read(path)?))
+}
+
+fn hash_of(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 pub fn get_file_size(path: &Path) -> AppResult<i64> {
