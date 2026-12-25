@@ -55,6 +55,21 @@ const goToSecond = async () => {
   await screen.findByRole("heading", { name: "two.pdf" });
 };
 
+it("starts one analysis for a double click", async () => {
+  invoke.mockClear();
+  open({ analyze_document: new Promise(() => {}) });
+  const run = await screen.findByRole("button", { name: /^Run AI/ });
+  // Both before the page is drawn again.
+  act(() => {
+    run.click();
+    run.click();
+  });
+  const started = invoke.mock.calls.filter(
+    ([command]) => command === "analyze_document",
+  );
+  expect(started).toHaveLength(1);
+});
+
 it("drops an analysis that arrives after the page moved to another document", async () => {
   let answer: (value: unknown) => void = () => {};
   open({ analyze_document: new Promise((done) => (answer = done)) });
