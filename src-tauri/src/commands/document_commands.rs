@@ -19,7 +19,7 @@ pub async fn upload_document(
         .path()
         .app_data_dir()
         .expect("failed to get app data dir");
-    store::upload(&db, Path::new(&file_path), &app_data.join("documents"), contract_type)
+    store::upload(&db, Path::new(&file_path), &store::docs_dir(&app_data), contract_type)
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
@@ -100,8 +100,8 @@ pub async fn delete_document(
     document_id: String,
     app_handle: tauri::AppHandle,
 ) -> AppResult<Option<String>> {
-    let reports = app_handle.path().app_data_dir().expect("failed to get app data dir").join("reports");
-    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id, &reports)?;
+    let app_data = app_handle.path().app_data_dir().expect("failed to get app data dir");
+    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id, &app_data)?;
     // A disk that does not answer must not stop everything else that needs the database.
     let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
     Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))

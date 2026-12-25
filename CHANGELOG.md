@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Deleting one of two older documents that share a PDF keeps the file for the other one. Comparisons that name a deleted document go with it, also those that earlier versions left behind, and the app says when a stored file was not found or files may still be there
+- A document is deleted before its PDF, and only the PDF that the app has named after it goes along. One from an earlier version, which two documents can share, is kept, and the app says where it is. Comparisons that name a deleted document go with it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
 - Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another that was uploaded since
 - An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version

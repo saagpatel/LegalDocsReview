@@ -160,13 +160,6 @@ pub fn has_reports(conn: &Connection, id: &str) -> AppResult<bool> {
     Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM reports WHERE document_id = ?1)", params![id], |row| row.get(0))?)
 }
 
-/// The stored files of all documents.
-pub fn stored_paths(conn: &Connection) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT stored_path FROM documents")?;
-    let paths = stmt.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(paths)
-}
-
 /// Deletes a document with everything read from it. Foreign keys take most of it along. A
 /// comparison quotes both of its documents, so it goes with either one.
 /// Call it inside a transaction.
