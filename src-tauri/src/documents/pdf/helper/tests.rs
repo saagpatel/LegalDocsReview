@@ -8,10 +8,17 @@ pub(super) fn only(test: &str) -> [String; 5] {
 }
 
 /// The helpers this process started, by what they read.
-static STARTED: Mutex<Vec<(PathBuf, u32)>> = Mutex::new(Vec::new());
+static STARTED: Mutex<Vec<(Vec<u8>, u32)>> = Mutex::new(Vec::new());
 
-pub(super) fn note_start(path: &Path, pid: u32) {
-    STARTED.lock().unwrap().push((path.into(), pid));
+pub(super) fn note_start(pdf: &[u8], pid: u32) {
+    STARTED.lock().unwrap().push((pdf.into(), pid));
+}
+
+/// How a content begins whose reading never ends: the helper is told to wait for one byte more.
+const ENDLESS: &[u8] = b"endless ";
+
+pub(super) fn length_said(pdf: &[u8]) -> u64 {
+    pdf.len() as u64 + u64::from(pdf.starts_with(ENDLESS))
 }
 
 #[test]
@@ -25,8 +32,8 @@ fn the_helper_itself() {
 #[test]
 #[ignore = "not a test: an app that another test kills while it reads"]
 fn an_app_that_reads() {
-    if let Some(path) = std::env::args_os().skip_while(|arg| arg != "--").nth(1) {
-        let _ = read(Path::new(&path), &AtomicBool::new(false));
+    if std::env::args_os().skip_while(|arg| arg != "--").nth(1).is_some() {
+        let _ = read(ENDLESS.into(), &AtomicBool::new(false));
     }
 }
 
@@ -37,35 +44,26 @@ mod on_unix {
     use crate::db::{documents, Database};
     use crate::testsupport::contracts::lease_lines;
     use crate::testsupport::pdfgen::{build_pdf, build_pdf_locked, build_pdf_with};
+    use crate::documents::store::StoredPdf;
     use std::fs;
+    use std::path::Path;
     use tauri::async_runtime::block_on;
-    use tempfile::TempDir;
 
     const REMEMBERED: &str = "PDF extraction error: This PDF can't be read safely";
     const MAY_PASS: &str = "IO error: This PDF can't be read safely";
     const DEEP: usize = 100_000;
 
-    fn read_now(path: &Path) -> AppResult<PdfExtractionResult> {
-        read(path, &AtomicBool::new(false))
+    fn read_now(pdf: &[u8]) -> AppResult<PdfExtractionResult> {
+        read(pdf.into(), &AtomicBool::new(false))
     }
 
     fn run_now(command: Command, limits: Limits) -> Result<Answer, Stop> {
-        run(command, Path::new("a.pdf"), &limits, &AtomicBool::new(false))
+        run(command, b"a pdf".into(), &limits, &AtomicBool::new(false))
     }
 
-    fn file(name: &str, bytes: &[u8]) -> (TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(name);
-        fs::write(&path, bytes).unwrap();
-        (dir, path)
-    }
-
-    /// A path whose reading never ends: a named pipe nobody writes to.
-    fn endless() -> (TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("endless.pdf");
-        assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
-        (dir, path)
+    /// A content of its own whose reading never ends.
+    fn endless() -> Vec<u8> {
+        [ENDLESS, uuid::Uuid::new_v4().as_bytes()].concat()
     }
 
     /// A stand-in for the helper: a shell script, with `text` as its first argument.
@@ -86,11 +84,11 @@ mod on_unix {
         panic!("waited too long for: {what}");
     }
 
-    /// The helper this process started to read `path`.
-    fn helper_of(path: &Path) -> i32 {
+    /// The helper this process started to read `pdf`.
+    fn helper_of(pdf: &[u8]) -> i32 {
         within_a_minute("the helper to start", || {
             let started = STARTED.lock().unwrap();
-            started.iter().find(|(p, _)| p == path).map(|(_, pid)| *pid as i32)
+            started.iter().find(|(p, _)| p == pdf).map(|(_, pid)| *pid as i32)
         })
     }
 
@@ -119,11 +117,11 @@ mod on_unix {
         for object in
             [in_an_object_stream(arrays.clone()), in_an_object_stream(dictionaries.clone()), arrays, dictionaries]
         {
-            let (_dir, path) = file("deep.pdf", &build_pdf_with(&lease_lines(1, &[]), object));
+            let pdf = build_pdf_with(&lease_lines(1, &[]), object);
             // Read directly, it really ends a process, and for this reason.
-            let stop = run(command().unwrap(), &path, &LIMITS, &AtomicBool::new(false));
+            let stop = run(command().unwrap(), pdf.clone(), &LIMITS, &AtomicBool::new(false));
             assert!(matches!(stop, Err(Stop::Overflowed)), "{stop:?}");
-            assert_eq!(read_now(&path).unwrap_err().to_string(), REMEMBERED);
+            assert_eq!(read_now(&pdf).unwrap_err().to_string(), REMEMBERED);
         }
     }
 
@@ -143,8 +141,7 @@ mod on_unix {
         ];
         let mut words = Vec::new();
         for (name, bytes) in files {
-            let (_dir, path) = file("contract.pdf", &bytes);
-            match (read_now(&path), read_in_this_process(&path)) {
+            match (read_now(&bytes), read_in_this_process(&bytes)) {
                 (Ok(helper), Ok(direct)) => {
                     assert_eq!(helper, direct, "{name}");
                     if name == "many pages" {
@@ -162,24 +159,6 @@ mod on_unix {
         assert_eq!(words.len(), 5, "{words:?}");
         assert!(words[0].contains("password"), "{words:?}");
         assert!(words[1].contains("no extractable text"), "{words:?}");
-
-        for path in ["/nonexistent/file.pdf", "/"] {
-            let path = Path::new(path);
-            let (helper, direct) = (read_now(path).unwrap_err(), read_in_this_process(path).unwrap_err());
-            assert_eq!(format!("{helper:?}"), format!("{direct:?}"));
-        }
-    }
-
-    #[test]
-    fn any_file_name_works() {
-        let pdf = build_pdf(&lease_lines(1, &[]));
-        for name in ["two words.pdf", "-dash.pdf", "--exact", "it's \"é\" 契約.pdf"] {
-            let (_dir, path) = file(name, &pdf);
-            assert_eq!(read_now(&path).unwrap().page_count, Some(1), "{name}");
-        }
-        // The dash first in the whole path. The name exists nowhere, so the file is missed.
-        let missing = read_now(Path::new("-no-such-file.pdf")).unwrap_err();
-        assert!(matches!(missing, AppError::Io(e) if e.kind() == io::ErrorKind::NotFound));
     }
 
     #[test]
@@ -196,12 +175,12 @@ mod on_unix {
     fn a_helper_that_grows_too_big_is_ended() {
         // Two bytes of the file become one object of about a hundred bytes in memory.
         let numbers = format!("[{}]", "0 ".repeat(1_000_000));
-        let (_dir, path) = file("big.pdf", &build_pdf_with(&lease_lines(1, &[]), numbers));
+        let pdf = build_pdf_with(&lease_lines(1, &[]), numbers);
         let small = Limits { memory: 60 * 1024 * 1024, ..LIMITS };
-        let stop = run(command().unwrap(), &path, &small, &AtomicBool::new(false)).unwrap_err();
+        let stop = run(command().unwrap(), pdf.clone(), &small, &AtomicBool::new(false)).unwrap_err();
         assert!(matches!(stop, Stop::TooMuchMemory), "{stop:?}");
         // It was the limit: with the real one the same file is read.
-        assert_eq!(read_now(&path).unwrap().page_count, Some(1));
+        assert_eq!(read_now(&pdf).unwrap().page_count, Some(1));
     }
 
     /// A document of an older build: it has text but no pages, and its stored file holds `pdf`.
@@ -228,21 +207,21 @@ mod on_unix {
         for (limits, kill) in [(LIMITS, true), (slow, false), (big, false)] {
             let db = Database::in_memory().unwrap();
             let id = old_document(&db, &build_pdf(&lease_lines(2, &[])));
-            let (_dir, path) = endless();
+            let pdf = endless();
             let killer = kill.then(|| {
-                let path = path.clone();
+                let pdf = pdf.clone();
                 thread::spawn(move || {
-                    let pid = helper_of(&path);
+                    let pid = helper_of(&pdf);
                     unsafe { system::kill(pid, system::SIGKILL) };
                 })
             });
             let first = ensure_with(&db, &id, |_| async {
-                let failed = read_within(&limits, &path, &AtomicBool::new(false));
+                let failed = read_within(&limits, pdf.clone(), &AtomicBool::new(false));
                 assert_eq!(failed.as_ref().unwrap_err().to_string(), MAY_PASS);
                 failed
             });
             assert_eq!(block_on(first).unwrap().missing, Some(NoPages::TryAgain));
-            assert!(is_gone(helper_of(&path)));
+            assert!(is_gone(helper_of(&pdf)));
             assert_eq!(remembered(&db), 0);
             assert_eq!(block_on(ensure(&db, &id)).unwrap().pages.len(), 2);
             if let Some(killer) = killer {
@@ -263,15 +242,17 @@ mod on_unix {
 
     #[test]
     fn a_second_reading_waits_its_turn_and_a_cancelled_one_ends() {
-        let (_dir, path) = endless();
-        let first = tauri::async_runtime::spawn(crate::documents::pdf::read_blocking(path.clone()));
-        let pid = helper_of(&path);
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = endless();
+        fs::write(dir.path().join("endless.pdf"), &pdf).unwrap();
+        let first = tauri::async_runtime::spawn(crate::documents::pdf::read_blocking(StoredPdf::at(&dir.path().join("endless.pdf"))));
+        let pid = helper_of(&pdf);
 
-        let (_dir, next) = file("next.pdf", &build_pdf(&lease_lines(2, &[])));
+        let next = build_pdf(&lease_lines(2, &[]));
         let limits = Limits { time: Duration::from_secs(5), ..LIMITS };
         let second = thread::spawn({
             let next = next.clone();
-            move || read_within(&limits, &next, &AtomicBool::new(false))
+            move || read_within(&limits, next, &AtomicBool::new(false))
         });
         // Longer than its limit: the wait does not count.
         thread::sleep(Duration::from_secs(6));
@@ -285,10 +266,9 @@ mod on_unix {
 
     #[test]
     fn the_helper_ends_when_the_app_is_killed() {
-        let (_dir, path) = endless();
         let mut app = Command::new(std::env::current_exe().unwrap())
             .args(only("an_app_that_reads"))
-            .arg(&path)
+            .arg("read")
             .stdout(Stdio::null())
             .spawn()
             .unwrap();

@@ -19,10 +19,15 @@ pub async fn upload_document(
 /// Read a document's PDF and store its text, real page count, status and pages together. The
 /// database lock is not held while the PDF is read. A PDF that makes the PDF library panic ends as
 /// status "error" with a clear message; the read runs on a blocking thread. (A file that makes the
-/// library recurse until the process aborts, or never finishes, is not covered.)
+/// library recurse until the process aborts, or never finishes, is not covered.) So does a file that
+/// is not the one that was uploaded: its text would look like that of this contract.
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
-    let result = pdf::read_blocking(store::pdf_of(db, &doc)).await;
+
+    let result = match store::pdf_of(db, &doc) {
+        Ok(pdf) => pdf::read_blocking(pdf).await,
+        Err(e) => Err(e),
+    };
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
@@ -40,8 +45,15 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
 
 /// Open a document. One saved by an older build gets its pages now, but a failure to fill them in
 /// is logged (the kind of error and the document id, never the file path) and never stops the
-/// document from opening.
+/// document from opening. One that was never read to the end, because the app was closed meanwhile, is
+/// read now.
 pub async fn open_document(db: &Database, document_id: &str) -> AppResult<Document> {
+    let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
+    if doc.raw_text.is_none() && doc.processing_status == "pending" {
+        if let Err(e) = extract_text_for(db, document_id).await {
+            log::warn!("document {document_id}: still without text ({})", pages::error_kind(&e));
+        }
+    }
     if let Err(e) = pages::ensure(db, document_id).await {
         log::warn!("pages: document {document_id}: not stored ({})", pages::error_kind(&e));
     }
@@ -155,6 +167,32 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_that_is_not_the_uploaded_one_gives_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("Mine", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let [changed, moved, no_hash] = [0, 1, 2].map(|_| add_document(&db, &path));
+        std::fs::write(&path, build_pdf(&[lines("Another", 2)])).unwrap();
+        let elsewhere = dir.path().join("elsewhere.pdf");
+        std::fs::write(&elsewhere, build_pdf(&[lines("Another", 3)])).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE documents SET stored_path = ?1 WHERE id = ?2", [elsewhere.to_str().unwrap(), &moved]).unwrap();
+            // No version has stored such a row, but nobody could tell what its file is.
+            conn.execute("UPDATE documents SET file_hash = '' WHERE id = ?1", [&no_hash]).unwrap();
+        }
+        for id in [changed, moved, no_hash] {
+            let error = tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap_err().to_string();
+            assert!(error.contains("not the one that was uploaded"), "{error}");
+            let conn = db.conn.lock().unwrap();
+            let doc = documents::get_by_id(&conn, &id).unwrap();
+            assert_eq!((doc.processing_status.as_str(), doc.raw_text), ("error", None));
+            assert!(pages::list(&conn, &id).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn a_pdf_that_crashes_the_reader_ends_as_an_error_status_and_the_app_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bad.pdf");
@@ -172,6 +210,25 @@ mod tests {
         assert_eq!(doc.processing_status, "error");
         assert!(doc.error_message.unwrap().contains("crashed"));
         assert!(doc.raw_text.is_none());
+    }
+
+    #[test]
+    fn opening_a_document_that_was_never_read_reads_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let [good, gone] = [0, 1].map(|_| add_document(&db, &path));
+        let open = |id: &str| tauri::async_runtime::block_on(open_document(&db, id)).unwrap();
+        assert!(open(&good).raw_text.unwrap().contains("A line 1"));
+        let kept = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let doc = open(&gone);
+        assert_eq!(doc.processing_status, "error");
+        assert!(doc.error_message.unwrap().contains("is gone"));
+        // A failure is an answer. It is not tried again at every opening.
+        std::fs::write(&path, kept).unwrap();
+        assert!(open(&gone).raw_text.is_none());
     }
 
     #[test]

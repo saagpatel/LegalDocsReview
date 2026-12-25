@@ -47,7 +47,7 @@ pub fn open(app_data: &Path) -> Result<Database, Refused> {
     Ok(Database::open(lock(app_data)?)?)
 }
 
-fn lock(app_data: &Path) -> Result<InUse, Refused> {
+pub(crate) fn lock(app_data: &Path) -> Result<InUse, Refused> {
     let folder = DataFolder::open(app_data)?;
     let file = folder.open_or_create("in-use.lock")?;
     // A copy that was just closed can take a moment to end.
@@ -203,7 +203,8 @@ mod tests {
             for target in [copy.join(name), dir.path().join("nothing there")] {
                 let is_there = target.exists();
                 symlink(&target, &own).unwrap();
-                assert!(matches!(open(&first), Err(Refused::Failed(_))), "{name}");
+                let refused = open(&first).err().unwrap().to_string();
+                assert!(refused.contains(&format!("{name} is a link")), "{refused}");
                 assert_eq!(target.exists(), is_there, "{name}");
                 fs::remove_file(&own).unwrap();
             }
