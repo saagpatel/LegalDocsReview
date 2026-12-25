@@ -99,8 +99,10 @@ pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
 ) -> AppResult<Option<String>> {
-    let conn = db.conn.lock().expect("db lock poisoned");
-    store::delete(&conn, &document_id)
+    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id)?;
+    // A disk that does not answer must not stop everything else that needs the database.
+    let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
+    Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))
 }
 
 #[tauri::command]

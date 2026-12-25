@@ -80,46 +80,65 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
     Ok(saved)
 }
 
-/// Deletes a document, and then its stored file. Returns a sentence for the person when that file was
-/// not there or is still there. The row is gone for good before the file is touched, so no error and
-/// no crash can leave a document without its file.
-pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
+/// The stored file of a document that is deleted already, and those of all others at that moment.
+pub struct Leftover {
+    stored: String,
+    others: Vec<String>,
+}
+
+/// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
+/// crash can leave a document without its file.
+pub fn forget(conn: &Connection, id: &str) -> AppResult<Leftover> {
     let stored = documents::get_by_id(conn, id)?.stored_path;
     let tx = conn.unchecked_transaction()?;
     let others = documents::other_stored_paths(&tx, id)?;
     documents::delete(&tx, id)?;
     tx.commit()?;
-    if stored.is_empty() {
-        return Ok(None);
+    Ok(Leftover { stored, others })
+}
+
+impl Leftover {
+    /// Removes the file, unless another document may need it. Returns a sentence for the person when it
+    /// was not there or is still there. It can wait for a slow disk, so do not hold the database here.
+    pub fn clean_up(self) -> Option<String> {
+        if self.stored.is_empty() {
+            return None;
+        }
+        remove_unless_used(&self.stored, &self.others)
+            .unwrap_or_else(|error| Some(format!("Its file could not be removed ({error}). It is still there: {}", self.stored)))
     }
-    Ok(remove_unless_used(&stored, &others)
-        .unwrap_or_else(|error| Some(format!("Its file could not be removed ({error}). It is still there: {stored}"))))
 }
 
 /// Earlier versions kept one file for a contract that was uploaded twice, and a person may have put
 /// links into the folder. So as long as another document reaches the same file, however it does,
-/// nothing on the disk is touched. The same if nobody can tell now where another one leads.
+/// nothing on the disk is touched. The same if nobody can tell now where another one leads. The app
+/// stores plain files only, so it removes nothing else: a way to other files may lead through a link.
 fn remove_unless_used(path: &str, others: &[String]) -> io::Result<Option<String>> {
     let stored = Path::new(path);
-    let Some(file) = which_file(stored)? else {
-        return Ok(Some(format!("Its file was not found: {path}. If it is on a disk that is not connected, it is still there.")));
+    let entry = match fs::symlink_metadata(stored) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(Some(format!("Its file was not found: {path}. If it is on a disk that is not connected, it is still there.")));
+        }
+        entry => entry?,
     };
+    let file = which_file(stored)?;
     let mut unsure = None;
     for other in others.iter().filter(|other| !other.is_empty()) {
         match which_file(Path::new(other)) {
-            Ok(Some(same)) if same == file => return Ok(Some("Its file was kept, because another document uses it.".into())),
+            Ok(Some(same)) if Some(&same) == file.as_ref() => return Ok(Some("Its file was kept, because another document uses it.".into())),
             Ok(Some(_)) => {}
             _ if is_gone(Path::new(other), stored) => {}
             _ => unsure = Some(other),
         }
     }
+    if !entry.is_file() {
+        return Ok(Some(format!("Nothing was removed, because there is a link or a folder in place of its file. What it leads to is still there: {path}")));
+    }
     if let Some(other) = unsure {
         return Ok(Some(format!("Its file was kept: {path}. Another document may need it, because the file of that one cannot be reached now: {other}")));
     }
-    let entry = fs::symlink_metadata(stored)?;
     remove_file(stored)?;
-    let has_another_name = entry.is_symlink() || names_of(&entry) > 1;
-    Ok(has_another_name.then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
+    Ok((names_of(&entry) > 1).then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
 }
 
 /// Whether another document plainly has no file: nothing is at its path, not even a link that leads
@@ -382,6 +401,10 @@ mod tests {
         assert!(error.contains(&doc.stored_path), "{error}");
     }
 
+    fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
+        Ok(forget(conn, id)?.clean_up())
+    }
+
     const KEPT: Option<&str> = Some("Its file was kept, because another document uses it.");
 
     fn old_row(conn: &Connection, stored_path: &str) -> Document {
@@ -440,7 +463,7 @@ mod tests {
                 assert_eq!(text(last), "a contract", "{way}");
                 let note = delete(&conn, &last.id).unwrap();
                 let left = file.exists();
-                assert_eq!(note.is_some_and(|n| n.contains("still there under another name")), left || other.exists(), "{way}, {file_goes_first}");
+                assert_eq!(note.is_some_and(|n| n.contains("still there")), left || other.exists(), "{way}, {file_goes_first}");
             }
         }
     }
@@ -506,6 +529,24 @@ mod tests {
             assert_eq!(delete(&conn, &second.id).unwrap(), None);
             assert!(app.files().is_empty());
         }
+    }
+
+    /// Another document may be reached through a link that stands in place of a file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_is_no_file_to_remove() {
+        let app = app();
+        let folder = app.dir.path().join("folder");
+        fs::create_dir_all(&app.docs).unwrap();
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("lease.pdf"), "a contract").unwrap();
+        let link = app.docs.join("old.pdf");
+        std::os::unix::fs::symlink(&folder, &link).unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        let old = old_row(&conn, &link.to_string_lossy());
+        let current = old_row(&conn, &link.join("lease.pdf").to_string_lossy());
+        assert!(delete(&conn, &old.id).unwrap().unwrap().contains("Nothing was removed"));
+        assert_eq!(text(&current), "a contract");
     }
 
     #[test]
@@ -588,7 +629,7 @@ mod tests {
             assert!(note.contains("was kept") && note.contains(&second.stored_path), "{way}: {note}");
             assert_eq!(text(&second), "a contract", "{way}");
             let left = delete(&conn, &second.id).unwrap().unwrap();
-            assert!(left.contains("still there under another name"), "{way}: {left}");
+            assert!(left.contains("still there") && stored.exists(), "{way}: {left}");
         }
     }
 
