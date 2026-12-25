@@ -215,6 +215,12 @@ fn build_report_content(
         )),
         Some(_) => {}
     }
+    // The check has become stricter since some scores were made.
+    if left_out_of_score.is_some_and(|n| n as usize != left_out_clauses) {
+        content.push_str(&format!(
+            "Now {left_out_clauses} clause(s) are not confirmed. The check of the quotes has changed since this score was made, so the score and its flags may count some of them. Run the analysis again for a new one.\n\n"
+        ));
+    }
 
     if !risk.flags.is_empty() {
         content.push_str("Risk Flags:\n");
@@ -446,5 +452,9 @@ mod tests {
         assert!(report.contains("This score was made before quotes were checked") && report.contains("The summary leaves out 1"), "{report}");
         let clean = report_with(&[("Pets", "No pets are allowed.")], Some(0)).await;
         assert!(!clean.contains("Not confirmed") && !clean.contains("before quotes were checked"), "{clean}");
+        assert!(!clean.contains("has changed since"), "{clean}");
+        // The score counted a clause that is not confirmed today.
+        let old = report_with(&[("Pets", "No pets are allowed."), ("Moon", "The Tenant shall insure the moon.")], Some(0)).await;
+        assert!(old.contains("Now 1 clause(s) are not confirmed. The check of the quotes has changed since"), "{old}");
     }
 }

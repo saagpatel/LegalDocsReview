@@ -14,6 +14,8 @@ import ContractReader from "./ContractReader";
 interface ClauseReviewProps {
   clauses: ExtractedClause[];
   extractionId: string | null;
+  /** Told how many clauses are not confirmed, once that is known. */
+  onChecked?: (unconfirmed: number) => void;
 }
 
 /**
@@ -25,7 +27,7 @@ function ClauseReview(props: ClauseReviewProps) {
   return <Review key={props.extractionId} {...props} />;
 }
 
-function Review({ clauses, extractionId }: ClauseReviewProps) {
+function Review({ clauses, extractionId, onChecked }: ClauseReviewProps) {
   const [result, setResult] = useState<ClauseChecks | null>(null);
   const [failed, setFailed] = useState(false);
   // `turn` grows with every request, so asking for the same clause again scrolls back to it.
@@ -66,6 +68,10 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
   const confirmed = checks?.filter((c) => c.state === "found").length ?? 0;
   const shownCheck = shown ? checks?.[shown.index] : undefined;
   const mismatch = result !== null && !checks;
+  const unconfirmed = checks && clauses.length - confirmed;
+  useEffect(() => {
+    if (unconfirmed !== undefined) onChecked?.(unconfirmed);
+  }, [unconfirmed, onChecked]);
 
   const line = checks
     ? `${confirmed} of ${clauses.length} quotes confirmed in the contract, ${clauses.length - confirmed} not confirmed.`

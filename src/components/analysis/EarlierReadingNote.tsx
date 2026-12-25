@@ -3,12 +3,14 @@ import { History } from "lucide-react";
 /**
  * Shown above a risk result that was made from another reading than the clauses on screen, for
  * example when a new analysis failed at the risk step. With `unchecked`: above a score that was made
- * before quotes were checked.
+ * before quotes were checked, or when they were checked by other rules than today.
  */
-function EarlierReadingNote({ unchecked }: { unchecked?: boolean }) {
+function EarlierReadingNote({ unchecked }: { unchecked?: "all" | "some" }) {
   const [title, text] = unchecked
     ? [
-        "Quotes not checked for this score.",
+        unchecked === "all"
+          ? "Quotes not checked for this score."
+          : "Quotes checked by other rules for this score.",
         "It was made by an older version and may count clauses that are not confirmed. Run the analysis again for a new one.",
       ]
     : [
