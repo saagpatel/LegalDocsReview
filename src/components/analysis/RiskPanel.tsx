@@ -99,7 +99,7 @@ export default function RiskPanel({
 }: RiskPanelProps) {
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-6">
-      <div className="flex items-center justify-between mb-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
         <h2 className="font-semibold">Risk Assessment</h2>
         <span
           className={`text-xs px-2 py-1 rounded-full ${RISK_LEVEL_BG[level]}`}

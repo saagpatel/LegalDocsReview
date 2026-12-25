@@ -102,6 +102,7 @@ const SCREENS: [
   ["Dashboard, empty", "/", "No documents yet", undefined, { list_documents: [] }],
   ["Dashboard, waiting", "/", "Loading documents", undefined, { list_documents: never }],
   ["Dashboard, error", "/", /^Failed to load/, undefined, { list_documents: failed }],
+  ["Dashboard, baselines", "/", "Show fewer", () => press(/^Show all/), { list_documents: Array.from({ length: 6 }, (_, n) => ({ ...doc, id: `b${n}`, is_baseline: true })) }],
   ["Upload", "/upload", "Select a PDF"],
   ["Upload, chosen", "/upload", "A PDF is selected", () => press("Select a PDF")],
   ["Upload, busy", "/upload", /^Uploading/, uploadFile, { upload_document: never }],

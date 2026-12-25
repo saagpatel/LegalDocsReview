@@ -107,6 +107,12 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
 
+        -- Contracts marked as the standard that others are compared with.
+        CREATE TABLE IF NOT EXISTS document_baselines (
+            document_id TEXT PRIMARY KEY,
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_extractions_document ON extractions(document_id);
         CREATE INDEX IF NOT EXISTS idx_risk_document ON risk_assessments(document_id);
         CREATE INDEX IF NOT EXISTS idx_comparisons_doc_a ON comparisons(document_a_id);
