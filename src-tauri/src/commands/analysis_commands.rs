@@ -78,6 +78,14 @@ pub async fn get_risk_assessments(
     risk_assessments::get_by_document(&conn, &document_id)
 }
 
+#[tauri::command]
+pub async fn get_clause_checks(
+    db: State<'_, Database>,
+    extraction_id: String,
+) -> AppResult<analysis::ClauseChecks> {
+    analysis::clause_checks(&db, &extraction_id).await
+}
+
 #[derive(serde::Serialize)]
 pub struct AnalysisResult {
     pub extraction_id: String,

@@ -3,6 +3,7 @@
 pub(crate) mod contracts;
 pub(crate) mod mock_ollama;
 pub(crate) mod pdfgen;
+pub(crate) mod synth;
 
 use crate::db::{documents, pages, Database};
 
