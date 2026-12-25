@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import toast from "react-hot-toast";
+import toast, { type Toast } from "react-hot-toast";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
 import ReviewDetail from "./ReviewDetail";
 
 vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn() },
+  default: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 const clauses = (title: string) => ({
@@ -78,12 +78,25 @@ it("says when a deleted document's file was not found", async () => {
       </Routes>
     </MemoryRouter>,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-  await vi.waitFor(() =>
-    expect(toast.success).toHaveBeenCalledWith(
-      "Document deleted. Its file was not found: /data/documents/gone.pdf.",
-    ),
-  );
+  const button = await screen.findByRole("button", { name: "Delete" });
+  act(() => {
+    button.click();
+    button.click();
+  });
+  expect(button).toBeDisabled();
+  await screen.findByText("Home");
+  const deletes = invoke.mock.calls.filter(([c]) => c === "delete_document");
+  expect(deletes).toHaveLength(1);
+  // It stays until somebody closes it, because nothing else says where the file is.
+  const [message, options] = vi.mocked(toast.success).mock.lastCall!;
+  expect(options).toEqual({ duration: Infinity });
+  const said = message as (shown: Toast) => React.ReactElement;
+  render(said({ id: "t1" } as Toast));
+  expect(
+    screen.getByText(/Document deleted. Its file was not found: .data/),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(toast.dismiss).toHaveBeenCalledWith("t1");
 });
 
 it("starts one analysis for a double click", async () => {

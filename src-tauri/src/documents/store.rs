@@ -132,12 +132,16 @@ fn remove_unless_used(path: &str, others: &[String]) -> io::Result<Option<String
         }
     }
     if !entry.is_file() {
-        return Ok(Some(format!("Nothing was removed, because there is a link or a folder in place of its file. What it leads to is still there: {path}")));
+        return Ok(Some(format!("Only the document was removed, because there is a link or a folder in place of its file: {path}")));
     }
     if let Some(other) = unsure {
         return Ok(Some(format!("Its file was kept: {path}. Another document may need it, because the file of that one cannot be reached now: {other}")));
     }
-    remove_file(stored)?;
+    match remove_file(stored) {
+        // Another delete that ran at the same time was faster.
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        removed => removed?,
+    }
     Ok((names_of(&entry) > 1).then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
 }
 
@@ -463,7 +467,7 @@ mod tests {
                 assert_eq!(text(last), "a contract", "{way}");
                 let note = delete(&conn, &last.id).unwrap();
                 let left = file.exists();
-                assert_eq!(note.is_some_and(|n| n.contains("still there")), left || other.exists(), "{way}, {file_goes_first}");
+                assert_eq!(note.is_some(), left || other.exists(), "{way}, {file_goes_first}: {note:?}");
             }
         }
     }
@@ -545,7 +549,7 @@ mod tests {
         let conn = app.db.conn.lock().unwrap();
         let old = old_row(&conn, &link.to_string_lossy());
         let current = old_row(&conn, &link.join("lease.pdf").to_string_lossy());
-        assert!(delete(&conn, &old.id).unwrap().unwrap().contains("Nothing was removed"));
+        assert!(delete(&conn, &old.id).unwrap().unwrap().contains("Only the document was removed"));
         assert_eq!(text(&current), "a contract");
     }
 
@@ -629,7 +633,7 @@ mod tests {
             assert!(note.contains("was kept") && note.contains(&second.stored_path), "{way}: {note}");
             assert_eq!(text(&second), "a contract", "{way}");
             let left = delete(&conn, &second.id).unwrap().unwrap();
-            assert!(left.contains("still there") && stored.exists(), "{way}: {left}");
+            assert!(left.contains("in place of its file") && stored.exists(), "{way}: {left}");
         }
     }
 
