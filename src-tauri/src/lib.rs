@@ -7,13 +7,13 @@ mod quote_match;
 mod analysis;
 mod commands;
 mod navigation;
+mod only_one;
 #[cfg(test)]
 mod testsupport;
 
 pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
-
-use db::Database;
+use tauri_plugin_dialog::DialogExt;
 
 use commands::document_commands::*;
 use commands::settings_commands::*;
@@ -38,15 +38,22 @@ pub fn run() {
 
             let app_data = app.handle().path().app_data_dir()
                 .expect("failed to get app data dir");
-            std::fs::create_dir_all(&app_data)
-                .expect("failed to create app data directory");
-
-            let db_path = app_data.join("legal_docs_review.db");
-            let database = Database::new(&db_path)
-                .expect("failed to initialize database");
-
+            let (in_use, database) = match only_one::open(&app_data) {
+                Ok(opened) => opened,
+                Err(refused) => {
+                    let app = app.handle().clone();
+                    app.dialog().message(refused.to_string()).title("LegalDocs").show(move |_| app.exit(1));
+                    return Ok(());
+                }
+            };
+            app.manage(in_use);
             app.manage(database);
 
+            // Only now, so that a copy that does not start shows no window, and no page asks for data
+            // before there is any.
+            for window in &app.config().app.windows {
+                tauri::WebviewWindowBuilder::from_config(app, window)?.build()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
