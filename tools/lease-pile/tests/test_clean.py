@@ -206,6 +206,27 @@ class NothingIsLost(unittest.TestCase):
         }.items():
             self.assertEqual(paragraphs(f"<p>{page}</p>"), [wanted])
 
+    def test_a_number_is_only_torn_where_the_look_changes(self) -> None:
+        for page, wanted in {
+            '<font size=2>$4,</font><span style="font-size:10pt">500</span>': "$4,500",
+            '<span style="font-size:10pt">$4,<span style="font-size:13.33px">5</span><span style="font-size:1em">0</span><span style="font-size:100%">0</span></span>': "$4,500",
+            '<span style="font-size:10pt">$500<span style="font-size:7.5pt">1</span></span>': "$500 1",
+            '<font size="-1">$4</font><font size=2>50</font>': "$450",
+            '$500<span style="font-size:80%">1</span>': "$500 1",
+            '$500<span style="font-size:calc(1px)">1</span>': "$500 1",
+            '<sup><span style="vertical-align:baseline">1</span></sup>2': "1 2",
+            '$4<sup><span style="position:relative;top:4pt">50</span></sup>': "$450",
+            '$4<span style="top:-3pt"><span style="top:4px">50</span></span>': "$450",
+            '$4<span style="top:3pt;vertical-align:3pt">50</span>': "$450",
+            '$4<span style="top:-0pt; bottom:9pt">50</span>': "$450",
+            '$500<span style="vertical-align:text-top">1</span>': "$500 1",
+            '$4<span style="margin-left:-2pt">50</span>': "$450",
+            '$4<span style="margin:5pt 0">50</span>': "$450",
+            '$4<span style="margin-right:-9pt;padding-right:9pt">50</span>0': "$4500",
+            '3.1<span style="margin-left:-9pt;padding-left:36pt">10 days</span>': "3.1 10 days",
+        }.items():
+            self.assertEqual(paragraphs(f"<p>{page}</p>"), [wanted], page)
+
     def test_a_page_without_text_is_an_error(self) -> None:
         for page in ("<title>Lease", "<style>p {}<p>Lease</p>", "<img src=scan.gif>"):
             with self.assertRaises(ValueError):

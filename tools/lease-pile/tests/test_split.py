@@ -113,10 +113,15 @@ class WhereTheLeaseEnds(unittest.TestCase):
     def test_exhibits_behind_the_lease_stay_out(self) -> None:
         for heading in (
             SIGNED, "EXECUTED by Landlord and Tenant.", "RULES AND REGULATIONS", "Building Rules & Regulations", "Signature Page to Lease",
-            "SIGNATURES", "Exhibit C", 'EXHIBIT "C-1" - House Rules', "Schedule 2", "Annex IV", "Appendix A", "Rider 1", "Attachment B: Rules",
+            "SIGNATURES", "Exhibit C", 'EXHIBIT "C-1" - House Rules', "WORK LETTER", "Guaranty of Lease", "Schedule 2", "Annex IV", "Appendix A", "Rider 1", "Attachment B: Rules",
         ):  # fmt: skip
             with self.subTest(heading=heading):
                 self.only_the_lease([*body(range(1, 23)), heading, *body(range(1, 41), HOUSE)])
+
+    def test_signatures_without_any_words_in_front(self) -> None:
+        self.only_the_lease([*body(range(1, 23)), "LANDLORD:", "SAMPLE HOLDINGS", "By: ____", "Name:", *body(range(1, 9), HOUSE)])
+        notices = [*body(range(1, 22)), f"22. {topic(22)}. To these addresses:", "Landlord:", "1 Main Street", "Tenant:", "2 Main Street"]
+        self.assertTrue(split(notices)[-1].text.endswith("2 Main Street"), "an address is no signature")
 
     def test_a_short_lease_is_not_replaced_by_its_rules(self) -> None:
         self.only_the_lease([*body(range(1, 15)), SIGNED, "Exhibit C", *body(range(1, 41), HOUSE)], last=14)
@@ -322,7 +327,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
     def test_other_signs_that_something_is_wrong(self) -> None:
         rules = [f"{n}. {topic(n)}. {HOUSE}" for n in range(1, 26)]
         for lines, doubt in (
-            ([*body(range(1, 21)), "LANDLORD:", "WORK LETTER", *rules], "clause 20 holds 20 numbers, perhaps an exhibit"),
+            ([*body(range(1, 21)), "LANDLORD:", "MOVE-IN SHEET", *rules], "clause 20 holds 20 numbers, perhaps an exhibit"),
             ([*body(range(1, 14)), "14-18. Intentionally omitted.", *body(range(19, 23))], "19 in clause 13 belongs to no list"),
             ([f"1.1 Use. {LONG}", f"1.4 Rent. {LONG}", f"1.9 Term. {LONG}"], "1.9 opens no clause"),
             (["I. Use", LONG, "II. Term", LONG], "no numbers"),
@@ -333,6 +338,21 @@ class WhatDoesNotAddUp(unittest.TestCase):
         ):  # fmt: skip
             with self.subTest(doubt=doubt):
                 self.assertIn(doubt, splitting.split(lines).doubts)
+        summary = [f"{n}. Item. {HOUSE}" for n in range(1, 7)]
+        for lines, doubt in (
+            ([*(f"{n}. {topic(n)}" for n in range(1, 8)), "1. in writing,", f"2. with a plan. {LONG}", *body(range(1, 22))], "numbered text stands in front of the first clause"),
+            ([*(f"{n}. {topic(n)}" for n in range(1, 8)), "1. in writing,", "2.", f"with a plan. {LONG}", *body(range(1, 22))], "numbered text stands in front of the first clause"),
+            ([*summary, *body(range(1, 23))], "the numbers in clause 6 start again and go on as the lease does"),
+            ([*(line.replace(".", ")", 1) for line in summary), *body(range(7, 23))], "the clauses are numbered in two ways"),
+            ([*body(range(1, 4)), *(f"{n}. item;" for n in range(1, 7)), *body(range(8, 23))], "clause 4 may belong to the list in front of it"),
+            ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", f"4. Added. {LONG}", *body(range(4, 23))], "4 stands twice in a row"),
+            ([*summary, "MOVE-IN SHEET", *body(range(1, 5)), *body(range(1, 9)), *body(range(7, 23))], "numbered texts, perhaps the lease itself"),
+        ):  # fmt: skip
+            with self.subTest(doubt=doubt):
+                self.assertIn(doubt, "; ".join(splitting.split(lines).doubts))
+        points = [f"{n}. Point. {LONG}" for n in range(1, 6)]
+        for lines in ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", *body(range(4, 23))], [*body(range(1, 10)), *points, *body(range(10, 23))]):
+            self.assertEqual(splitting.split(lines).doubts, [], "an ordinary list is no reason to doubt")
         many = splitting.split([*body(range(1, 6)), *(f"{n % 3 + 1}. x" for n in range(4000))])
         self.assertIn("only the first 3000 numbers were read", many.doubts)
         self.assertEqual(splitting.split([*body(range(1, 4)), f"Section 9 of this Lease applies. {LONG}", *body(range(4, 8))]).doubts, [])

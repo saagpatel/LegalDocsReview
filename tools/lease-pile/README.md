@@ -13,6 +13,8 @@ those in than lose an amount, but it has limits:
 - An empty table cell leaves no trace, so a row can look as if it had one column less.
 - Text that a style hides or strikes out is kept like any other. List numbers that a style
   sheet changes are not seen.
+- An amount typed in two pieces is read as one when both look the same on paper, whatever units
+  their styles use. A size or height that only a style sheet sets is not seen.
 - Files that are neither UTF-8 nor Windows-1252 come out garbled.
 
 `lease_pile/split.py` cuts the paragraphs of a lease at its own clause numbers, with plain
@@ -34,3 +36,12 @@ uv run python -m unittest
 
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
+
+Two longer counts run by hand. They make odd but plausible leases and amounts, know the truth
+about each, and print how many came out wrong. For leases, the number that matters is "wrong
+without a doubt".
+
+```bash
+uv run python -m tests.odd --count 2000 --seed 1
+uv run python -m tests.odd_styles --count 2000 --seed 1
+```
