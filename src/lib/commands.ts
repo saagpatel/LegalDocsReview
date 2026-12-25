@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ClauseChecks,
   Document,
   DocumentStats,
   Extraction,
@@ -72,6 +73,12 @@ export async function getRiskAssessments(
   documentId: string,
 ): Promise<RiskAssessment[]> {
   return invoke<RiskAssessment[]>("get_risk_assessments", { documentId });
+}
+
+export async function getClauseChecks(
+  extractionId: string,
+): Promise<ClauseChecks> {
+  return invoke<ClauseChecks>("get_clause_checks", { extractionId });
 }
 
 // Comparison

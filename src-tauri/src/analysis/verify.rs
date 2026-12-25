@@ -1,11 +1,50 @@
 //! Checking the quote of every extracted clause against the contract's own pages.
 
+use serde::Serialize;
+
 use crate::ai::{ExtractedClause, ExtractionResponse};
 use crate::analysis::reading::ReadPage;
 use crate::quote_match::{Contract, Lookup, PageText};
 
 pub fn is_confirmed(check: &Lookup) -> bool {
     matches!(check, Lookup::Found(_))
+}
+
+/// A byte range in the stored text of one page. Page 0: text without pages.
+#[derive(Serialize)]
+pub struct QuoteSpan {
+    pub page: u32,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A lookup as the screen gets it. `state` is "found", "too_short" or "missing".
+#[derive(Serialize)]
+pub struct ShownCheck {
+    pub state: &'static str,
+    pub spans: Vec<QuoteSpan>,
+    pub several: bool,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub skipped: Vec<String>,
+}
+
+impl From<Lookup> for ShownCheck {
+    fn from(check: Lookup) -> Self {
+        let nowhere = |state| ShownCheck { state, spans: vec![], several: false, before: None, after: None, skipped: vec![] };
+        match check {
+            Lookup::TooShort => nowhere("too_short"),
+            Lookup::Missing => nowhere("missing"),
+            Lookup::Found(place) => ShownCheck {
+                state: "found",
+                spans: place.spans.iter().map(|s| QuoteSpan { page: s.page, start: s.start, end: s.end }).collect(),
+                several: place.several,
+                before: place.before,
+                after: place.after,
+                skipped: place.skipped,
+            },
+        }
+    }
 }
 
 /// One answer per clause, in the same order. It is about words only: a true sentence under the
