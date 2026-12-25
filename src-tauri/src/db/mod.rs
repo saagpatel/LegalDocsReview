@@ -85,7 +85,7 @@ fn path_of(_conn: &Connection) -> PathBuf {
 
 /// Whether the path still leads to the open folder, and SQLite has opened the database in it. It does
 /// not notice another disk that is mounted there only for the moment of the opening, if the two files
-/// have the same number.
+/// have the same number, nor that the database is also that of another folder with a lock of its own.
 pub fn is_in_place(folder: &DataFolder, conn: &Connection) -> AppResult<bool> {
     Ok(folder.is_in_place()? && folder.has(FILE, &path_of(conn))? && !has_moved(conn)?)
 }
@@ -101,7 +101,7 @@ impl Database {
                 return Self::start(conn, Some(in_use));
             }
         }
-        Err(AppError::Validation("The data folder was moved while the app started. Please open the app again.".into()))
+        Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
     }
 
     #[cfg(test)]

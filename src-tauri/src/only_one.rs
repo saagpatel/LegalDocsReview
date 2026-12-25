@@ -51,12 +51,15 @@ pub fn open(app_data: &Path) -> Result<Database, Refused> {
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
-    let folder = DataFolder::open(app_data)?;
+    let mut folder = DataFolder::open(app_data)?;
     let file = folder.open_or_create(LOCK)?;
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
-            Ok(()) => return Ok(InUse { _lock: file, folder }),
+            Ok(()) => {
+                folder.is_locked_by(LOCK, &file)?;
+                return Ok(InUse { _lock: file, folder });
+            }
             Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
@@ -217,6 +220,30 @@ mod tests {
             assert_eq!(fs::read_dir(&first).unwrap().count() == 0, follows);
             assert_eq!(status(&in_folder(&copy)), "analyzing");
         }
+    }
+
+    /// Another copy of the app would lock the new file, and both would run.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_that_was_removed_or_exchanged_stops_the_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCK);
+        for is_exchanged in [false, true] {
+            let in_use = lock(dir.path()).unwrap();
+            fs::remove_file(&path).unwrap();
+            if is_exchanged {
+                fs::write(&path, "").unwrap();
+            }
+            assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"), "{is_exchanged}");
+            assert!(!has_database(dir.path()));
+        }
+        // A new one has the rights of any new file, so that a group can share the folder.
+        let rights = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+        let usual = rights(&path);
+        fs::remove_file(&path).unwrap();
+        drop(open(dir.path()).unwrap());
+        assert_eq!(rights(&path), usual);
     }
 
     /// Each time SQLite opens the database while another folder is there.

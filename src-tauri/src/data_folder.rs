@@ -15,6 +15,9 @@ pub struct DataFolder {
     given: PathBuf,
     #[cfg(unix)]
     open: File,
+    /// The lock that the app holds in it: the name, the disk and the number of the file.
+    #[cfg(unix)]
+    lock: Option<(&'static str, u64, u64)>,
 }
 
 #[cfg(unix)]
@@ -29,10 +32,9 @@ mod unix {
     }
 
     /// Opens an entry of an open folder. A link is refused, and nobody waits for a pipe.
-    fn open_in(folder: &File, name: &str, flags: libc::c_int) -> io::Result<File> {
+    fn open_in(folder: &File, name: &str, flags: libc::c_int, rights: libc::c_uint) -> io::Result<File> {
         let name = CString::new(name)?;
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let rights: libc::c_uint = 0o600;
         // SAFETY: the name lives through the call, and nobody else owns the new descriptor.
         Ok(unsafe { File::from_raw_fd(checked(libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, rights))?) })
     }
@@ -65,12 +67,19 @@ mod unix {
             let given = path.to_path_buf();
             let path = std::fs::canonicalize(path)?;
             let open = File::options().read(true).custom_flags(TO_WORK_IN | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path)?;
-            Ok(Self { path, given, open })
+            Ok(Self { path, given, open, lock: None })
+        }
+
+        /// From now on the folder is in its place only as long as this file has this name in it.
+        pub fn is_locked_by(&mut self, name: &'static str, file: &File) -> io::Result<()> {
+            let file = file.metadata()?;
+            self.lock = Some((name, file.dev(), file.ino()));
+            Ok(())
         }
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            let file = open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT).map_err(|error| {
+            let file = open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT, 0o666).map_err(|error| {
                 match look(&self.open, &CString::new(name).unwrap_or_default(), libc::AT_SYMLINK_NOFOLLOW) {
                     Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
                         io::Error::other(format!("{} is a link. The app needs the real file in its place.", self.path.join(name).display()))
@@ -81,7 +90,9 @@ mod unix {
             if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
         }
 
-        /// Whether both paths, the real one and the one that was given, still lead to the open folder.
+        /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
+        /// the lock is still in it. Without that file another copy of the app would make a new one.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
         pub fn is_in_place(&self) -> io::Result<bool> {
             let own = self.open.metadata()?;
             for path in [&self.path, &self.given] {
@@ -89,7 +100,9 @@ mod unix {
                     return Ok(false);
                 }
             }
-            Ok(true)
+            let Some((name, disk, number)) = self.lock else { return Ok(true) };
+            let now = look(&self.open, &CString::new(name)?, libc::AT_SYMLINK_NOFOLLOW);
+            unless_gone(now.map(|now| (now.st_dev as u64, now.st_ino as u64) == (disk, number)))
         }
 
         /// Whether the file at this path is the one that has this name in the open folder. It is not
@@ -109,6 +122,10 @@ mod unix {
 impl DataFolder {
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self { path: path.into() })
+    }
+
+    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
+        Ok(())
     }
 
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
