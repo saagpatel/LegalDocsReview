@@ -1,24 +1,52 @@
 mod risk_rules;
+pub(crate) mod reading;
+#[cfg(test)]
+mod reading_flow_tests;
 
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ai::{AiProvider, ContractType, ExtractionResponse};
-use crate::db::{Database, documents, extractions, risk_assessments};
+#[cfg(test)]
+use crate::ai::RiskFlag;
+use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
+
+/// Pages to read. Documents whose PDF is gone fall back to the whole text without page numbers.
+fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
+    let doc = documents::get_by_id(conn, document_id)?;
+    let stored = pages::ensure(conn, document_id)?;
+    let read_pages: Vec<reading::ReadPage> = if stored.is_empty() {
+        let text = doc.raw_text.ok_or_else(|| {
+            AppError::Validation("Document text not yet extracted".to_string())
+        })?;
+        vec![reading::ReadPage { number: 0, text }]
+    } else {
+        stored
+            .into_iter()
+            .map(|p| reading::ReadPage { number: p.page_number as u32, text: p.text })
+            .collect()
+    };
+    Ok((read_pages, doc.contract_type))
+}
 
 pub async fn run_extraction(
     db: &Database,
     provider: Arc<dyn AiProvider>,
     document_id: &str,
 ) -> AppResult<extractions::Extraction> {
-    let (raw_text, contract_type_str) = {
+    run_extraction_with(db, provider, document_id, reading::MAX_WINDOWS).await
+}
+
+pub async fn run_extraction_with(
+    db: &Database,
+    provider: Arc<dyn AiProvider>,
+    document_id: &str,
+    max_windows: usize,
+) -> AppResult<extractions::Extraction> {
+    let (read_pages, contract_type_str) = {
         let conn = db.conn.lock().expect("db lock poisoned");
-        let doc = documents::get_by_id(&conn, document_id)?;
-        let text = doc.raw_text.ok_or_else(|| {
-            AppError::Validation("Document text not yet extracted".to_string())
-        })?;
-        (text, doc.contract_type)
+        pages_to_read(&conn, document_id)?
     };
 
     let contract_type = contract_type_str
@@ -32,7 +60,7 @@ pub async fn run_extraction(
     }
 
     let start = Instant::now();
-    let extraction = provider.extract_clauses(&raw_text, &contract_type).await;
+    let extraction = reading::read_contract(&provider, &read_pages, &contract_type, max_windows).await;
     let elapsed_ms = start.elapsed().as_millis() as i64;
 
     match extraction {
@@ -81,10 +109,18 @@ pub async fn run_risk_assessment(
     let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
         .map_err(|e| AppError::AiProvider(format!("Failed to parse stored extraction: {e}")))?;
 
+    // Without a recorded full reading (a part reading, or a result from before coverage was
+    // recorded) nothing may be called missing.
+    let complete = extraction.coverage.as_ref().is_some_and(|c| c.complete);
+
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
 
+    if !complete {
+        risk_result.flags.retain(|f| !risk_rules::claims_missing(&f.description));
+    }
+
     // Apply rule-based risk checks
-    let rule_flags = risk_rules::apply_rules(&extraction, &contract_type);
+    let rule_flags = risk_rules::apply_rules(&extraction, &contract_type, complete);
     risk_result.flags.extend(rule_flags);
 
     // Recalculate score if rule-based flags bumped severity
