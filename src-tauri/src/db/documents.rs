@@ -145,7 +145,18 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// The stored files of every other document.
+pub fn other_stored_paths(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT stored_path FROM documents WHERE id <> ?1")?;
+    let paths = stmt.query_map(params![id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(paths)
+}
+
+/// Deletes a document with everything read from it. Foreign keys take most of it along. A
+/// comparison quotes both of its documents, so it goes with either one.
+/// Call it inside a transaction.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1", params![id])?;
     let rows = conn.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("Document {id} not found")));

@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{Manager, State};
 
@@ -33,6 +34,15 @@ fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
         }
         other => Err(AppError::Validation(format!("Unknown AI provider: {other}"))),
     }
+}
+
+pub(super) fn reports_dir(app_handle: &tauri::AppHandle) -> PathBuf {
+    app_handle.path().app_data_dir().expect("failed to get app data dir").join("reports")
+}
+
+/// The text file that goes with a saved report.
+pub(super) fn export_path(reports_dir: &Path, report_id: &str) -> PathBuf {
+    reports_dir.join(format!("report_{}.txt", &report_id[..8]))
 }
 
 #[tauri::command]
@@ -77,13 +87,9 @@ pub async fn generate_report(
     let report = reports::insert(&conn, &document_id, "full_analysis", &report_content, "text")?;
 
     // Also export as text file
-    let app_data = app_handle.path().app_data_dir()
-        .expect("failed to get app data dir");
-    let reports_dir = app_data.join("reports");
+    let reports_dir = reports_dir(&app_handle);
     std::fs::create_dir_all(&reports_dir)?;
-    let filename = format!("report_{}.txt", &report.id[..8]);
-    let export_path = reports_dir.join(&filename);
-    std::fs::write(&export_path, &report_content)?;
+    std::fs::write(export_path(&reports_dir, &report.id), &report_content)?;
 
     Ok(report)
 }

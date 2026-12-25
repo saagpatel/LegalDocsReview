@@ -16,6 +16,14 @@ use std::sync::Mutex;
 
 use crate::error::AppResult;
 
+/// Folds the write-ahead log into the database file and empties it, so that text deleted just now is
+/// not left in the log. The delete itself is done by then, so a failure is only logged.
+pub(crate) fn empty_log(conn: &Connection) {
+    if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
+        log::warn!("delete: the write-ahead log was not emptied: {e}");
+    }
+}
+
 pub struct Database {
     pub conn: Mutex<Connection>,
 }
@@ -23,7 +31,9 @@ pub struct Database {
 impl Database {
     pub fn new(path: &Path) -> AppResult<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        // secure_delete overwrites what is deleted. Without it, the text of a deleted contract
+        // stays readable in the database file until its space is used again.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
         };

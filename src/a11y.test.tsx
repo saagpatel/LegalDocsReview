@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import axe from "axe-core";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -13,6 +13,7 @@ vi.mock("react-hot-toast", () => ({
 const doc = {
   id: "d1",
   filename: "sample.pdf",
+  stored_path: "/app/3f_sample.pdf",
   file_hash: "3f1c9ab0",
   file_size: 48213,
   contract_type: "lease",
@@ -45,7 +46,15 @@ const comparison = {
 
 type Replies = Record<string, unknown>;
 const usual: Replies = {
-  list_documents: [doc, { ...doc, id: "d2", filename: "second.pdf" }],
+  list_documents: [
+    doc,
+    {
+      ...doc,
+      id: "d2",
+      filename: "second.pdf",
+      stored_path: "/app/second.pdf",
+    },
+  ],
   get_document: doc,
   get_document_stats: { total: 2, analyzed: 2, pending: 0, failed: 0 },
   get_extractions: [],
@@ -67,7 +76,7 @@ async function compare() {
 }
 async function uploadFile() {
   await press("Select a PDF");
-  await screen.findByText("Selected: lease.pdf");
+  await screen.findByText("A PDF is selected");
   await press(/^Upload & Extract/);
 }
 const never = new Promise(() => {});
@@ -87,7 +96,7 @@ const SCREENS: [
   ["Dashboard, waiting", "/", "Loading documents", undefined, { list_documents: never }],
   ["Dashboard, error", "/", /^Failed to load/, undefined, { list_documents: failed }],
   ["Upload", "/upload", "Select a PDF"],
-  ["Upload, chosen", "/upload", "Selected: lease.pdf", () => press("Select a PDF")],
+  ["Upload, chosen", "/upload", "A PDF is selected", () => press("Select a PDF")],
   ["Upload, busy", "/upload", /^Uploading/, uploadFile, { upload_document: never }],
   ["Document, not analyzed", "/documents/d1", "Extracted Text"],
   ["Document, busy", "/documents/d1", /^Analyzing the/, () => press(/^Run/), { analyze_document: never }],
@@ -95,12 +104,14 @@ const SCREENS: [
   ["Document, error", "/documents/d1", "It broke", undefined, { get_document: failed }],
   ["Document, analyzed", "/documents/d1", /^Read pages 1-2 of 3/, undefined, analyzed],
   ["Document, clause open", "/documents/d1", /From an earlier/, () => press(/^Rent/), analyzed],
+  ["Document, asked to delete", "/documents/d1", /^Delete “sample/, () => press("Delete")],
   ["Comparison", "/compare", "Document Comparison"],
   ["Comparison, busy", "/compare", /^Comparing the/, compare, { compare_documents: never }],
   ["Comparison, done", "/compare", "The rent goes up.", compare],
   ["Templates", "/templates", "Standard lease"],
   ["Templates, empty", "/templates", "No templates yet", undefined, { list_templates: [] }],
   ["Templates, new", "/templates", "Contract Text", () => press(/^New/)],
+  ["Template, asked to delete", "/templates", /^Delete “Standard/, () => press(/^Delete/)],
   ["Reports", "/reports/d1", "Report Preview"],
   ["Reports, empty", "/reports/d1", /^No reports/, undefined, { get_reports: [] }],
   ["Settings, Ollama", "/settings", "Ollama URL"],
@@ -111,6 +122,8 @@ const SCREENS: [
 function show(path: string, replies: Replies = {}) {
   const all: Replies = { ...usual, ...replies };
   invoke.mockImplementation(async (command: string) => {
+    // Answers take a moment, so that the page is drawn in between.
+    await new Promise((done) => setTimeout(done));
     if (all[command] === failed) throw new Error(failed.fails);
     return all[command] ?? null;
   });
@@ -197,6 +210,47 @@ it("keeps the keyboard in place when a file is chosen and removed", async () => 
   expect(select).toHaveFocus();
 });
 
+it("leaves the keyboard alone at the start and on a menu link", async () => {
+  show("/");
+  await screen.findByText("Recent Documents");
+  expect(document.body).toHaveFocus();
+  const link = screen.getByRole("link", { name: "Settings" });
+  link.focus();
+  fireEvent.click(link);
+  await screen.findByLabelText("Ollama URL");
+  expect(link).toHaveFocus();
+});
+
+it("speaks through one region that is there before, during and after", async () => {
+  let fail = (_: Error) => {};
+  const job = new Promise((_, reject) => (fail = reject));
+  job.catch(() => {});
+  show("/documents/d1", { analyze_document: job });
+  const run = await screen.findByRole("button", { name: /^Run/ });
+  const region = screen.getByTestId("status");
+  expect(region).toHaveAttribute("role", "status");
+  expect(region).toBeEmptyDOMElement();
+  run.focus();
+  fireEvent.click(run);
+  expect(region).toHaveTextContent("Analyzing the contract");
+  fail(new Error("It broke"));
+  // The page is read again, so its button is a new one.
+  await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+  expect(screen.getByTestId("status")).toBe(region);
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
+});
+
+it("goes on from the page after a template is created", async () => {
+  show("/templates");
+  await press("New Template");
+  await choose("Name", "Mine");
+  await choose("Contract Text", "Section 1.");
+  const create = screen.getByRole("button", { name: "Create Template" });
+  create.focus();
+  fireEvent.click(create);
+  await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+});
+
 it("goes on from the new page when the button that led to it is gone", async () => {
   show("/documents/d1");
   const back = await screen.findByRole("button", { name: /^Back/ });
@@ -204,4 +258,88 @@ it("goes on from the new page when the button that led to it is gone", async () 
   fireEvent.click(back);
   await screen.findByText("Recent Documents");
   expect(screen.getByRole("main")).toHaveFocus();
+});
+
+describe.each([
+  {
+    what: "document",
+    path: "/documents/d1",
+    button: "Delete",
+    command: ["delete_document", { documentId: "d1" }],
+    says: "This also deletes the app's own copy of the file, everything read from it, its reports, and every comparison with it. The file you uploaded stays where it is. This cannot be undone.",
+  },
+  {
+    what: "template",
+    path: "/templates",
+    button: "Delete template Standard lease",
+    command: ["delete_template", { templateId: "t1" }],
+    says: "The template and its contract text are deleted from this app. This cannot be undone.",
+  },
+])("Deleting a $what", ({ path, button, command, says }) => {
+  const deletes = () =>
+    invoke.mock.calls.filter(([name]) => String(name).startsWith("delete_"));
+
+  async function ask() {
+    show(path);
+    const opener = await screen.findByRole("button", { name: button });
+    fireEvent.click(opener);
+    const question = await screen.findByRole("alertdialog", {
+      name: /^Delete “.*”\?$/,
+    });
+    const answer = (name: string) =>
+      within(question).getByRole("button", { name });
+    return { opener, question, keep: answer("Keep"), yes: answer("Delete") };
+  }
+
+  it("asks first, says what goes with it, and starts on Keep", async () => {
+    const { question, keep } = await ask();
+    expect(question).toHaveAccessibleDescription(says);
+    expect(keep).toHaveFocus();
+    expect(deletes()).toEqual([]);
+  });
+
+  it.each<[string, (q: { question: HTMLElement; keep: HTMLElement }) => void]>([
+    ["Keep", ({ keep }) => fireEvent.click(keep)],
+    [
+      "Escape",
+      ({ question }) =>
+        fireEvent(question, new Event("cancel", { cancelable: true })),
+    ],
+    ["a click outside", ({ question }) => fireEvent.click(question)],
+  ])("%s keeps it and goes back to the button", async (_how, answer) => {
+    const asked = await ask();
+    answer(asked);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(asked.opener).toHaveFocus();
+    expect(deletes()).toEqual([]);
+  });
+
+  it("does not take a held Return for an answer", async () => {
+    const { keep } = await ask();
+    // False means that the press was stopped.
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(keep, { key: "Enter" })).toBe(true);
+  });
+
+  it("deletes after a move to Delete, and the keyboard goes on", async () => {
+    const { keep, yes } = await ask();
+    fireEvent.keyDown(keep, { key: "ArrowRight" });
+    expect(yes).toHaveFocus();
+    fireEvent.click(yes);
+    await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    expect(deletes()).toEqual([command]);
+  });
+});
+
+it("says that a stored copy stays when another document uses it", async () => {
+  show("/documents/d1", {
+    list_documents: [
+      doc,
+      { ...doc, id: "d2", stored_path: "/app/3f_Sample.pdf" },
+    ],
+  });
+  await press("Delete");
+  expect(await screen.findByRole("alertdialog")).toHaveAccessibleDescription(
+    /^The app's own copy of the file stays, because another document here/,
+  );
 });

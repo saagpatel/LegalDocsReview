@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::db::Database;
+use crate::db::{empty_log, Database};
 use crate::db::templates::{self, Template};
 use crate::error::AppResult;
 
@@ -28,5 +28,7 @@ pub async fn delete_template(
     template_id: String,
 ) -> AppResult<()> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    templates::delete(&conn, &template_id)
+    templates::delete(&conn, &template_id)?;
+    empty_log(&conn);
+    Ok(())
 }

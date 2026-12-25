@@ -10,9 +10,11 @@ import {
 } from "lucide-react";
 import toast from "react-hot-toast";
 import { useStatus } from "@/components/Status";
+import ConfirmDelete from "@/components/ConfirmDelete";
 import Loading from "@/components/Loading";
 import {
   getDocument,
+  listDocuments,
   deleteDocument,
   analyzeDocument,
   getExtractions,
@@ -32,6 +34,7 @@ import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
 import CoverageNotice from "@/components/analysis/CoverageNotice";
 import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
+import { useFocusMain } from "@/lib/useFocusMain";
 import { isFromEarlierReading } from "@/lib/coverage";
 
 function ReviewDetail() {
@@ -41,6 +44,11 @@ function ReviewDetail() {
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
+  // The button that asked to delete, and whether another document shares the stored file.
+  const [asking, setAsking] = useState<{
+    opener: HTMLElement;
+    shared: boolean;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clauses, setClauses] = useState<ExtractedClause[]>([]);
   const [riskScore, setRiskScore] = useState<number | null>(null);
@@ -51,6 +59,7 @@ function ReviewDetail() {
   const [extractionId, setExtractionId] = useState<string | null>(null);
   const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
+  useFocusMain(loading);
   useStatus(
     (analyzing && "Analyzing the contract") ||
       (generatingReport && "Writing the report"),
@@ -160,6 +169,26 @@ function ReviewDetail() {
     }
   }, [id]);
 
+  const askToDelete = useCallback(
+    async (opener: HTMLElement) => {
+      if (!doc) return;
+      try {
+        // On a Mac, names that differ only in case are one file.
+        const file = (d: Document) => d.stored_path.normalize().toLowerCase();
+        const all = await listDocuments();
+        const shared = all.some(
+          (d) => d.id !== doc.id && file(d) === file(doc),
+        );
+        setAsking({ opener, shared });
+      } catch (err) {
+        toast.error(
+          `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [doc],
+  );
+
   const handleDelete = useCallback(async () => {
     if (!id) return;
     try {
@@ -194,6 +223,20 @@ function ReviewDetail() {
 
   return (
     <div className="p-8 max-w-7xl">
+      {asking && (
+        <ConfirmDelete
+          name={doc.filename}
+          opener={asking.opener}
+          onClose={() => setAsking(null)}
+          onDelete={handleDelete}
+        >
+          {asking.shared
+            ? "The app's own copy of the file stays, because another document here uses it too. This deletes everything read from the file for this document,"
+            : "This also deletes the app's own copy of the file, everything read from it,"}{" "}
+          its reports, and every comparison with it. The file you uploaded stays
+          where it is.
+        </ConfirmDelete>
+      )}
       <div className="flex items-center justify-between mb-6">
         <div className="flex items-center gap-4">
           <button
@@ -241,7 +284,7 @@ function ReviewDetail() {
             </button>
           )}
           <button
-            onClick={handleDelete}
+            onClick={(e) => askToDelete(e.currentTarget)}
             className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />

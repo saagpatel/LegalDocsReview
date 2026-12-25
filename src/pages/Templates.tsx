@@ -1,20 +1,28 @@
 import { useState, useCallback, useEffect } from "react";
 import { FileCheck, Plus, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
+import ConfirmDelete from "@/components/ConfirmDelete";
 import Loading from "@/components/Loading";
 import { listTemplates, createTemplate, deleteTemplate } from "@/lib/commands";
 import type { Template } from "@/lib/commands";
+import { useFocusMain } from "@/lib/useFocusMain";
 import { CONTRACT_TYPE_LABELS } from "@/types";
 import type { ContractType } from "@/types";
 
 function Templates() {
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [asking, setAsking] = useState<{
+    opener: HTMLElement;
+    template: Template;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
   const [contractType, setContractType] = useState<ContractType>("nda");
   const [description, setDescription] = useState("");
   const [rawText, setRawText] = useState("");
+
+  useFocusMain(loading);
 
   const refresh = useCallback(async () => {
     try {
@@ -73,6 +81,16 @@ function Templates() {
 
   return (
     <div className="p-8 max-w-4xl">
+      {asking && (
+        <ConfirmDelete
+          name={asking.template.name}
+          opener={asking.opener}
+          onClose={() => setAsking(null)}
+          onDelete={() => handleDelete(asking.template.id)}
+        >
+          The template and its contract text are deleted from this app.
+        </ConfirmDelete>
+      )}
       <div className="flex items-center justify-between mb-8">
         <div>
           <h1 className="text-2xl font-bold">Templates</h1>
@@ -219,7 +237,9 @@ function Templates() {
                 </p>
               </div>
               <button
-                onClick={() => handleDelete(tpl.id)}
+                onClick={(e) =>
+                  setAsking({ opener: e.currentTarget, template: tpl })
+                }
                 aria-label={`Delete template ${tpl.name}`}
                 className="p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
               >
