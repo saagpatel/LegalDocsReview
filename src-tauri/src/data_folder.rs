@@ -59,8 +59,8 @@ mod unix {
             Ok(Self { path: self.path.clone(), open: self.open.try_clone()? })
         }
 
-        /// Whether this file is the one that has this name in the folder. No path is asked, because
-        /// one can lead elsewhere and back again between two looks.
+        /// Whether this file is the one that has this name in the folder. The path of the folder is
+        /// not asked, because it can lead elsewhere and back again between two looks.
         pub fn holds(&self, name: &str, file: &Metadata) -> io::Result<bool> {
             let found = look(&self.open, &CString::new(name)?, 0)?;
             Ok((found.st_dev as u64, found.st_ino as u64) == (file.dev(), file.ino()))

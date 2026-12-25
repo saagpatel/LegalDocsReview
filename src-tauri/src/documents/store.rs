@@ -137,8 +137,13 @@ impl Leftover {
     /// Removes the file if it is the app's own. Returns what the person has to know about
     /// files that are still there. It can wait for a slow disk, so do not hold the database here.
     pub fn clean_up(self) -> Option<String> {
-        let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports may still be in the folder {}", folder.display()));
-        let copies = self.copies.as_ref().map(|folder| format!("A copy of it may be in the folder {}", folder.display()));
+        // The paths can lead to another installation then.
+        let is_moved = matches!(self.folder.is_at_its_path(), Ok(false));
+        let reports = self.reports.as_ref().map(|folder| match is_moved {
+            true => "The text files of its reports may still be in the data folder that was moved".into(),
+            false => format!("The text files of its reports may still be in the folder {}", folder.display()),
+        });
+        let copies = self.copies.as_ref().filter(|_| !is_moved).map(|folder| format!("A copy of it may be in the folder {}", folder.display()));
         let notes: Vec<String> = self.remove_file().into_iter().chain(copies).chain(reports).collect();
         (!notes.is_empty()).then(|| notes.iter().map(|note| note.trim_end_matches('.')).collect::<Vec<_>>().join(". "))
     }
@@ -158,7 +163,7 @@ impl Leftover {
         match removed {
             Ok(Removed::Yes) => None,
             // What is at that path now can belong to another installation, so give no advice to delete it.
-            _ if matches!(folder.is_at_its_path(), Ok(false)) => Some(format!("Its file was left alone, because the data folder was moved while the app was open. Please open the app again. The file was stored as {stored}")),
+            _ if matches!(folder.is_at_its_path(), Ok(false)) => Some(format!("Its file may still be there, because the data folder was moved while the app was open. Please open the app again. The file was stored as {stored}")),
             Ok(Removed::NotHere) => Some(format!("Its file was kept, because the app has no safe way to delete it on this system. You can delete it yourself: {stored}")),
             Ok(Removed::NotAPlainFile) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -450,8 +455,10 @@ mod tests {
         // No advice to delete what is at such a path now.
         fs::write(docs_dir(&copy).join("old.pdf"), "a contract").unwrap();
         let old = old_row(&db.conn.lock().unwrap(), &docs_dir(&link).join("old.pdf"));
+        crate::db::reports::insert(&db.conn.lock().unwrap(), &old.id, "full_analysis", "It quotes the contract.", "text").unwrap();
         let note = delete(&old).clean_up().unwrap();
-        assert!(note.contains("left alone") && !note.contains("yourself"), "{note}");
+        assert!(note.contains("may still be there") && !note.contains("yourself"), "{note}");
+        assert!(note.contains("text files of its reports") && !note.contains("in the folder"), "{note}");
         assert!(docs_dir(&copy).join("old.pdf").exists());
         for doc in &docs {
             assert!(!stored_path(&docs_dir(&first), &doc.id).exists());
