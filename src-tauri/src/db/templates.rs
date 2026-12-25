@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
+use super::documents::{self, CreateDocument, Document};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,4 +77,66 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
         return Err(AppError::NotFound(format!("Template {id} not found")));
     }
     Ok(())
+}
+
+/// Copies a template into the contracts and marks the copy as a baseline. The template stays. The copy
+/// is pasted text without a file, so its paths are empty and its page numbers are not known.
+pub fn copy_as_baseline(conn: &Connection, id: &str) -> AppResult<Document> {
+    let template = get_by_id(conn, id)?;
+    let tx = conn.unchecked_transaction()?;
+    let copy = documents::insert_as(&tx, &uuid::Uuid::new_v4().to_string(), &CreateDocument {
+        filename: template.name,
+        original_path: String::new(),
+        stored_path: String::new(),
+        file_hash: String::new(),
+        file_size: template.raw_text.len() as i64,
+        contract_type: template.contract_type,
+    })?;
+    tx.execute(
+        "UPDATE documents SET raw_text = ?1, processing_status = 'extracted' WHERE id = ?2",
+        params![template.raw_text, copy.id],
+    )?;
+    super::baselines::mark(&tx, &copy.id)?;
+    let copy = documents::get_by_id(&tx, &copy.id)?;
+    tx.commit()?;
+    Ok(copy)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::documents::store;
+
+    #[test]
+    fn a_template_is_copied_as_a_baseline_and_stays() {
+        let db = Database::in_memory().unwrap();
+        let (template, copy) = {
+            let conn = db.conn.lock().unwrap();
+            let template = insert(&conn, "Standard lease", "lease", Some("For flats"), "Rent is due monthly.").unwrap();
+            let copy = copy_as_baseline(&conn, &template.id).unwrap();
+            (template, copy)
+        };
+        assert_eq!((copy.filename.as_str(), copy.contract_type.as_str(), copy.is_baseline), ("Standard lease", "lease", true));
+        assert_eq!((copy.raw_text.as_deref(), copy.processing_status.as_str()), (Some("Rent is due monthly."), "extracted"));
+        // It can be compared, and the comparison says that there are no pages.
+        let other = crate::testsupport::ingest(&db, "template", &[vec!["Rent is due weekly.".to_string()]], "lease");
+        let compared = tauri::async_runtime::block_on(crate::analysis::compare::compare_documents(&db, &copy.id, &other)).unwrap();
+        assert!(compared.differences.contains("Standard lease: the pages are not stored, only the text."), "{}", compared.differences);
+        // Deleting the copy touches no file and leaves the template.
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(store::forget(&conn, &copy.id).unwrap().clean_up(), None);
+        assert_eq!(get_by_id(&conn, &template.id).unwrap().raw_text, "Rent is due monthly.");
+        assert!(copy_as_baseline(&conn, "missing").is_err());
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_marked_is_not_kept() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let template = insert(&conn, "T", "lease", None, "Rent.").unwrap();
+        conn.execute_batch("CREATE TRIGGER no BEFORE INSERT ON document_baselines BEGIN SELECT RAISE(ABORT, 'no'); END;").unwrap();
+        assert!(copy_as_baseline(&conn, &template.id).is_err());
+        assert!(documents::list_all(&conn).unwrap().is_empty());
+    }
 }

@@ -8,7 +8,7 @@ LegalDocsReview is a native desktop app for reviewing contracts and legal docume
 
 ## Current State
 
-All core sprints (1–6) are complete — AI integration (OpenAI, Claude, local Ollama), risk scoring, document comparison, template management, report generation, and SQLite storage. Template comparison and the report Open File action are not implemented; the app is pending code-signing and distribution before a public release.
+All core sprints (1–6) are complete — AI integration (OpenAI, Claude, local Ollama), risk scoring, document comparison, template management, report generation, and SQLite storage. The report Open File action is not implemented; the app is pending code-signing and distribution before a public release.
 
 ## Stack
 
