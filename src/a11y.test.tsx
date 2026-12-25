@@ -26,7 +26,14 @@ const clause = { clause_type: "rent", title: "Rent", text: "1,000 a month." };
 const coverage = { page_count: 3, read_pages: [1, 2], paged: true };
 const flag = { category: "term", severity: "medium", description: "No end" };
 const risk = { extraction_id: "e1", overall_score: 40, risk_level: "medium" };
-const change = { parts: [{ op: "added", text: "not" }], page_a: 1 };
+const change = {
+  parts: [
+    { op: "same", text: "The rent is" },
+    { op: "removed", text: "1,000" },
+    { op: "added", text: "1,200" },
+  ],
+  page_a: 1,
+};
 const checks = {
   pages: [{ page_number: 1, text: "1,000 a month." }],
   checks: [{ state: "found", spans: [{ page: 1, start: 0, end: 13 }] }],
@@ -69,8 +76,8 @@ const choose = async (label: string, value: string) =>
   fireEvent.change(await screen.findByLabelText(label), { target: { value } });
 async function compare() {
   await screen.findAllByRole("option", { name: /second/ });
-  await choose("Document A", "d1");
-  await choose("Document B", "d2");
+  await choose("First contract", "d1");
+  await choose("Second contract", "d2");
   await press("Compare");
 }
 async function uploadFile() {

@@ -124,6 +124,19 @@ export interface RiskFlag {
   suggestion: string | null;
 }
 
+/** One change between two contracts, with a few words around it. */
+export interface TextChange {
+  parts: { op: "same" | "removed" | "added"; text: string }[];
+  page_a: number | null;
+  page_b: number | null;
+}
+
+export interface ComparisonResult {
+  changes: TextChange[];
+  /** What was left out or could not be compared. */
+  notes: string[];
+}
+
 export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {
   nda: "Non-Disclosure Agreement",
   service_agreement: "Service Agreement",
