@@ -117,7 +117,8 @@ mod tests {
 
     #[test]
     fn a_template_is_copied_as_a_baseline_and_stays() {
-        let db = Database::in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("legal_docs_review.db")).unwrap();
         let (template, copy) = {
             let conn = db.conn.lock().unwrap();
             let template = insert(&conn, "Standard lease", "lease", Some("For flats"), "Rent is due monthly.").unwrap();
@@ -131,7 +132,6 @@ mod tests {
         let compared = tauri::async_runtime::block_on(crate::analysis::compare::compare_documents(&db, &copy.id, &other)).unwrap();
         assert!(compared.differences.contains("Standard lease: the pages are not stored, only the text."), "{}", compared.differences);
         // Deleting the copy touches no file and leaves the template.
-        let dir = tempfile::tempdir().unwrap();
         let data = crate::data_folder::DataFolder::open(dir.path()).unwrap();
         let conn = db.conn.lock().unwrap();
         assert_eq!(store::forget(&conn, &copy.id, &data).unwrap().clean_up(), None);

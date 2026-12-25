@@ -11,6 +11,18 @@ interface ConfirmDeleteProps {
   onDelete: () => void;
 }
 
+/** The second click of a double click is not meant for what has just come in its place. */
+function ignoreClicksForAMoment() {
+  const ignore = (event: MouseEvent) => {
+    // The keyboard gives clicks without a number.
+    if (event.detail === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  window.addEventListener("click", ignore, true);
+  setTimeout(() => window.removeEventListener("click", ignore, true), 300);
+}
+
 /**
  * Asks before a delete. "Keep" has the keyboard, and Escape and a click outside keep too. This is
  * not the system's own alert, because on a Mac that gives Return to "Delete" and no key to "Keep".
@@ -24,6 +36,7 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
   useEffect(() => {
     const shown = dialog.current;
     shown?.showModal();
+    ignoreClicksForAMoment();
     keepButton.current?.focus();
     return () => shown?.close();
   }, []);
@@ -31,6 +44,7 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
   /** Closes, and gives the keyboard back. If a delete takes the button away, the page goes on. */
   const close = () => {
     dialog.current?.close();
+    ignoreClicksForAMoment();
     opener.focus();
     onClose();
   };
