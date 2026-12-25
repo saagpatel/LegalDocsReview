@@ -1,6 +1,6 @@
 //! The data folder of the app, opened once at the start. A path can lead somewhere else later, for
 //! example to a copy of the folder. So on macOS and Linux a link to the folder is followed only once, and
-//! the app goes to its PDFs through the open folder. SQLite opens the database by its path.
+//! the app goes to its own files through the open folder. Only SQLite opens the database by its path.
 
 use std::fs::File;
 use std::io;
@@ -223,7 +223,7 @@ mod unix {
 #[cfg(not(unix))]
 impl OpenFolder {
     pub fn create(&self, name: &str) -> io::Result<File> {
-        crate::private_file::create_new(&self.0.join(name))
+        File::options().read(true).write(true).create_new(true).open(self.0.join(name))
     }
 
     pub fn open(&self, name: &str) -> io::Result<File> {
