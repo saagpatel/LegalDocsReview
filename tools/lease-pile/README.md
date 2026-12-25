@@ -59,6 +59,14 @@ other. With one word in twenty changed at random, about three copies in four are
 one in fourteen hardly any is, and the lease counts twice. Two different leases that share four fifths of
 their clauses word for word count as one.
 
+A person has the last word. `data/decisions.tsv` holds one line for each decision: `keep` or
+`drop`, a tab, and the link. `keep` lets a lease count that was set apart; `drop` takes one out
+that was kept by mistake. Both commands and `data/rarity.json` say how many leases were kept and
+dropped by hand. Changing a line changes the decision, but taking it out does not. A refused paper
+cannot be kept this way. When a lease is dropped, a later copy of it is refused too, even one that
+would add up. Read the premises and the use of every kept lease before you count anything: the
+judge knows words, not meaning.
+
 A link has to lead into the SEC's archive. Made-up leases use a name that ends in `.test`, which
 can never be a real site, and never go into one pile with real ones.
 
