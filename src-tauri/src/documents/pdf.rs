@@ -24,8 +24,6 @@ pub struct PdfExtractionResult {
     pub pages: Vec<String>,
     /// What the pages show and `pages` does not hold. Empty without pages.
     pub unseen: Unseen,
-    /// The SHA-256 of the very bytes that were read.
-    pub file_hash: String,
 }
 
 /// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
@@ -132,7 +130,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
                 "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
             ));
         }
-        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default(), file_hash: super::hash_of(bytes) });
+        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default() });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -155,7 +153,6 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
         page_count: Some(pages.len() as i32),
         pages,
         unseen: unseen::look(&doc, bytes),
-        file_hash: super::hash_of(bytes),
     })
 }
 

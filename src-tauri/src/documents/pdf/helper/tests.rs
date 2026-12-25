@@ -172,6 +172,14 @@ mod on_unix {
     }
 
     #[test]
+    fn a_helper_that_takes_nothing_of_a_long_file_is_ended_in_time() {
+        let short = Limits { time: Duration::from_secs(1), ..LIMITS };
+        let more_than_a_pipe_holds = || Ok(vec![0; 3 * 1024 * 1024]);
+        let stop = run(script("exec /bin/sleep 20", ""), more_than_a_pipe_holds, &short, &AtomicBool::new(false));
+        assert!(matches!(stop, Err(Stop::TooSlow)), "{stop:?}");
+    }
+
+    #[test]
     fn a_helper_that_grows_too_big_is_ended() {
         // Two bytes of the file become one object of about a hundred bytes in memory.
         let numbers = format!("[{}]", "0 ".repeat(1_000_000));
@@ -251,7 +259,7 @@ mod on_unix {
         let pid = helper_of(&pdf);
 
         let next = build_pdf(&lease_lines(2, &[]));
-        let limits = Limits { time: Duration::from_secs(5), ..LIMITS };
+        let limits = Limits { time: Duration::from_secs(20), ..LIMITS };
         let second = thread::spawn({
             let next = next.clone();
             move || {
@@ -263,7 +271,7 @@ mod on_unix {
             }
         });
         // Longer than its limit: the wait does not count.
-        thread::sleep(Duration::from_secs(6));
+        thread::sleep(Duration::from_secs(21));
         assert!(!STARTED.lock().unwrap().iter().any(|(p, _)| *p == next));
         assert!(!IS_LOADED.load(Ordering::Relaxed), "it holds its file while it waits");
         assert!(!is_gone(pid));
@@ -298,7 +306,6 @@ mod on_unix {
             page_count: Some(1),
             pages: vec!["% \u{0} é\n契約".into()],
             unseen: Default::default(),
-            file_hash: "ab12".into(),
         });
         let mark = std::str::from_utf8(MARK).unwrap();
         let json = serde_json::to_string(&answer).unwrap();

@@ -59,14 +59,18 @@ fn open_at_once(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// The content of a plain file of this size. Of anything else, which may never end, nothing is read.
 fn read_up_to(file: File, size: i64) -> io::Result<Vec<u8>> {
-    let meta = file.metadata()?;
     let mut bytes = Vec::new();
-    if meta.is_file() && i64::try_from(meta.len()) == Ok(size) {
-        file.take(meta.len()).read_to_end(&mut bytes)?;
-    }
+    only(file, size)?.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// A plain file of this size, and no more of it if it grows. Of anything else, which may never end,
+/// nothing is read.
+fn only(file: File, size: i64) -> io::Result<io::Take<File>> {
+    let meta = file.metadata()?;
+    let is_it = meta.is_file() && i64::try_from(meta.len()) == Ok(size);
+    Ok(file.take(if is_it { meta.len() } else { 0 }))
 }
 
 /// Copies a file into the app's folder and adds it as a document.
@@ -287,6 +291,12 @@ mod tests {
         let read = |path: &Path, size: i64| read_up_to(File::open(path).unwrap(), size).unwrap();
         assert_eq!(read(Path::new(&doc.stored_path), 9), b"");
         assert_eq!(read(app.dir.path(), get_file_size(app.dir.path()).unwrap()), b"");
+        // Nor of what comes in after the look at the size.
+        let mut growing = only(File::open(&doc.stored_path).unwrap(), 10).unwrap();
+        fs::write(&doc.stored_path, "a contract that grows").unwrap();
+        let mut bytes = Vec::new();
+        growing.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"a contract");
     }
 
     #[test]

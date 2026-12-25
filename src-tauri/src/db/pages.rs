@@ -71,7 +71,7 @@ pub enum NoPages {
     Pending,
     /// There is no stored file to read.
     FileGone,
-    /// The stored file is not the file that was uploaded (its hash differs), or could not be hashed.
+    /// The stored file is not the file that was uploaded (its size or hash differs).
     FileChanged,
     /// The PDF library could not read the file, now or on an earlier try with this library version.
     Unreadable,
@@ -92,12 +92,10 @@ fn none(reason: NoPages) -> AppResult<PageSet> {
 
 /// Pages for a document. A document saved by an older build has none, so they are read from its
 /// stored PDF the first time it is opened. That happens only when the document already has text, the
-/// stored file is still there and is the uploaded file (same hash), and an earlier try with this PDF
+/// stored file is still there and is the uploaded file (same size and hash), and an earlier try with this PDF
 /// library did not already fail. When there are no pages, the answer says why.
 ///
-/// The database lock is not held while the PDF is read, and the read runs on a blocking thread. A
-/// panic inside the PDF library ends that read with an error; it does not cover a file that makes
-/// the library recurse until the process aborts, or one that never finishes.
+/// The database lock is not held while the PDF is read.
 pub async fn ensure(db: &Database, document_id: &str) -> AppResult<PageSet> {
     ensure_with(db, document_id, crate::documents::pdf::read_blocking).await
 }
