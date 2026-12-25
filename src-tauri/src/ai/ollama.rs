@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -105,6 +105,19 @@ impl OllamaProvider {
         }
     }
 
+    /// The address for one request. Without a host, "http:" and "/api/version" together would name a
+    /// machine called "api", and that would get the contract.
+    fn url(&self, path: &str) -> AppResult<String> {
+        let full = Url::parse(&self.base_url)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some());
+        if !full {
+            return Err(AppError::AiProvider(
+                "The Ollama address in Settings is not complete. It must start with http:// or https:// and name a computer, for example http://localhost:11434. Nothing was sent.".to_string(),
+            ));
+        }
+        Ok(format!("{}{path}", self.base_url))
+    }
+
     /// Refuse an Ollama older than 0.12.6. `Ok(true)` means the server is known to understand
     /// `truncate`, so its own error and `done_reason` can be relied on (the second value says whether the
     /// server answered at all). `Ok((false, _))` means the version
@@ -114,7 +127,7 @@ impl OllamaProvider {
         if *self.version_ok.lock().expect("version lock poisoned") {
             return Ok((true, true));
         }
-        let url = format!("{}/api/version", self.base_url);
+        let url = self.url("/api/version")?;
         let reply = self.client.get(&url).send().await.ok();
         if let Some(r) = &reply {
             refuse_redirect(r, "/api/version")?;
@@ -144,7 +157,7 @@ impl OllamaProvider {
         if let Some(l) = *self.limit.lock().expect("limit lock poisoned") {
             return Some(l);
         }
-        let url = format!("{}/api/show", self.base_url);
+        let url = self.url("/api/show").ok()?;
         let found = async {
             let resp = self
                 .client
@@ -217,7 +230,7 @@ impl OllamaProvider {
             },
         };
 
-        let url = format!("{}/api/generate", self.base_url);
+        let url = self.url("/api/generate")?;
         let mut num_ctx = plan.num_ctx;
         // The headroom in num_ctx is a guess. When Ollama says the prompt did not fit (a 400 that
         // names the context length, or a prompt count that with the reply allowance is above
