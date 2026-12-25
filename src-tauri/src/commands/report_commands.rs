@@ -7,6 +7,7 @@ use crate::analysis::{self, verify};
 use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments};
+use crate::documents::report_files::REPORTS;
 use crate::error::{AppError, AppResult};
 use crate::quote_match::Lookup;
 
@@ -26,7 +27,7 @@ pub async fn generate_report(
 /// names the file that could not be removed. The file is named after the whole report id, and an
 /// existing file is never replaced. It is made and removed in the open folder, wherever its path leads.
 fn save_report(conn: &rusqlite::Connection, folder: &DataFolder, document_id: &str, content: &str) -> AppResult<reports::Report> {
-    let files = folder.folder_or_create("reports")?;
+    let files = folder.folder_or_create(REPORTS)?;
     let tx = conn.unchecked_transaction()?;
     let report = reports::insert(&tx, document_id, "full_analysis", content, "text")?;
     let name = format!("report_{}.txt", report.id);
@@ -37,7 +38,7 @@ fn save_report(conn: &rusqlite::Connection, folder: &DataFolder, document_id: &s
         Ok(()) => Ok(report),
         Err(error) => Err(match files.remove(&name) {
             Ok(()) => error,
-            Err(left) => AppError::Validation(format!("{error}. The report file could not be removed: {} ({left})", folder.name_of(&format!("reports/{name}")))),
+            Err(left) => AppError::Validation(format!("{error}. The report file could not be removed: {} ({left})", folder.name_of(&format!("{REPORTS}/{name}")))),
         }),
     }
 }

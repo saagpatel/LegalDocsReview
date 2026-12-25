@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::{Uuid, Variant, Version};
 
+use super::report_files::{self, ReportFiles};
 use super::{hash_and_size, hash_of};
 use crate::data_folder::{DataFolder, OpenFolder};
 use crate::db::documents::{self, CreateDocument, Document};
@@ -34,7 +35,7 @@ fn stored_path(folder: &DataFolder, id: &str) -> PathBuf {
 }
 
 /// Whether an upload can have given this id. One in any other form could lead out of the folder.
-fn is_uploaded(id: &str) -> bool {
+pub(super) fn is_uploaded(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| {
         uuid.to_string() == id && uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122
     })
@@ -185,7 +186,7 @@ pub struct Leftover {
     id: String,
     stored: String,
     folder: DataFolder,
-    has_reports: bool,
+    reports: ReportFiles,
 }
 
 /// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
@@ -195,14 +196,15 @@ pub fn forget(conn: &Connection, id: &str, folder: &DataFolder) -> AppResult<Lef
     // Nobody else writes from here on, so no report can come in between unnoticed.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let stored = documents::get_by_id(&tx, id)?.stored_path;
-    let has_reports = documents::has_reports(&tx, id)?;
+    let reports = report_files::of_document(&tx, id)?;
     documents::delete(&tx, id)?;
     tx.commit()?;
-    Ok(Leftover { id: id.into(), stored, folder, has_reports })
+    Ok(Leftover { id: id.into(), stored, folder, reports })
 }
 
 impl Leftover {
-    /// Removes the file that is named after the document in the app's open folder, and no other: any
+    /// Removes the file that is named after the document in the app's open folder, and those of its
+    /// reports, and no other: any
     /// other can belong to another document or another installation. Returns what the person has to
     /// know about files that are still there. It can wait for a slow disk, so do not hold the
     /// database here.
@@ -230,7 +232,7 @@ impl Leftover {
                 })
             }
         };
-        let reports = self.has_reports.then(|| format!("The text files of its reports were kept. They were stored in {}", self.folder.path.join("reports").display()));
+        let reports = self.reports.remove(&self.folder);
         let notes: Vec<String> = file.into_iter().chain(reports).collect();
         (!notes.is_empty()).then(|| notes.join(". "))
     }
@@ -777,19 +779,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn report_files_that_stay_are_said() {
-        let app = app();
-        let [with, without] = ["one", "two"].map(|content| app.upload(content).unwrap());
-        let conn = app.db.conn.lock().unwrap();
-        crate::db::reports::insert(&conn, &with.id, "full_analysis", "It quotes the contract.", "text").unwrap();
-        assert_eq!(app.delete(&conn, &without.id).unwrap(), None);
-        fs::remove_file(&with.stored_path).unwrap();
-        let note = app.delete(&conn, &with.id).unwrap().unwrap();
-        assert!(note.contains("was not found") && note.contains(". The text files of its reports were kept"), "{note}");
-    }
-
     #[cfg(not(unix))]
     #[test]
     fn where_no_delete_is_safe_the_file_is_kept_and_said() {
@@ -862,8 +851,9 @@ mod tests {
     }
 
     /// An older app does not wait for this one, and may save a report at any moment.
+    #[cfg(unix)]
     #[test]
-    fn a_report_that_comes_in_at_the_last_moment_is_said() {
+    fn a_report_that_comes_in_at_the_last_moment_goes_too() {
         let app = app();
         let doc = app.upload("a contract").unwrap();
         let other = Connection::open(app.dir.path().join("legal_docs_review.db")).unwrap();
@@ -871,10 +861,13 @@ mod tests {
         std::thread::scope(|scope| {
             let deleted = scope.spawn(|| app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(300));
-            crate::db::reports::insert(&other, &doc.id, "full_analysis", "It quotes the contract.", "text").unwrap();
+            let report = crate::db::reports::insert(&other, &doc.id, "full_analysis", "It quotes the contract.", "text").unwrap();
+            let file = app.dir.path().join("reports").join(format!("report_{}.txt", report.id));
+            fs::create_dir(file.parent().unwrap()).unwrap();
+            fs::write(&file, "It quotes the contract.").unwrap();
             other.execute_batch("COMMIT").unwrap();
-            let note = deleted.join().unwrap();
-            assert!(note.unwrap().contains("text files of its reports"));
+            deleted.join().unwrap();
+            assert!(!file.exists());
         });
     }
 }
