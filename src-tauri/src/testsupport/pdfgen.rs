@@ -53,10 +53,16 @@ pub fn put_on_top(objects: &mut [String], page: usize, entries: &str) {
 /// Write two letters on a page, counted from 0, in a font that does not say which letters they are.
 pub fn write_nameless(objects: &mut [String], page: usize) {
     let inside = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Odd /FontDescriptor << /Type /FontDescriptor /FontName /Odd >> >>";
-    let font = format!("/F2 << /Type /Font /Subtype /Type0 /BaseFont /Odd /Encoding /Identity-H /DescendantFonts [{inside}] >> /F1 ");
+    let font = format!("<< /Type /Font /Subtype /Type0 /BaseFont /Odd /Encoding /Identity-H /DescendantFonts [{inside}] >>");
+    write_in_font(objects, page, &font, "<00010002> Tj");
+}
+
+/// Write something more on a page, counted from 0, in a font of its own.
+pub fn write_in_font(objects: &mut [String], page: usize, font: &str, letters: &str) {
+    let font = format!("/F2 {font} /F1 ");
     objects[3 + 2 * page] = objects[3 + 2 * page].replace("/F1 ", &font);
     let content = objects[4 + 2 * page].split_once("stream\n").unwrap().1.trim_end_matches("endstream");
-    let content = format!("{content}BT /F2 10 Tf 1 0 0 1 50 100 Tm <00010002> Tj ET\n");
+    let content = format!("{content}BT /F2 10 Tf 1 0 0 1 50 100 Tm {letters} ET\n");
     objects[4 + 2 * page] = format!("<< /Length {} >>\nstream\n{content}endstream", content.len());
 }
 

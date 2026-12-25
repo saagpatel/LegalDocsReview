@@ -36,8 +36,11 @@ fn unread(name: &str, pages: &[ReadPage], read: &Read, unseen: Option<&pdf::Unse
             if !unseen.on_top.is_empty() {
                 notes.push(format!("{name}: form fields, stamps, signatures or comments on page {}. What they say is not compared.", page_ranges(&unseen.on_top)));
             }
+            if !unseen.unchecked.is_empty() {
+                notes.push(format!("{name}: page {} could not be checked for form fields, stamps, signatures or comments.", page_ranges(&unseen.unchecked)));
+            }
             if !unseen.nameless.is_empty() {
-                notes.push(format!("{name}: some letters on page {} are not compared, because the PDF does not say which letters they are.", page_ranges(&unseen.nameless)));
+                notes.push(format!("{name}: page {} is not fully readable. The PDF does not say for sure which letters some signs are, so a change in them may not be seen. They may also be spaces only.", page_ranges(&unseen.nameless)));
             }
         }
     }
@@ -49,7 +52,9 @@ fn unread(name: &str, pages: &[ReadPage], read: &Read, unseen: Option<&pdf::Unse
 async fn look_for_unseen(db: &Database, id: &str) -> AppResult<Option<pdf::Unseen>> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), id)?;
     let path = std::path::PathBuf::from(&doc.stored_path);
-    if !compute_file_hash(&path).is_ok_and(|hash| hash == doc.file_hash) {
+    let file = path.clone();
+    let hash = tauri::async_runtime::spawn_blocking(move || compute_file_hash(&file)).await;
+    if !hash.is_ok_and(|hash| hash.is_ok_and(|hash| hash == doc.file_hash)) {
         return Ok(None);
     }
     Ok(pdf::read_blocking(path).await.ok().filter(|read| !read.pages.is_empty()).map(|read| read.unseen))
@@ -96,7 +101,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
         let words = |ordinary: bool| result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(", ");
         for (words, what) in [(words(false), "Look at these words, the hyphen may belong to them"), (words(true), "Probably only broken to fit the line")] {
             if !words.is_empty() {
-                notes.push(format!("{what}: {words}. In one contract only they are broken at a line end or hold a hidden hyphen. They count as the same."));
+                notes.push(format!("{what}: {words}. The contracts write them differently: whole, broken at a line end, or with a hidden hyphen. They count as the same."));
             }
         }
     }
@@ -186,7 +191,7 @@ mod tests {
     /// Two leases with the same words and another rent in a form field, or in letters without a name.
     #[tokio::test]
     async fn what_the_pdf_shows_and_the_text_does_not_hold_is_never_called_the_same() {
-        use crate::testsupport::{ingest_pdf, pdfgen::{build_pdf_edited, put_on_top, write_nameless}};
+        use crate::testsupport::{ingest_pdf, pdfgen::{build_pdf_edited, put_on_top, write_in_font, write_nameless}};
         let db = Database::in_memory().unwrap();
         let lines = contract("1.1 The rent is written below.");
         let with_field = |rent: &str| build_pdf_edited(&lines, |objects| put_on_top(objects, 0, &format!("/Subtype /Widget /FT /Tx /T (rent) /V ({rent})")));
@@ -202,7 +207,18 @@ mod tests {
         ]));
         let (summary, result) = compared(&db, &c, &a).await;
         assert!(summary.contains("Part of the text may be missing"), "{summary}");
-        assert!(result["notes"][0].as_str().unwrap().contains("some letters on page 2 are not compared"), "{result}");
+        assert!(result["notes"][0].as_str().unwrap().contains("page 2 is not fully readable"), "{result}");
+        // Two rents in a font that numbers its letters as they come: both read "AB".
+        let numbered = "<< /Type /Font /Subtype /Type1 /BaseFont /Odd /FirstChar 65 /LastChar 66 /Widths [500 500] /Encoding << /Differences [65 /g1 /g2] >> >>";
+        let rent = |tag: &str| ingest_pdf(&db, tag, &build_pdf_edited(&lines, |objects| write_in_font(objects, 0, numbered, "(AB) Tj")), "lease");
+        let (summary, result) = compared(&db, &rent("d"), &rent("e")).await;
+        assert!(summary.contains("Part of the text may be missing"), "{summary}");
+        assert!(result["notes"][1].as_str().unwrap().contains("Second contract, contract.pdf: page 1 is not fully readable"), "{result}");
+        // Another file in the place of the one that was uploaded says nothing about it.
+        let stored: String = db.conn.lock().unwrap().query_row("SELECT stored_path FROM documents WHERE id = ?1", [&b], |r| r.get(0)).unwrap();
+        std::fs::write(stored, build_pdf_edited(&lines, |_| {})).unwrap();
+        let (_, result) = compared(&db, &b, &c).await;
+        assert!(result["notes"][0].as_str().unwrap().contains("First contract, contract.pdf: the stored PDF could not be looked at again"), "{result}");
         // Without the file nobody can tell.
         db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = '' WHERE id = ?1", [&a]).unwrap();
         let (_, result) = compared(&db, &a, &b).await;

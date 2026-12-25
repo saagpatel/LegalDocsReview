@@ -97,8 +97,16 @@ struct Word {
     /// What the alignment goes by: without case and hyphens.
     key: String,
     page: u32,
-    /// For a word with a doubtful hyphen, at a line end or a hidden one: how it looks with it.
-    doubtful: Option<String>,
+    /// For a word with a doubtful hyphen: how it looks with it, and why it is in doubt.
+    doubtful: Option<(Doubt, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Doubt {
+    /// The hyphen stands at a line end.
+    LineEnd,
+    /// The file has a hidden hyphen inside a line, which some fonts show.
+    Hidden,
 }
 
 /// `halves` are the word without and with the hyphen of a line end.
@@ -106,7 +114,7 @@ fn word(text: String, page: u32, halves: Option<[String; 2]>) -> Word {
     let hidden = text.contains(HIDDEN_HYPHEN);
     let written = halves.unwrap_or_else(|| [text.clone(), text.clone()]);
     let shown = |w: &String| w.replace(HIDDEN_HYPHEN, "-");
-    let doubtful = (hidden || written[0] != written[1]).then(|| shown(&written[1]));
+    let doubtful = (hidden || written[0] != written[1]).then(|| (if hidden { Doubt::Hidden } else { Doubt::LineEnd }, shown(&written[1])));
     let mut forms: Vec<String> = written.iter().flat_map(|w| [as_written(w), as_written(&shown(w))]).collect();
     forms.dedup();
     Word { key: loosely(&text), text: text.replace(HIDDEN_HYPHEN, ""), forms, page, doubtful }
@@ -118,13 +126,13 @@ fn same(a: &Word, b: &Word) -> bool {
 }
 
 /// The words of a line. A long dash stands on its own, with or without spaces around it. A hidden
-/// hyphen between two digits is one that the font shows: "12-18" is never "1218".
+/// hyphen counts as a hyphen or a minus unless letters stand on both sides: "12-18" is never "1218".
 fn split(line: &str) -> Vec<String> {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {
-        let between_digits = out.ends_with(char::is_numeric) && chars.peek().is_some_and(|n| n.is_numeric());
-        out.push(if c == HIDDEN_HYPHEN && between_digits { '-' } else { c });
+        let in_a_word = out.ends_with(char::is_alphabetic) && chars.peek().is_some_and(|n| n.is_alphabetic());
+        out.push(if c == HIDDEN_HYPHEN && !in_a_word { '-' } else { c });
     }
     out.replace('\u{2014}', " \u{2014} ").split_whitespace().map(str::to_string).collect()
 }
@@ -133,15 +141,16 @@ fn split(line: &str) -> Vec<String> {
 const HIDDEN_HYPHEN: char = '\u{00AD}';
 const HYPHENS: [char; 3] = ['-', '\u{2010}', HIDDEN_HYPHEN];
 
-/// Whether a word has a doubtful hyphen in one contract only, and how it looks with it. First
-/// `false` when the hyphen may well belong to it.
+/// Whether the hyphen of a word is in doubt in one contract only, or in each for another reason, and
+/// how the word looks with it. First `false` when the hyphen may well belong to it.
 fn doubt(a: &Word, b: &Word, written: &HashSet<String>) -> Option<(bool, String)> {
-    let word = match (&a.doubtful, &b.doubtful) {
-        (Some(word), None) | (None, Some(word)) => word,
+    let (why, word) = match (&a.doubtful, &b.doubtful) {
+        (Some(one), None) | (None, Some(one)) => one,
+        (Some(one), Some(other)) if one.0 != other.0 => if one.0 == Doubt::Hidden { one } else { other },
         _ => return None,
     };
     let start = word.to_lowercase();
-    let may_belong = ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(word));
+    let may_belong = *why == Doubt::Hidden || ["re-", "un-", "co-", "non-", "pre-", "de-"].iter().any(|p| start.starts_with(p)) || written.contains(&as_written(word));
     Some((!may_belong, word.clone()))
 }
 
@@ -464,6 +473,9 @@ mod tests {
             ("a 1-5-year-\nterm", "a 15-yearterm"),
             ("12\u{AD}18 months", "1218 months"),
             ("12\u{AD}\n18 months", "1218 months"),
+            ("minus \u{AD}5 percent", "minus 5 percent"),
+            ("from $5\u{AD}$10", "from $5$10"),
+            ("from 5%\u{AD}10% now", "from 5%10% now"),
         ] {
             assert_eq!((changes(&[a], &[b]).len(), changes(&[b], &[a]).len()), (1, 1), "{a:?} / {b:?}");
         }
@@ -477,6 +489,10 @@ mod tests {
         let named = |a: &str, b: &str| compare(&pages(&[a]), &pages(&[b])).broken.into_iter().map(|(_, word)| word).collect::<Vec<_>>();
         assert_eq!(named("They may re\u{AD}sign it.", "They may resign it."), ["re-sign"]);
         assert_eq!(named("They may re\u{AD}sign it.", "They may re-sign it."), ["re-sign"]);
+        assert_eq!(named("They may re\u{AD}sign it.", "They may re-\nsign it."), ["re-sign"]);
+        assert_eq!(named("They may re-\nsign it.", "They may re-\nsign it."), [""; 0]);
+        let inside = compare(&pages(&["Any ten\u{AD}ant pays."]), &pages(&["Any tenant pays."])).broken;
+        assert_eq!(inside.into_iter().collect::<Vec<_>>(), [(false, "ten-ant".into())], "never \"probably only broken\" inside a line");
         let (y, z) = ("1.2 The Landlord keeps the roof and the pipes in repair.", "1.3 Notices are sent in writing.");
         let (whole, cut) = ("1.1 The Tenant may resign this lease on the first day.", "1.1 The Tenant may re-\nsign this lease on the first day.");
         let (a, b) = ([cut, y, z].join("\n"), [y, z, whole].join("\n"));

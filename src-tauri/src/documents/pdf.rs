@@ -1,3 +1,4 @@
+mod fonts;
 pub(crate) mod helper;
 
 use std::path::{Path, PathBuf};
@@ -29,8 +30,10 @@ pub struct PdfExtractionResult {
 pub struct Unseen {
     /// Form fields, stamps, comments, signatures: everything that lies on top of a page but links.
     pub on_top: Vec<i32>,
-    /// Letters whose font does not say which letters they are.
+    /// Letters whose font does not say for sure which letters they are.
     pub nameless: Vec<i32>,
+    /// What lies on top cannot be looked at.
+    pub unchecked: Vec<i32>,
 }
 
 /// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
@@ -132,7 +135,7 @@ impl OutputDev for PageReader<'_> {
         self.text.end_page()
     }
     fn output_character(&mut self, place: &Transform, width: f64, spacing: f64, size: f64, letter: &str) -> Result<(), OutputError> {
-        self.nameless |= letter.is_empty() || letter.contains(['\0', '\u{FFFD}']);
+        self.nameless |= is_nameless(letter);
         self.text.output_character(place, width, spacing, size, letter)
     }
     fn begin_word(&mut self) -> Result<(), OutputError> {
@@ -146,20 +149,31 @@ impl OutputDev for PageReader<'_> {
     }
 }
 
-/// True when anything but a link lies on top of the page. What cannot be looked at counts too.
-fn has_something_on_top(doc: &Document, page: ObjectId) -> bool {
-    fn of<'a>(doc: &'a Document, dictionary: &'a Object, key: &[u8]) -> Option<&'a Object> {
-        doc.dereference(dictionary.as_dict().ok()?.get(key).ok()?).ok().map(|(_, o)| o)
+/// Whether anything but a link lies on top of the page. `None` when that cannot be looked at.
+fn has_something_on_top(doc: &Document, page: ObjectId) -> Option<bool> {
+    let page = doc.get_dictionary(page).ok()?;
+    // An entry that is null, or leads to an object the file does not have, counts as none.
+    let Some(list) = fonts::entry(doc, page, b"Annots") else { return Some(false) };
+    let mut something = false;
+    for on_top in list.as_array().ok()? {
+        let Ok((_, on_top)) = doc.dereference(on_top) else { continue };
+        if !on_top.is_null() {
+            let kind = fonts::entry(doc, on_top.as_dict().ok()?, b"Subtype")?.as_name().ok()?;
+            something |= kind != b"Link";
+        }
     }
-    let Ok(page) = doc.get_object(page) else { return true };
-    if page.as_dict().is_ok_and(|page| !page.has(b"Annots")) {
-        return false;
-    }
-    let is_link = |o: &Object| {
-        let on_top = doc.dereference(o).ok().map(|(_, o)| o);
-        on_top.and_then(|o| of(doc, o, b"Subtype")?.as_name().ok()).is_some_and(|kind| kind == b"Link")
+    Some(something)
+}
+
+/// A letter that nobody can tell from another one: none at all, a sign no font draws, or one from the
+/// range that means what each font likes. The two bullets of the Symbol fonts are known.
+fn is_nameless(letter: &str) -> bool {
+    let odd = |c: char| match c {
+        '\t' | '\n' | '\r' | '\u{F0A7}' | '\u{F0B7}' => false,
+        '\u{FFFD}' | '\u{E000}'..='\u{F8FF}' => true,
+        c => c.is_control(),
     };
-    !of(doc, page, b"Annots").and_then(|list| list.as_array().ok()).is_some_and(|list| list.iter().all(is_link))
+    letter.is_empty() || letter.contains(odd)
 }
 
 /// The text of every page the library sees, and what is not in it.
@@ -176,11 +190,13 @@ fn read_pages(bytes: &[u8]) -> Result<(Vec<String>, Unseen), OutputError> {
         if pdf_extract::output_doc_page(&doc, &mut reader, number).is_err() {
             break;
         }
-        if reader.nameless {
+        if reader.nameless || !fonts::all_trusted(&doc, page) {
             unseen.nameless.push(number as i32);
         }
-        if has_something_on_top(&doc, page) {
-            unseen.on_top.push(number as i32);
+        match has_something_on_top(&doc, page) {
+            Some(true) => unseen.on_top.push(number as i32),
+            Some(false) => {}
+            None => unseen.unchecked.push(number as i32),
         }
         texts.push(text);
     }
@@ -347,12 +363,48 @@ mod tests {
         assert_eq!(extract_from_bytes(&build_pdf(&pages)).unwrap().unseen, Unseen::default());
         let field = extract_from_bytes(&build_pdf_edited(&pages, |objects| put_on_top(objects, 1, "/Subtype /Widget /FT /Tx /T (rent) /V (1,450)"))).unwrap();
         assert!(!field.text.contains("1,450"));
-        assert_eq!(field.unseen, Unseen { on_top: vec![2], nameless: vec![] });
+        assert_eq!(field.unseen, Unseen { on_top: vec![2], ..Default::default() });
         let link = extract_from_bytes(&build_pdf_edited(&pages, |objects| put_on_top(objects, 1, "/Subtype /Link"))).unwrap();
         assert_eq!(link.unseen, Unseen::default());
         let nameless = extract_from_bytes(&build_pdf_edited(&pages, |objects| write_nameless(objects, 0))).unwrap();
         assert_eq!(nameless.pages[0], "One line 0\nOne line 1", "the letters are gone from the text");
-        assert_eq!(nameless.unseen, Unseen { on_top: vec![], nameless: vec![1] });
+        assert_eq!(nameless.unseen, Unseen { nameless: vec![1], ..Default::default() });
+    }
+
+    #[test]
+    fn a_font_that_does_not_say_its_letters_is_told() {
+        use crate::testsupport::pdfgen::{build_pdf_edited, write_in_font};
+        let nameless = |font: &str| {
+            let pdf = build_pdf_edited(&[lines("One", 2)], |objects| write_in_font(objects, 0, font, "(AB) Tj"));
+            extract_from_bytes(&pdf).unwrap().unseen.nameless
+        };
+        let font = |kind: &str, rest: &str| format!("<< /Type /Font /Subtype /{kind} /BaseFont /Odd /FirstChar 65 /LastChar 66 /Widths [500 500] {rest} >>");
+        let embedded = "/FontDescriptor << /Type /FontDescriptor /FontName /Odd /Flags 4 /FontFile2 5 0 R >>";
+        for (told, font) in [
+            (true, font("Type1", "/Encoding << /Differences [65 /g1 /g2] >>")),
+            (true, font("Type1", "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /one /a0] >>")),
+            (true, font("TrueType", embedded)),
+            (false, font("Type1", "/Encoding << /Differences [65 /one /nine] >>")),
+            (false, font("TrueType", &format!("/Encoding /WinAnsiEncoding {embedded}"))),
+        ] {
+            assert_eq!(nameless(&font), if told { vec![1] } else { vec![] }, "{font}");
+        }
+    }
+
+    #[test]
+    fn what_lies_on_top_is_looked_at_where_it_can_be() {
+        use crate::testsupport::pdfgen::build_pdf_edited;
+        let unseen = |list: &str| {
+            let with = format!(" /Annots {list} /Contents ");
+            let pdf = build_pdf_edited(&[lines("One", 2)], |objects| objects[3] = objects[3].replace(" /Contents ", &with));
+            extract_from_bytes(&pdf).unwrap().unseen
+        };
+        for none in ["null", "[]", "99 0 R", "[99 0 R null]"] {
+            assert_eq!(unseen(none), Unseen::default(), "{none}");
+        }
+        for odd in ["7", "[7]", "[<< /Type /Annot >>]"] {
+            assert_eq!(unseen(odd), Unseen { unchecked: vec![1], ..Default::default() }, "{odd}");
+        }
     }
 
     #[test]
