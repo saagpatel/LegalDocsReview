@@ -1,14 +1,13 @@
 use std::io::Write;
-use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
 
 use crate::ai::{create_provider, page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse};
 use crate::analysis::{self, verify};
+use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments};
 use crate::error::{AppError, AppResult};
-use crate::private_file;
 use crate::quote_match::Lookup;
 
 #[tauri::command]
@@ -20,25 +19,25 @@ pub async fn generate_report(
     let report_content = compose_report(&db, provider, &document_id).await?;
 
     let conn = db.conn.lock().expect("db lock poisoned");
-    save_report(&conn, &db.folder().path.join("reports"), &document_id, &report_content)
+    save_report(&conn, db.folder(), &document_id, &report_content)
 }
 
 /// Saves a report and writes its text file: after an error there is neither, or the message
 /// names the file that could not be removed. The file is named after the whole report id, and an
-/// existing file is never replaced.
-fn save_report(conn: &rusqlite::Connection, folder: &Path, document_id: &str, content: &str) -> AppResult<reports::Report> {
-    std::fs::create_dir_all(folder)?;
+/// existing file is never replaced. It is made and removed in the open folder, wherever its path leads.
+fn save_report(conn: &rusqlite::Connection, folder: &DataFolder, document_id: &str, content: &str) -> AppResult<reports::Report> {
+    let files = folder.folder_or_create("reports")?;
     let tx = conn.unchecked_transaction()?;
     let report = reports::insert(&tx, document_id, "full_analysis", content, "text")?;
-    let path = folder.join(format!("report_{}.txt", report.id));
-    let mut file = private_file::create_new(&path)?;
+    let name = format!("report_{}.txt", report.id);
+    let mut file = files.create(&name)?;
     let saved = file.write_all(content.as_bytes()).map_err(AppError::from).and_then(|()| Ok(tx.commit()?));
     drop(file);
     match saved {
         Ok(()) => Ok(report),
-        Err(error) => Err(match std::fs::remove_file(&path) {
+        Err(error) => Err(match files.remove(&name) {
             Ok(()) => error,
-            Err(left) => AppError::Validation(format!("{error}. The report file could not be removed: {} ({left})", path.display())),
+            Err(left) => AppError::Validation(format!("{error}. The report file could not be removed: {} ({left})", folder.name_of(&format!("reports/{name}")))),
         }),
     }
 }
@@ -300,9 +299,9 @@ mod tests {
     fn a_report_file_has_the_whole_id_in_its_name_and_only_its_owner_can_read_it() {
         let (db, doc) = two_readings();
         let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path().join("reports");
+        let folder = DataFolder::open(dir.path()).unwrap();
         let report = save_report(&db.conn.lock().unwrap(), &folder, &doc, "The rent is due.").unwrap();
-        let path = folder.join(format!("report_{}.txt", report.id));
+        let path = dir.path().join("reports").join(format!("report_{}.txt", report.id));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "The rent is due.");
         #[cfg(unix)]
         {
@@ -322,14 +321,40 @@ mod tests {
              CREATE TRIGGER no AFTER INSERT ON reports BEGIN INSERT INTO late VALUES ('nobody'); END;",
         )
         .unwrap();
-        assert!(save_report(&conn, dir.path(), &doc, "The rent is due.").is_err());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        let (folder, reports) = (DataFolder::open(dir.path()).unwrap(), dir.path().join("reports"));
+        assert!(save_report(&conn, &folder, &doc, "The rent is due.").is_err());
+        assert_eq!(std::fs::read_dir(&reports).unwrap().count(), 0);
         conn.execute_batch("DROP TRIGGER no;").unwrap();
         // The folder cannot be made, because a file has its name.
-        let taken = dir.path().join("reports");
-        std::fs::write(&taken, "").unwrap();
-        assert!(save_report(&conn, &taken, &doc, "The rent is due.").is_err());
+        std::fs::remove_dir(&reports).unwrap();
+        std::fs::write(&reports, "").unwrap();
+        assert!(save_report(&conn, &folder, &doc, "The rent is due.").is_err());
         assert!(reports::list_by_document(&conn, &doc).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_report_goes_into_the_open_folder_wherever_the_path_leads() {
+        let (db, doc) = two_readings();
+        let dir = tempfile::tempdir().unwrap();
+        let [first, away] = ["first", "away"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&first).unwrap();
+        let folder = DataFolder::open(&first).unwrap();
+        // Another installation is there now.
+        std::fs::rename(&first, &away).unwrap();
+        std::fs::create_dir_all(first.join("reports")).unwrap();
+        let files = |folder: &std::path::Path| std::fs::read_dir(folder.join("reports")).unwrap().count();
+        let conn = db.conn.lock().unwrap();
+        save_report(&conn, &folder, &doc, "The rent is due.").unwrap();
+        assert_eq!((files(&away), files(&first)), (1, 0));
+        conn.execute_batch(
+            "CREATE TABLE late (id TEXT REFERENCES documents(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER no AFTER INSERT ON reports BEGIN INSERT INTO late VALUES ('nobody'); END;",
+        )
+        .unwrap();
+        let error = save_report(&conn, &folder, &doc, "The rent is due.").unwrap_err().to_string();
+        assert!(!error.contains("could not be removed"), "{error}");
+        assert_eq!((files(&away), files(&first)), (1, 0));
     }
 
     #[test]
