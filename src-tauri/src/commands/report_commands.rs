@@ -101,6 +101,12 @@ fn build_report_content(
     content.push_str("        LEGAL DOCUMENT REVIEW REPORT\n");
     content.push_str("═══════════════════════════════════════════════════\n\n");
 
+    let coverage = match &extraction.coverage {
+        Some(c) => c.line(),
+        None => "Coverage unknown".to_string(),
+    };
+    content.push_str(&format!("{coverage}\n\n"));
+
     content.push_str("EXECUTIVE SUMMARY\n");
     content.push_str("─────────────────\n");
     content.push_str(summary);
@@ -174,4 +180,41 @@ pub async fn get_reports(
 ) -> AppResult<Vec<reports::Report>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     reports::list_by_document(&conn, &document_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::Coverage;
+
+    fn extraction(coverage: Option<Coverage>) -> ExtractionResponse {
+        ExtractionResponse {
+            parties: vec!["A".into()],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![],
+            contract_type: "lease".into(),
+            raw_json: String::new(),
+            coverage,
+            unconfirmed_types: vec![],
+        }
+    }
+
+    fn risk() -> RiskAssessmentResponse {
+        RiskAssessmentResponse { overall_score: 10, risk_level: "low".into(), flags: vec![], summary: String::new() }
+    }
+
+    #[test]
+    fn the_report_opens_with_the_coverage_line() {
+        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![], split_edges: vec![], };
+        let part = Coverage { read_pages: vec![1, 2, 3], complete: false, ..full.clone() };
+        let a = build_report_content(&extraction(Some(full)), &risk(), "s");
+        let b = build_report_content(&extraction(Some(part)), &risk(), "s");
+        let c = build_report_content(&extraction(None), &risk(), "s");
+        assert!(a.contains("\nRead all 40 pages\n"));
+        assert!(b.contains("\nRead pages 1-3 of 40\n"));
+        assert!(c.contains("\nCoverage unknown\n"));
+        // The line comes before the summary.
+        assert!(a.find("Read all 40 pages").unwrap() < a.find("EXECUTIVE SUMMARY").unwrap());
+    }
 }

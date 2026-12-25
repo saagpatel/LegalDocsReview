@@ -269,4 +269,15 @@ mod tests {
         assert!(!json.contains("the model's own answer"));
         assert!(!json.contains("raw_json") || json.contains("\"raw_json\": \"\""));
     }
+
+    #[test]
+    fn the_summary_prompt_says_only_part_was_read_on_a_part_reading() {
+        let say = "Only part of the contract was read";
+        let part = summary_user_prompt(&extraction(Some(coverage(false))), "{}", "{}");
+        let full = summary_user_prompt(&extraction(Some(coverage(true))), "{}", "{}");
+        let none = summary_user_prompt(&extraction(None), "{}", "{}");
+        assert!(part.contains(say) && part.contains("Do NOT say that any clause is missing"));
+        assert!(!full.contains(say));
+        assert!(!none.contains(say), "providers that send no coverage are not told this");
+    }
 }
