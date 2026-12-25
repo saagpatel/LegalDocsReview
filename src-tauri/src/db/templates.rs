@@ -74,7 +74,7 @@ pub fn list_all(conn: &Connection) -> AppResult<Vec<Template>> {
 /// has to wait.
 pub fn delete_for_good(conn: &Connection, id: &str) -> AppResult<Option<String>> {
     delete(conn, id)?;
-    Ok(super::empty_log(conn))
+    Ok(super::wipe_deleted(conn))
 }
 
 fn delete(conn: &Connection, id: &str) -> AppResult<()> {

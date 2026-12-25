@@ -161,7 +161,7 @@ pub fn delete_for_good(conn: &Connection, id: &str) -> AppResult<Option<String>>
     let tx = conn.unchecked_transaction()?;
     delete(&tx, id)?;
     tx.commit()?;
-    Ok(super::empty_log(conn))
+    Ok(super::wipe_deleted(conn))
 }
 
 /// Deletes a document with everything read from it. Foreign keys take most of it along. A

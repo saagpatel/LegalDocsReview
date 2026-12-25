@@ -11,21 +11,32 @@ pub(crate) mod pages;
 #[cfg(test)]
 mod fixture_tests;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 use std::path::Path;
 use std::sync::Mutex;
 
 use crate::error::AppResult;
 use crate::only_one::InUse;
 
-/// Empties the log of the database, which can still hold text that was just deleted. To be called after
-/// the delete is saved. Returns what the person has to know when that does not work, because another
-/// program is using the database. It waits up to five seconds for that one.
-pub fn empty_log(conn: &Connection) -> Option<String> {
-    // The first column is 1 when somebody was in the way, which is no error to SQLite.
-    let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, bool>(0));
-    let is_empty = matches!(blocked, Ok(false));
-    (!is_empty).then(|| "Its text may still be in the app's database for a while, because another program is using that.".into())
+/// Writes the database anew, without anything that was deleted. secure_delete alone is not enough: when
+/// SQLite moves a row to another page, a copy can stay in the old one. To be called after the delete is
+/// saved. Returns what the person has to know when that does not work.
+pub fn wipe_deleted(conn: &Connection) -> Option<String> {
+    let rewritten = conn.execute_batch("VACUUM");
+    // Also after an error: most of the text goes with the log alone.
+    let is_empty = empty_log(conn);
+    let why = match rewritten.and(is_empty) {
+        Ok(true) => return None,
+        Err(e) if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) => format!("cleaning up failed: {e}"),
+        _ => "another program is using that".into(),
+    };
+    Some(format!("Its text may still be in the app's database for a while, because {why}."))
+}
+
+/// Writes the log into the database and empties it, because it can still hold text that is deleted or
+/// replaced. Returns whether nobody was in the way, which is no error to SQLite.
+fn empty_log(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok(row.get::<_, i64>(0)? == 0))
 }
 
 pub struct Database {
@@ -47,8 +58,8 @@ impl Database {
 
     fn start(path: &Path, in_use: Option<InUse>) -> AppResult<Self> {
         let conn = Connection::open(path)?;
-        // secure_delete overwrites what is deleted. Without it, the text of a deleted contract stays
-        // readable in the database file until its space is used again.
+        // secure_delete overwrites what is deleted or replaced. Without it, that text stays readable in
+        // the database file until its space is used again.
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
@@ -63,6 +74,10 @@ impl Database {
             }
             if let Err(e) = self::documents::drop_lost_comparisons(&conn) {
                 log::warn!("start-up: could not remove comparisons with deleted documents: {e}");
+            }
+            // The app ends without closing the database, so the log of the last time is still there.
+            if !matches!(empty_log(&conn), Ok(true)) {
+                log::warn!("start-up: could not empty the log of the database");
             }
         }
         Ok(db)
@@ -131,7 +146,7 @@ mod tests {
         let [gone, _kept] = ["secret rent", "another rent"].map(|words| document(&conn, words));
         let template = templates::insert(&conn, "T", "lease", None, &text("secret standard")).unwrap();
         // First in the database file itself, so that deleting has to overwrite it there.
-        assert_eq!(empty_log(&conn), None);
+        assert!(empty_log(&conn).unwrap());
         for words in ["secret rent", "secret standard", "another rent"] {
             assert_eq!(files_with(dir.path(), words), ["app.db"], "{words}");
         }
@@ -140,6 +155,51 @@ mod tests {
         assert_eq!(templates::delete_for_good(&conn, &template.id).unwrap(), None);
         assert!(files_with(dir.path(), "secret standard").is_empty());
         assert_eq!(files_with(dir.path(), "another rent"), ["app.db"]);
+    }
+
+    #[test]
+    fn what_an_earlier_version_deleted_goes_with_the_next_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let [first, second] = ["secret rent", "another rent"].map(|words| document(&conn, words));
+        conn.execute_batch("PRAGMA secure_delete=OFF;").unwrap();
+        documents::delete(&conn, &first).unwrap();
+        conn.execute_batch("PRAGMA secure_delete=ON;").unwrap();
+        assert!(empty_log(&conn).unwrap());
+        assert_eq!(files_with(dir.path(), "secret rent"), ["app.db"]);
+        assert_eq!(documents::delete_for_good(&conn, &second).unwrap(), None);
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+    }
+
+    #[test]
+    fn replaced_text_is_gone_after_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let id = document(&conn, "secret rent");
+            assert!(empty_log(&conn).unwrap());
+            pages::store_extraction(&conn, &id, &text("another rent"), Some(1), &[text("another rent")]).unwrap();
+        }
+        // The app ends without closing it.
+        std::mem::forget(db);
+        assert_eq!(files_with(dir.path(), "secret rent"), ["app.db"]);
+        let _db = Database::new(&path).unwrap();
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+        assert_eq!(files_with(dir.path(), "another rent"), ["app.db"]);
+    }
+
+    #[test]
+    fn a_failure_that_is_nobody_elses_fault_says_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("app.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        let note = wipe_deleted(&conn).unwrap();
+        assert!(note.contains("cleaning up failed: cannot VACUUM") && !note.contains("another program"), "{note}");
     }
 
     #[test]
