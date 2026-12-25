@@ -1,7 +1,8 @@
 use std::sync::Arc;
 use tauri::{Manager, State};
 
-use crate::ai::{AiProvider, ExtractionResponse, RiskAssessmentResponse, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::ai::{page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::analysis::{self, verify::{self, ClauseCheck}};
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments, settings};
 use crate::error::{AppError, AppResult};
@@ -41,36 +42,8 @@ pub async fn generate_report(
     document_id: String,
     app_handle: tauri::AppHandle,
 ) -> AppResult<reports::Report> {
-    // Get latest extraction and risk assessment
-    let (extraction_data, risk_data) = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        load_reading(&conn, &document_id)?
-    };
-
-    let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
-        .map_err(|e| AppError::AiProvider(format!("Failed to parse extraction: {e}")))?;
-
-    let risk_flags_parsed: Vec<crate::ai::RiskFlag> = serde_json::from_str(&risk_data.flags)
-        .unwrap_or_default();
-    let risk_response = RiskAssessmentResponse {
-        overall_score: risk_data.overall_score,
-        risk_level: risk_data.risk_level.clone(),
-        flags: risk_flags_parsed,
-        summary: risk_data.summary.clone().unwrap_or_default(),
-    };
-
-    let left_out: Vec<crate::ai::RiskFlag> = risk_data
-        .left_out_flags
-        .as_deref()
-        .and_then(|j| serde_json::from_str(j).ok())
-        .unwrap_or_default();
-
-    // Generate AI summary
     let provider = create_provider(&db)?;
-    let summary = provider.generate_summary(&extraction, &risk_response).await?;
-
-    // Build report content
-    let report_content = build_report_content(&extraction, &risk_response, &left_out, &summary);
+    let report_content = compose_report(&db, provider, &document_id).await?;
 
     // Save report
     let conn = db.conn.lock().expect("db lock poisoned");
@@ -86,6 +59,52 @@ pub async fn generate_report(
     std::fs::write(&export_path, &report_content)?;
 
     Ok(report)
+}
+
+/// The text of a report: one stored reading, its quotes checked against the contract, and a summary
+/// written from the confirmed clauses and the stored risk result.
+async fn compose_report(db: &Database, provider: Arc<dyn AiProvider>, document_id: &str) -> AppResult<String> {
+    analysis::backfill_pages(db, document_id).await;
+    let (extraction_data, risk_data, pages) = {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        let (extraction, risk) = load_reading(&conn, document_id)?;
+        (extraction, risk, analysis::pages_to_read(&conn, document_id)?.0)
+    };
+
+    let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
+        .map_err(|e| AppError::AiProvider(format!("Failed to parse extraction: {e}")))?;
+    let risk = RiskAssessmentResponse {
+        overall_score: risk_data.overall_score,
+        risk_level: risk_data.risk_level.clone(),
+        flags: serde_json::from_str(&risk_data.flags).unwrap_or_default(),
+        summary: risk_data.summary.clone().unwrap_or_default(),
+    };
+    let left_out: Vec<crate::ai::RiskFlag> = risk_data
+        .left_out_flags
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+
+    let checks = verify::check_clauses(&pages, &extraction.clauses);
+    let seen = verify::confirmed_only(&extraction, &checks);
+    let summary = if seen.clauses.is_empty() && !extraction.clauses.is_empty() {
+        "No summary was written, because none of the quotes was found in the contract.".to_string()
+    } else {
+        provider.generate_summary(&seen, &risk).await?
+    };
+    Ok(build_report_content(&extraction, &checks, &risk, &left_out, &summary))
+}
+
+/// "In the contract" with its pages, or that the quote is not confirmed.
+fn quote_line(check: Option<&ClauseCheck>) -> String {
+    let Some(check) = check.filter(|c| c.confirmed) else {
+        return "Not confirmed. This quote was not found in the contract.".to_string();
+    };
+    match check.pages().as_slice() {
+        [] => "In the contract (page not known)".to_string(),
+        [p] => format!("In the contract, page {p}"),
+        many => format!("In the contract, pages {}", page_ranges(many)),
+    }
 }
 
 /// The newest risk result and the extraction it was made from, so a report always describes one
@@ -109,6 +128,7 @@ fn load_reading(
 
 fn build_report_content(
     extraction: &ExtractionResponse,
+    checks: &[ClauseCheck],
     risk: &RiskAssessmentResponse,
     left_out: &[crate::ai::RiskFlag],
     summary: &str,
@@ -123,7 +143,15 @@ fn build_report_content(
         Some(c) => c.line(),
         None => "Coverage unknown".to_string(),
     };
-    content.push_str(&format!("{coverage}\n\n"));
+    content.push_str(&format!("{coverage}\n"));
+    let confirmed = checks.iter().filter(|c| c.confirmed).count();
+    if !checks.is_empty() {
+        content.push_str(&format!(
+            "Quotes found in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right. Parties and dates are not checked.\n",
+            checks.len()
+        ));
+    }
+    content.push('\n');
 
     content.push_str("EXECUTIVE SUMMARY\n");
     content.push_str("─────────────────\n");
@@ -147,14 +175,15 @@ fn build_report_content(
 
     content.push_str("EXTRACTED CLAUSES\n");
     content.push_str("─────────────────\n");
-    for clause in &extraction.clauses {
+    for (i, clause) in extraction.clauses.iter().enumerate() {
         let ref_str = clause.section_reference.as_deref().unwrap_or("N/A");
         content.push_str(&format!(
-            "\n[{}] {} (Ref: {})\n  Importance: {}\n  Text: {}\n",
+            "\n[{}] {} (Ref: {})\n  Importance: {}\n  Quote: {}\n  Text: {}\n",
             clause.clause_type.to_uppercase(),
             clause.title,
             ref_str,
             clause.importance,
+            quote_line(checks.get(i)),
             clause.text
         ));
     }
@@ -167,6 +196,10 @@ fn build_report_content(
         risk.overall_score,
         risk.risk_level.to_uppercase()
     ));
+
+    if confirmed < checks.len() {
+        content.push_str("The score and the flags may count clauses that are not confirmed.\n\n");
+    }
 
     if !risk.flags.is_empty() {
         content.push_str("Risk Flags:\n");
@@ -236,9 +269,9 @@ mod tests {
     fn the_report_opens_with_the_coverage_line() {
         let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![], thin_pages: vec![], split_edges: vec![], notes: vec![] };
         let part = Coverage { read_pages: vec![1, 2, 3], complete: false, ..full.clone() };
-        let a = build_report_content(&extraction(Some(full)), &risk(), &[], "s");
-        let b = build_report_content(&extraction(Some(part)), &risk(), &[], "s");
-        let c = build_report_content(&extraction(None), &risk(), &[], "s");
+        let a = build_report_content(&extraction(Some(full)), &[], &risk(), &[], "s");
+        let b = build_report_content(&extraction(Some(part)), &[], &risk(), &[], "s");
+        let c = build_report_content(&extraction(None), &[], &risk(), &[], "s");
         assert!(a.contains("\nRead all 40 pages\n"));
         assert!(b.contains("\nRead pages 1-3 of 40\n"));
         assert!(c.contains("\nCoverage unknown\n"));
@@ -256,10 +289,10 @@ mod tests {
             clause_reference: None,
             suggestion: None,
         };
-        let with = build_report_content(&extraction(None), &risk(), &[flag], "s");
+        let with = build_report_content(&extraction(None), &[], &risk(), &[flag], "s");
         assert!(with.contains("Not counted, because some of the contract could not be read (1):"));
         assert!(with.contains("There is no indemnification clause."));
-        let without = build_report_content(&extraction(None), &risk(), &[], "s");
+        let without = build_report_content(&extraction(None), &[], &risk(), &[], "s");
         assert!(!without.contains("Not counted"));
     }
 
@@ -318,7 +351,7 @@ mod tests {
         let ext: ExtractionResponse = serde_json::from_str(&data).unwrap();
         assert_eq!(ext.parties, vec!["part reading".to_string()], "not the newer full reading");
         assert_eq!(ra.overall_score, 33);
-        let report = build_report_content(&ext, &risk(), &[], "s");
+        let report = build_report_content(&ext, &[], &risk(), &[], "s");
         assert!(report.contains("Read pages 1-2 of 40"), "{report}");
         assert!(!report.contains("Read all 40 pages"));
     }
@@ -330,5 +363,62 @@ mod tests {
         conn.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM extractions WHERE extracted_data LIKE '%part reading%';").unwrap();
         let err = load_reading(&conn, &doc).unwrap_err();
         assert!(err.to_string().contains("no longer stored"), "{err}");
+    }
+
+    /// Writes the clause titles it was shown into the summary.
+    struct Titles;
+
+    #[async_trait::async_trait]
+    impl AiProvider for Titles {
+        fn name(&self) -> &str { "fake" }
+        async fn extract_clauses(&self, _t: &str, _c: &crate::ai::ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &crate::ai::ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
+        async fn compare_documents(&self, _a: &str, _b: &str, _c: &crate::ai::ContractType) -> AppResult<crate::ai::ComparisonResponse> { unreachable!() }
+        async fn generate_summary(&self, e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> {
+            Ok(format!("Shown: {}.", e.clauses.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(", ")))
+        }
+    }
+
+    async fn report_with(quotes: &[(&str, &str)]) -> String {
+        let db = crate::db::Database::in_memory().unwrap();
+        let pages = vec![vec!["Rent is due on the first day of".to_string()], vec!["each month. No pets are allowed.".to_string()]];
+        let doc = crate::testsupport::ingest(&db, "report", &pages, "lease");
+        {
+            let conn = db.conn.lock().unwrap();
+            let mut e = extraction(None);
+            e.clauses = quotes.iter().map(|(title, text)| crate::ai::ExtractedClause {
+                clause_type: "other".into(), title: title.to_string(), text: text.to_string(), section_reference: None, importance: "low".into(),
+            }).collect();
+            let ext = extractions::insert(&conn, &extractions::CreateExtraction {
+                document_id: doc.clone(), ai_provider: "fake".into(), ai_model: None, contract_type: "lease".into(),
+                extracted_data: serde_json::to_string(&e).unwrap(), confidence_score: None, processing_time_ms: None,
+            }).unwrap();
+            risk_assessments::insert(&conn, &risk_assessments::CreateRiskAssessment {
+                document_id: doc.clone(), extraction_id: ext.id, overall_score: 33, risk_level: "low".into(), flags: "[]".into(),
+                left_out_flags: None, summary: None, ai_provider: "fake".into(),
+            }).unwrap();
+        }
+        compose_report(&db, Arc::new(Titles), &doc).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_report_prints_pages_for_confirmed_quotes_and_marks_the_others() {
+        let quotes = [("Rent", "Rent is due on the first day of each month."), ("Pets", "No pets are allowed."), ("Moon", "The Tenant shall insure the moon.")];
+        let report = report_with(&quotes).await;
+        assert!(report.contains("Quotes found in the contract: 2 of 3."), "{report}");
+        assert!(report.contains("Quote: In the contract, pages 1-2\n"), "{report}");
+        assert!(report.contains("Quote: In the contract, page 2\n"), "{report}");
+        assert_eq!(report.matches("Quote: Not confirmed.").count(), 1, "{report}");
+        assert!(report.contains("Shown: Rent, Pets."), "the summary is written without the invented clause: {report}");
+        assert!(report.contains("may count clauses that are not confirmed"));
+    }
+
+    #[tokio::test]
+    async fn with_no_quote_confirmed_no_summary_is_written() {
+        let report = report_with(&[("Moon", "The Tenant shall insure the moon.")]).await;
+        assert!(report.contains("No summary was written"), "{report}");
+        assert!(!report.contains("Shown:"));
+        let clean = report_with(&[("Pets", "No pets are allowed.")]).await;
+        assert!(!clean.contains("may count clauses"), "{clean}");
     }
 }
