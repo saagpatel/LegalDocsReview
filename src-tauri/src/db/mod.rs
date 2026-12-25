@@ -18,6 +18,12 @@ use std::sync::Mutex;
 use crate::error::AppResult;
 use crate::only_one::InUse;
 
+/// Empties the write-ahead log, which can still hold text that was just deleted. The delete itself is
+/// done already, so it is no error when this fails, for example because another program is reading.
+pub(crate) fn empty_log(conn: &Connection) {
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
 pub struct Database {
     pub conn: Mutex<Connection>,
     /// The last field, so that the lock is let go after the database is closed. Only a test has none.
@@ -37,7 +43,9 @@ impl Database {
 
     fn start(path: &Path, in_use: Option<InUse>) -> AppResult<Self> {
         let conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        // secure_delete overwrites what is deleted. Without it, the text of a deleted contract stays
+        // readable in the database file until its space is used again.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
             _in_use: in_use,
@@ -69,5 +77,57 @@ impl Database {
         let conn = self.conn.lock().expect("db lock poisoned");
         migrations::run(&conn)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::store;
+
+    /// The names of the files in the folder that contain these words.
+    fn files_with(folder: &Path, words: &str) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| std::fs::read(entry.path()).unwrap().windows(words.len()).any(|w| w == words.as_bytes()))
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn the_text_of_a_deleted_document_or_template_is_in_no_file_of_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("app.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        // Long enough for pages of its own.
+        let text = |words: &str| format!("{words} ").repeat(2000);
+        let new = documents::CreateDocument {
+            filename: "a.pdf".into(),
+            original_path: "/x/a.pdf".into(),
+            stored_path: String::new(),
+            file_hash: "h".into(),
+            file_size: 1,
+            contract_type: "lease".into(),
+        };
+        let [gone, _kept] = ["secret rent", "another rent"].map(|words| {
+            let id = documents::insert(&conn, &new).unwrap().id;
+            documents::update_text(&conn, &id, &text(words), 1).unwrap();
+            id
+        });
+        let template = templates::insert(&conn, "T", "lease", None, &text("secret standard")).unwrap();
+        // First in the database file itself, so that deleting has to overwrite it there.
+        empty_log(&conn);
+        for words in ["secret rent", "secret standard", "another rent"] {
+            assert_eq!(files_with(dir.path(), words), ["app.db"], "{words}");
+        }
+
+        store::forget(&conn, &gone).unwrap();
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+        templates::delete(&conn, &template.id).unwrap();
+        assert!(files_with(dir.path(), "secret standard").is_empty());
+        assert_eq!(files_with(dir.path(), "another rent"), ["app.db"]);
     }
 }

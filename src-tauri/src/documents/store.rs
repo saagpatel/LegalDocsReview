@@ -16,7 +16,7 @@ use rusqlite::Connection;
 
 use super::{compute_file_hash, get_file_size};
 use crate::db::documents::{self, CreateDocument, Document};
-use crate::db::Database;
+use crate::db::{empty_log, Database};
 use crate::error::{AppError, AppResult};
 use crate::private_file;
 
@@ -98,6 +98,7 @@ pub fn forget(conn: &Connection, id: &str) -> AppResult<Leftover> {
     // No upload gives a file this name again, so what is true now stays true.
     let is_shared = documents::stored_paths(&tx)?.iter().any(|other| may_be_one_file(&stored, other));
     tx.commit()?;
+    empty_log(conn);
     Ok(Leftover { stored, is_shared })
 }
 
