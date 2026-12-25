@@ -176,6 +176,7 @@ mod tests {
     const A_DOCUMENT: &str = "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
         VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing');";
 
+    #[cfg(unix)]
     fn in_folder(folder: &Path) -> rusqlite::Connection {
         rusqlite::Connection::open(folder.join("legal_docs_review.db")).unwrap()
     }
