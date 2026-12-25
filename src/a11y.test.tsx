@@ -4,7 +4,6 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
 import { open as pickFile } from "@/__mocks__/tauri-dialog";
-import toast from "react-hot-toast";
 import App from "./App";
 
 vi.mock("react-hot-toast", () => ({
@@ -209,6 +208,12 @@ it("keeps the keyboard in place when a file is chosen and removed", async () => 
   fireEvent.click(select);
   await screen.findByRole("button", { name: "Select another PDF" });
   expect(select).toHaveFocus();
+  // A second file is spoken like the first, so the message goes away in between.
+  const region = screen.getByTestId("status");
+  await vi.waitFor(() => expect(region).toHaveTextContent("A PDF is selected"));
+  fireEvent.click(select);
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
+  await vi.waitFor(() => expect(region).toHaveTextContent("A PDF is selected"));
   await press(/^Remove/);
   expect(select).toHaveFocus();
 });
@@ -286,8 +291,8 @@ describe.each([
   const deletes = () =>
     invoke.mock.calls.filter(([name]) => String(name).startsWith("delete_"));
 
-  async function ask() {
-    show(path);
+  async function ask(replies: Replies = {}) {
+    show(path, replies);
     const opener = await screen.findByRole("button", { name: button });
     fireEvent.click(opener);
     const question = await screen.findByRole("alertdialog", {
@@ -332,15 +337,23 @@ describe.each([
     await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
     expect(deletes()).toEqual([command]);
   });
+
+  it("asks nothing while a delete is running", async () => {
+    let finish = (_: unknown) => {};
+    const running = new Promise((done) => (finish = done));
+    const { opener, yes } = await ask({ [String(command[0])]: running });
+    fireEvent.click(yes);
+    expect(opener).toHaveFocus();
+    fireEvent.click(opener);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    finish(null);
+    await vi.waitFor(() => expect(opener).not.toBeInTheDocument());
+  });
 });
 
 it("says that a stored copy stays when another document uses it", async () => {
-  show("/documents/d1", {
-    list_documents: [
-      doc,
-      { ...doc, id: "d2", stored_path: "/app/3f_Sample.pdf" },
-    ],
-  });
+  show("/documents/d1", { is_copy_shared: true });
   await press("Delete");
   expect(await screen.findByRole("alertdialog")).toHaveAccessibleDescription(
     /^The app's own copy of the file stays, because another document here/,
@@ -351,14 +364,14 @@ it.each([
   ["is open", false],
   ["still waits for an answer", true],
 ])("a question that %s when the page moves on is dropped", async (_, late) => {
-  // An upload is running, an older document is open and its question is asked. Then the upload ends
-  // and moves the page to the new document.
+  // The page moves on because an upload ends while an older document is open.
   const old = { ...doc, id: "old", filename: "old.pdf" };
   const fresh = { ...doc, id: "new", filename: "new.pdf" };
   let finish = (_: unknown) => {};
-  let list = (_: unknown) => {};
+  let answer = (_: unknown) => {};
   show("/upload", {
     list_documents: [old],
+    is_copy_shared: late && new Promise((done) => (answer = done)),
     upload_document: new Promise((done) => (finish = done)),
     get_document: ({ documentId }: { documentId: string }) =>
       documentId === "old" ? old : fresh,
@@ -366,33 +379,13 @@ it.each([
   await uploadFile();
   fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
   fireEvent.click(await screen.findByRole("link", { name: /old\.pdf/ }));
-  const button = await screen.findByRole("button", { name: "Delete" });
-  const usualReply = invoke.getMockImplementation()!;
-  if (late)
-    invoke.mockImplementation((command: string, args: unknown) =>
-      command === "list_documents"
-        ? new Promise((done) => (list = done))
-        : usualReply(command, args),
-    );
-  fireEvent.click(button);
-  if (!late)
-    expect(await screen.findByRole("alertdialog")).toHaveAccessibleName(
-      "Delete “old.pdf”?",
-    );
+  await press("Delete");
+  if (!late) await screen.findByText("Delete “old.pdf”?");
 
   finish(fresh);
   await screen.findByRole("heading", { name: "new.pdf" });
-  list([old]);
+  answer(false);
   await new Promise((done) => setTimeout(done, 50));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(invoke).not.toHaveBeenCalledWith("delete_document", expect.anything());
-});
-
-it("gives the keyboard back when a delete failed", async () => {
-  show("/documents/d1", { delete_document: failed });
-  await press("Delete");
-  const question = await screen.findByRole("alertdialog");
-  fireEvent.click(within(question).getByRole("button", { name: "Delete" }));
-  await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
-  expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
 });

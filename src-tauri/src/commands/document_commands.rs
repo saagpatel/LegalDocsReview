@@ -24,8 +24,7 @@ const UNFINISHED: &str = "part";
 /// original would make the copy one that cannot be renamed or deleted.
 fn copy_aside(source: &Path, docs_dir: &Path) -> AppResult<PathBuf> {
     let aside = docs_dir.join(format!("{}.{UNFINISHED}", uuid::Uuid::new_v4()));
-    let copied = File::open(source)
-        .and_then(|mut from| std::io::copy(&mut from, &mut File::create_new(&aside)?));
+    let copied = File::open(source).and_then(|mut from| std::io::copy(&mut from, &mut File::create_new(&aside)?));
     if let Err(e) = copied {
         let _ = std::fs::remove_file(&aside);
         return Err(e.into());
@@ -58,20 +57,19 @@ fn unlocking(copy: &Path, change: impl Fn() -> std::io::Result<()>) -> std::io::
     }
 }
 
-/// Takes off only the lock a person can set in Finder, and leaves every other flag as it is.
+/// Takes off only the lock a person can set in Finder, and leaves every other flag as it is. It works
+/// on the opened file and never through a link: a file behind one is not the app's own.
 #[cfg(target_os = "macos")]
 fn take_lock_off(copy: &Path) {
+    use std::os::fd::AsRawFd;
     use std::os::macos::fs::MetadataExt;
-    use std::os::unix::ffi::OsStrExt;
-    // Not through a link: the file behind it is not the app's own.
-    let Ok(meta) = std::fs::symlink_metadata(copy) else { return };
-    let flags = meta.st_flags();
-    if !meta.is_file() || flags & libc::UF_IMMUTABLE == 0 {
-        return;
-    }
-    if let Ok(path) = std::ffi::CString::new(copy.as_os_str().as_bytes()) {
-        // SAFETY: `path` ends in a zero byte and lives through the call, which only reads it.
-        unsafe { libc::chflags(path.as_ptr(), flags & !libc::UF_IMMUTABLE) };
+    use std::os::unix::fs::OpenOptionsExt;
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let Ok(file) = File::options().read(true).custom_flags(flags).open(copy) else { return };
+    let Ok(meta) = file.metadata() else { return };
+    if meta.is_file() && meta.st_flags() & libc::UF_IMMUTABLE != 0 {
+        // SAFETY: `file` stays open through the call, so its number stands for this file.
+        unsafe { libc::fchflags(file.as_raw_fd(), meta.st_flags() & !libc::UF_IMMUTABLE) };
     }
 }
 
@@ -198,7 +196,15 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
     documents::list_all(&conn)
 }
 
-/// Returns the path of a stored file that was left, because it is not in the app's folder.
+/// True when another document uses the same stored copy, so that it stays after a delete.
+#[tauri::command]
+pub async fn is_copy_shared(db: State<'_, Database>, document_id: String, app_handle: tauri::AppHandle) -> AppResult<bool> {
+    let conn = db.conn.lock().expect("db lock poisoned");
+    is_shared(&conn, &document_id, &docs_dir(&app_handle))
+}
+
+/// Returns the path of a stored file that was left, because it is not in the app's folder or that
+/// folder cannot be reached.
 #[tauri::command]
 pub async fn delete_document(
     db: State<'_, Database>,
@@ -211,21 +217,13 @@ pub async fn delete_document(
 
 /// Deletes a document, everything read from it and its files. The rows only go for good once the files
 /// are gone, so a document whose file cannot be removed stays in the list and can be deleted again.
-fn delete_with_files(
-    conn: &Connection,
-    id: &str,
-    docs_dir: &Path,
-    reports_dir: &Path,
-) -> AppResult<Option<String>> {
+fn delete_with_files(conn: &Connection, id: &str, docs_dir: &Path, reports_dir: &Path) -> AppResult<Option<String>> {
     let tx = conn.unchecked_transaction()?;
     let stored = PathBuf::from(documents::get_by_id(&tx, id)?.stored_path);
     let report_files: Vec<PathBuf> =
         reports::list_by_document(&tx, id)?.iter().map(|r| export_path(reports_dir, &r.id)).collect();
     let copy = own_copy(&stored, docs_dir)?;
-    let shared = match &copy {
-        Some(copy) => is_used_by_another(&tx, id, copy, docs_dir)?,
-        None => false,
-    };
+    let shared = is_shared(&tx, id, docs_dir)?;
     documents::delete(&tx, id)?;
     if let (Some(copy), false) = (&copy, shared) {
         unlocking(copy, || remove_if_there(copy)).map_err(|e| kept(format!("its stored file could not be removed: {e}")))?;
@@ -240,7 +238,9 @@ fn delete_with_files(
     }
     tx.commit()?;
     empty_log(conn);
-    let left = copy.is_none() && !is_missing(&stored);
+    // The app's folder can be a link to a disk that is not there. Then nobody can look at the file.
+    let out_of_reach = !is_missing(docs_dir) && std::fs::canonicalize(docs_dir).is_err();
+    let left = copy.is_none() && (out_of_reach || !is_missing(&stored));
     Ok(left.then(|| stored.to_string_lossy().to_string()))
 }
 
@@ -274,6 +274,14 @@ fn own_copy(stored: &Path, docs_dir: &Path) -> AppResult<Option<PathBuf>> {
         Ok(_) => Ok(Some(moved)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(kept(format!("the app's folder could not be read: {e}")).into()),
+    }
+}
+
+fn is_shared(conn: &Connection, id: &str, docs_dir: &Path) -> AppResult<bool> {
+    let stored = documents::get_by_id(conn, id)?.stored_path;
+    match own_copy(Path::new(&stored), docs_dir)? {
+        Some(copy) => is_used_by_another(conn, id, &copy, docs_dir),
+        None => Ok(false),
     }
 }
 
@@ -523,20 +531,17 @@ mod tests {
     fn a_document_stays_when_its_folder_cannot_be_searched() {
         use std::os::unix::fs::PermissionsExt;
         let (dir, db) = empty();
-        let docs = dir.path().join("documents");
-        std::fs::create_dir(&docs).unwrap();
         let conn = db.conn.lock().unwrap();
-        let doc = store(&conn, &docs, "a.pdf");
-        let allow = |mode| std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(mode)).unwrap();
+        let doc = store(&conn, dir.path(), "a.pdf");
+        let allow = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
         allow(0o000);
-        // Root may look anywhere, so there is nothing to test then.
+        // Root may look anywhere, and then the delete simply works.
         let closed = std::fs::metadata(&doc.stored_path).is_err();
-        let answer = delete_with_files(&conn, &doc.id, &docs, dir.path());
+        let answer = delete_with_files(&conn, &doc.id, dir.path(), dir.path());
         allow(0o700);
-        if closed {
-            assert!(answer.is_err());
-            assert!(documents::get_by_id(&conn, &doc.id).is_ok() && Path::new(&doc.stored_path).exists());
-        }
+        assert_eq!(answer.is_err(), closed);
+        assert_eq!(documents::get_by_id(&conn, &doc.id).is_ok(), closed);
+        assert_eq!(Path::new(&doc.stored_path).exists(), closed);
     }
 
     #[test]
@@ -550,6 +555,20 @@ mod tests {
         assert!(documents::get_by_id(&conn, &doc.id).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_on_a_disk_that_is_not_there_is_named() {
+        let (dir, db) = empty();
+        let (disk, docs) = (dir.path().join("disk"), dir.path().join("documents"));
+        std::fs::create_dir(&disk).unwrap();
+        std::os::unix::fs::symlink(&disk, &docs).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let doc = store(&conn, &docs, "a.pdf");
+        std::fs::rename(&disk, dir.path().join("unplugged")).unwrap();
+        let left = delete_with_files(&conn, &doc.id, &docs, dir.path()).unwrap();
+        assert_eq!(left, Some(doc.stored_path));
+    }
+
     #[test]
     fn a_copy_that_moved_with_its_home_folder_is_found_and_still_shared() {
         for old_home_is_there in [true, false] {
@@ -561,7 +580,9 @@ mod tests {
             if !old_home_is_there {
                 std::fs::remove_dir_all(old.path()).unwrap();
             }
+            assert!(is_shared(&conn, &first.id, new.path()).unwrap());
             delete_with_files(&conn, &first.id, new.path(), new.path()).unwrap();
+            assert!(!is_shared(&conn, &second.id, new.path()).unwrap());
             assert!(moved.exists(), "the second document still uses it");
             delete_with_files(&conn, &second.id, new.path(), new.path()).unwrap();
             assert!(!moved.exists());

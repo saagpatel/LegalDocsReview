@@ -111,6 +111,7 @@
     "serde",
     "serde_json",
     "log",
+    "libc",
     "rusqlite",
     "pdf-extract",
     "uuid",

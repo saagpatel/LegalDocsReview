@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { FileCheck, Plus, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
 import ConfirmDelete from "@/components/ConfirmDelete";
@@ -15,6 +15,8 @@ function Templates() {
     opener: HTMLElement;
     template: Template;
   } | null>(null);
+  // While a delete runs, its button has the keyboard again but asks nothing.
+  const deleting = useRef(false);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [name, setName] = useState("");
@@ -62,14 +64,17 @@ function Templates() {
 
   const handleDelete = useCallback(
     async (id: string) => {
+      deleting.current = true;
       try {
         await deleteTemplate(id);
         toast.success("Template deleted");
-        refresh();
+        await refresh();
       } catch (err) {
         toast.error(
           `Failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+      } finally {
+        deleting.current = false;
       }
     },
     [refresh],
@@ -238,6 +243,7 @@ function Templates() {
               </div>
               <button
                 onClick={(e) =>
+                  !deleting.current &&
                   setAsking({ opener: e.currentTarget, template: tpl })
                 }
                 aria-label={`Delete template ${tpl.name}`}

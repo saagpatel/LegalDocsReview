@@ -14,7 +14,7 @@ import ConfirmDelete from "@/components/ConfirmDelete";
 import Loading from "@/components/Loading";
 import {
   getDocument,
-  listDocuments,
+  isCopyShared,
   deleteDocument,
   analyzeDocument,
   getExtractions,
@@ -52,6 +52,8 @@ function ReviewDetail() {
     shared: boolean;
   } | null>(null);
   const shownId = useRef(id);
+  // While a delete runs, its button has the keyboard again but asks nothing.
+  const deleting = useRef(false);
   useEffect(() => {
     shownId.current = id;
     return () => {
@@ -185,14 +187,10 @@ function ReviewDetail() {
     );
 
   const askToDelete = async (document: Document, opener: HTMLElement) => {
+    if (deleting.current) return;
     try {
-      // On a Mac, names that differ only in case are one file.
-      const file = (d: Document) => d.stored_path.normalize().toLowerCase();
-      const all = await listDocuments();
-      const shared = all.some(
-        (d) => d.id !== document.id && file(d) === file(document),
-      );
-      if (shownId.current === document.id)
+      const shared = await isCopyShared(document.id);
+      if (shownId.current === document.id && !deleting.current)
         setAsking({ document, opener, shared });
     } catch (err) {
       deleteFailed(err);
@@ -200,16 +198,19 @@ function ReviewDetail() {
   };
 
   const handleDelete = async (documentId: string) => {
+    deleting.current = true;
     try {
       const left = await deleteDocument(documentId);
       toast.success("Document deleted");
       if (left)
-        toast(`This file is not in the app's folder and was left: ${left}`, {
+        toast(`This file is out of the app's reach and was left: ${left}`, {
           duration: 15000,
         });
       if (shownId.current === documentId) navigate("/");
     } catch (err) {
       deleteFailed(err);
+    } finally {
+      deleting.current = false;
     }
   };
 

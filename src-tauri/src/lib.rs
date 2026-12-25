@@ -54,6 +54,7 @@ pub fn run() {
             get_document,
             get_document_pages,
             list_documents,
+            is_copy_shared,
             delete_document,
             get_document_stats,
             // Settings

@@ -28,7 +28,12 @@ export async function listDocuments(): Promise<Document[]> {
   return invoke<Document[]>("list_documents");
 }
 
-/** Answers with the path of a stored file that was left, because it is not in the app's folder. */
+/** True when another document uses the same stored copy, so that it stays after a delete. */
+export async function isCopyShared(documentId: string): Promise<boolean> {
+  return invoke<boolean>("is_copy_shared", { documentId });
+}
+
+/** Answers with the path of a stored file that was left, because it is out of the app's reach. */
 export async function deleteDocument(
   documentId: string,
 ): Promise<string | null> {
