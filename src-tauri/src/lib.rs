@@ -2,6 +2,7 @@ mod error;
 mod db;
 mod ai;
 mod documents;
+mod quote_match;
 mod analysis;
 mod commands;
 #[cfg(test)]
