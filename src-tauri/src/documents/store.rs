@@ -98,12 +98,21 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     let shared = documents::other_stored_paths(conn, id)?.iter().map(Path::new).any(|other| {
         other == stored || (real.is_some() && fs::canonicalize(other).ok() == real)
     });
-    if !shared && stored.exists() {
+    // A document without a stored file has nothing to remove. For any other, a file that cannot be
+    // looked at stops the delete, or it would come back with its disk.
+    if !shared && !stored.as_os_str().is_empty() && !is_gone(&stored) {
         remove_file(&stored)?;
     }
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, id)?;
     Ok(tx.commit()?)
+}
+
+/// Only true when somebody could look: a file in a folder that is a link to a disk that is not there
+/// is out of reach, not gone. A folder that was never made, or is there no more, has nothing in it.
+pub fn is_gone(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        && path.parent().is_some_and(|folder| fs::metadata(folder).is_ok() || is_gone(folder))
 }
 
 /// Removes a stored file. If that is refused, Finder's lock may be on it, because earlier versions
@@ -153,7 +162,8 @@ pub fn finish_uploads(db: &Database, docs_dir: &Path) {
 
 /// The document, with its own file under its stored path. Whoever reads or removes a stored file asks
 /// here: while the document's copy still has its unfinished name, something else can have the stored
-/// one. When the upload cannot be finished, this fails, and nothing is read or removed.
+/// one. When the upload cannot be finished, this fails, and nothing is read or removed. Only
+/// `pages::ensure` does not ask: it compares the hash of the file before it reads its pages.
 pub fn settled(conn: &Connection, id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(conn, id)?;
     let copy = Path::new(&doc.stored_path).with_file_name(unfinished_name(id));
@@ -428,6 +438,38 @@ mod tests {
         delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
         assert_eq!(fs::read(foreign).unwrap(), pdf("something else"));
         assert_eq!(app.files().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_stays_while_its_folder_is_on_a_disk_that_is_not_there() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let (disk, away) = (app.dir.path().join("disk"), app.dir.path().join("unplugged"));
+        fs::rename(&app.docs, &disk).unwrap();
+        std::os::unix::fs::symlink(&disk, &app.docs).unwrap();
+        fs::rename(&disk, &away).unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        assert!(delete(&conn, &doc.id).is_err());
+        assert!(documents::get_by_id(&conn, &doc.id).is_ok());
+
+        fs::rename(&away, &disk).unwrap();
+        delete(&conn, &doc.id).unwrap();
+        assert!(app.files().is_empty());
+    }
+
+    #[test]
+    fn a_document_whose_file_is_gone_can_be_deleted() {
+        let app = app();
+        // The file alone is gone, the whole old home is gone, or there never was a file.
+        for stored_path in [app.dir.path().join("a.pdf"), app.dir.path().join("old/home/a.pdf"), PathBuf::new()] {
+            let doc = app.upload("a contract").unwrap();
+            fs::remove_file(&doc.stored_path).unwrap();
+            let conn = app.db.conn.lock().unwrap();
+            documents::move_stored(&conn, &doc.id, &stored_path.to_string_lossy()).unwrap();
+            delete(&conn, &doc.id).unwrap();
+            assert!(documents::get_by_id(&conn, &doc.id).is_err(), "{stored_path:?}");
+        }
     }
 
     /// One thread uploads, and others delete whatever is in the list, as fast as they can.
