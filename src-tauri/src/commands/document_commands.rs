@@ -1,11 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{Manager, State};
 
 use crate::db::Database;
-use crate::db::documents::{self, CreateDocument, Document, DocumentStats};
+use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
-use crate::documents::{compute_file_hash, get_file_size};
-use crate::documents::pdf;
+use crate::documents::{pdf, store};
 use crate::error::AppResult;
 
 #[tauri::command]
@@ -15,42 +14,12 @@ pub async fn upload_document(
     contract_type: String,
     app_handle: tauri::AppHandle,
 ) -> AppResult<Document> {
-    let source = PathBuf::from(&file_path);
-
-    let filename = source
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "unknown.pdf".to_string());
-
-    let file_hash = compute_file_hash(&source)?;
-    let file_size = get_file_size(&source)?;
-
     // Store document in app data directory
     let app_data = app_handle
         .path()
         .app_data_dir()
         .expect("failed to get app data dir");
-    let docs_dir = app_data.join("documents");
-    std::fs::create_dir_all(&docs_dir)?;
-
-    let stored_name = format!("{}_{}", &file_hash[..8], filename);
-    let stored_path = docs_dir.join(&stored_name);
-    std::fs::copy(&source, &stored_path)?;
-
-    let conn = db.conn.lock().expect("db lock poisoned");
-    let doc = documents::insert(
-        &conn,
-        &CreateDocument {
-            filename,
-            original_path: file_path,
-            stored_path: stored_path.to_string_lossy().to_string(),
-            file_hash,
-            file_size,
-            contract_type,
-        },
-    )?;
-
-    Ok(doc)
+    store::upload(&db, Path::new(&file_path), &app_data.join("documents"), contract_type)
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
@@ -151,6 +120,8 @@ pub async fn get_document_stats(db: State<'_, Database>) -> AppResult<DocumentSt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::documents::CreateDocument;
+    use crate::documents::compute_file_hash;
     use crate::testsupport::pdfgen::{build_pdf, build_pdf_compact};
 
     fn lines(p: &str, n: usize) -> Vec<String> {

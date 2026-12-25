@@ -105,7 +105,8 @@
     "uuid",
     "sha2",
     "thiserror",
-    "async-trait"
+    "async-trait",
+    "libc"
   ],
   "notContacted": [
     "https://schema.tauri.app/config/2",
