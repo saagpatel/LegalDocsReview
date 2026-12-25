@@ -94,7 +94,9 @@ pub async fn run_extraction_with(
         }
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-            documents::update_status(&conn, document_id, "error", Some(&e.to_string()))?;
+            // The text is still there, so the document goes back to "extracted" (Analyze stays
+            // available, for example after choosing a larger model) and keeps the message.
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
             Err(e)
         }
     }

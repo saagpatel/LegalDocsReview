@@ -67,6 +67,52 @@ pub struct Coverage {
     pub empty_pages: Vec<i32>,
 }
 
+impl Coverage {
+    /// The one line that heads every analysis and report.
+    pub fn line(&self) -> String {
+        if !self.paged {
+            return if self.complete {
+                "Read the whole text".to_string()
+            } else {
+                "Read part of the text".to_string()
+            };
+        }
+        if self.complete && self.empty_pages.is_empty() {
+            let n = self.page_count;
+            return format!("Read all {n} {}", if n == 1 { "page" } else { "pages" });
+        }
+        let mut line = format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count);
+        match self.empty_pages.as_slice() {
+            [] => {}
+            [p] => line.push_str(&format!(". Page {p} has no text; it may be a scan.")),
+            many => line.push_str(&format!(". Pages {} have no text; they may be scans.", page_ranges(many))),
+        }
+        line
+    }
+}
+
+/// `[1,2,3,5,7,8]` becomes `1-3, 5, 7-8`.
+pub fn page_ranges(pages: &[i32]) -> String {
+    let mut sorted: Vec<i32> = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let mut j = i;
+        while j + 1 < sorted.len() && sorted[j + 1] == sorted[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j == i { sorted[i].to_string() } else { format!("{}-{}", sorted[i], sorted[j]) });
+        i = j + 1;
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExtractedClause {
     pub clause_type: String,
