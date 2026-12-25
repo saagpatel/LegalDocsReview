@@ -93,11 +93,17 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
         raw_json: String::new(),
         coverage: None,
         unconfirmed_types: Vec::new(),
+        skipped: vec![],
     };
     for part in parts {
         for p in part.parties {
             if !merged.parties.iter().any(|x| x.eq_ignore_ascii_case(&p)) {
                 merged.parties.push(p);
+            }
+        }
+        for note in part.skipped {
+            if !merged.skipped.contains(&note) {
+                merged.skipped.push(note);
             }
         }
         merged.effective_date = merged.effective_date.or(part.effective_date);
@@ -279,6 +285,7 @@ mod tests {
             raw_json: "{}".into(),
             coverage: None,
             unconfirmed_types: vec![],
+            skipped: vec![],
         }
     }
 
