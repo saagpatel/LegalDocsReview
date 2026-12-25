@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Deleting a document asks first and says what goes with it
+- "Use as baseline" on a template copies it into the contracts, marked as a baseline, so that others can be compared with it
 
 ### Fixed
 
