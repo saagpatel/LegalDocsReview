@@ -30,14 +30,19 @@ pub struct CreateDocument {
     pub contract_type: String,
 }
 
+#[cfg(test)]
 pub fn insert(conn: &Connection, doc: &CreateDocument) -> AppResult<Document> {
-    let id = uuid::Uuid::new_v4().to_string();
+    insert_as(conn, &uuid::Uuid::new_v4().to_string(), doc)
+}
+
+/// The caller chooses the id, because the stored file is named after it.
+pub fn insert_as(conn: &Connection, id: &str, doc: &CreateDocument) -> AppResult<Document> {
     conn.execute(
         "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![id, doc.filename, doc.original_path, doc.stored_path, doc.file_hash, doc.file_size, doc.contract_type],
     )?;
-    get_by_id(conn, &id)
+    get_by_id(conn, id)
 }
 
 pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<Document> {
@@ -145,7 +150,18 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// The stored files of every other document.
+pub fn other_stored_paths(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT stored_path FROM documents WHERE id <> ?1")?;
+    let paths = stmt.query_map(params![id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(paths)
+}
+
+/// Deletes a document with everything read from it. Foreign keys take most of it along. A
+/// comparison quotes both of its documents, so it goes with either one.
+/// Call it inside a transaction.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1", params![id])?;
     let rows = conn.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("Document {id} not found")));
@@ -290,6 +306,63 @@ mod tests {
         let doc = insert(&conn, &sample_create()).unwrap();
         delete(&conn, &doc.id).unwrap();
         assert!(get_by_id(&conn, &doc.id).is_err());
+    }
+
+    /// Gives a document a row in every table that is about documents.
+    fn fill(conn: &Connection, id: &str) {
+        crate::db::pages::store_extraction(conn, id, "one two", Some(2), &["one".into(), "two".into()]).unwrap();
+        crate::db::reports::insert(conn, id, "full_analysis", "text", "text").unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO extractions (id, document_id, ai_provider, contract_type, extracted_data)
+                 VALUES ('e-{id}', '{id}', 'ollama', 'lease', '{{}}');
+             INSERT INTO risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, ai_provider)
+                 VALUES ('r-{id}', '{id}', 'e-{id}', 1, 'low', '[]', 'ollama');
+             INSERT INTO page_backfill_failed (document_id) VALUES ('{id}');"
+        ))
+        .unwrap();
+    }
+
+    fn count(conn: &Connection, table: &str, condition: &str) -> i64 {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {condition}");
+        conn.query_row(&sql, [], |r| r.get(0)).unwrap()
+    }
+
+    /// How many rows name this document, for each column in the database that holds a document.
+    fn rows_of(conn: &Connection, id: &str) -> Vec<(String, i64)> {
+        let sql = "SELECT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+             WHERE m.type = 'table' AND f.\"table\" = 'documents'";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let columns = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
+        columns
+            .map(|c| c.unwrap())
+            .map(|(table, column)| (format!("{table}.{column}"), count(conn, &table, &format!("{column} = '{id}'"))))
+            .collect()
+    }
+
+    #[test]
+    fn deleting_a_document_takes_all_that_belongs_to_it_and_nothing_else() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let [gone, kept, third] = [0, 1, 2].map(|_| insert(&conn, &sample_create()).unwrap().id);
+        fill(&conn, &gone);
+        fill(&conn, &kept);
+        for (a, b) in [(&gone, &kept), (&kept, &gone), (&kept, &third)] {
+            let sql = "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences)
+                 VALUES (?1 || ?2, ?1, ?2, 'document', '[]')";
+            conn.execute(sql, [a, b]).unwrap();
+        }
+        let before = rows_of(&conn, &gone);
+        assert_eq!(before.len(), 7, "a new table with a document in it: fill it in this test");
+        assert!(before.iter().all(|(_, n)| *n > 0), "{before:?}");
+
+        delete(&conn, &gone).unwrap();
+
+        assert!(get_by_id(&conn, &gone).is_err() && get_by_id(&conn, &kept).is_ok());
+        let after = rows_of(&conn, &gone);
+        assert!(after.iter().all(|(_, n)| *n == 0), "{after:?}");
+        for (table, left) in [("comparisons", 1), ("document_pages", 2), ("reports", 1)] {
+            assert_eq!(count(&conn, table, "1"), left, "{table}");
+        }
     }
 
     #[test]

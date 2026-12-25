@@ -7,6 +7,7 @@ mod quote_match;
 mod analysis;
 mod commands;
 mod navigation;
+mod private_file;
 #[cfg(test)]
 mod testsupport;
 
@@ -44,6 +45,10 @@ pub fn run() {
             let db_path = app_data.join("legal_docs_review.db");
             let database = Database::new(&db_path)
                 .expect("failed to initialize database");
+
+            if let Some(in_use) = documents::store::start(&database, &app_data, &app_data.join("documents")) {
+                app.manage(in_use);
+            }
 
             app.manage(database);
 
