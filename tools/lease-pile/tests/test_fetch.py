@@ -3,6 +3,7 @@ import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
@@ -67,6 +68,7 @@ class Fetching(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.cache = Path(folder.name) / "pages"
         self.fetcher = Fetcher(self.cache, CONTACT)
+        self.addCleanup(self.fetcher.close)
         # Same code path, but to this computer and without the lock on the address.
         self.base = f"http://127.0.0.1:{self.server.server_port}"
         real = self.fetcher._open
@@ -84,7 +86,7 @@ class Fetching(unittest.TestCase):
         return self.fetcher.get(f"https://www.sec.gov{path}", **how)
 
     def kept(self) -> list[Path]:
-        return list(self.cache.iterdir()) if self.cache.exists() else []
+        return [path for path in self.cache.iterdir() if path.name != "in-use.lock"]
 
     def test_it_names_itself_waits_its_turn_and_asks_once_for_each_page(self) -> None:
         Site.answers = {"/a": page(b"A"), "/b": page(b"B")}
@@ -158,6 +160,52 @@ class Fetching(unittest.TestCase):
         self.assertFalse(caught.exception.for_good)
         self.assertEqual(self.kept(), [])
 
+    def test_a_part_of_a_page_is_not_the_page(self) -> None:
+        part = {"Content-Range": "bytes 0-2/100"}
+        Site.answers = {"/a": page(b"abc", 206, **part)}
+        with self.assertRaisesRegex(Unusable, "206") as caught:
+            self.get("/a")
+        self.assertFalse(caught.exception.for_good)
+        self.assertEqual(self.kept(), [])
+        Site.answers = {"/a": page(b"x" * 100)}
+        self.assertEqual(len(self.get("/a")), 100)
+
+    def test_a_block_notice_counts_with_any_status(self) -> None:
+        Site.answers = {"/a": page(b"<h1>Request Rate Threshold Exceeded</h1>", 503)}
+        with self.assertRaises(Refused):
+            self.get("/a")
+        Site.answers = {"/a": page(b"cut", 503, promised=99)}
+        with self.assertRaisesRegex(Unusable, "503"):
+            self.get("/a")
+
+    def test_a_late_end_is_too_late(self) -> None:
+        def late(site: Site) -> None:
+            site.send_response(200)
+            site.end_headers()
+            site.wfile.write(b"all of it")
+            site.wfile.flush()
+            time.sleep(0.5)
+
+        Site.answers = {"/a": late}
+        with mock.patch.object(fetch, "PAGE_SECONDS", 0.2), self.assertRaisesRegex(Unusable, "not here"):
+            self.get("/a")
+        self.assertEqual(self.kept(), [])
+
+    def test_calls_at_the_same_time_wait_for_each_other(self) -> None:
+        Site.answers = {f"/{n}": page(b"x") for n in range(4)}
+        with ThreadPoolExecutor(8) as pool:
+            got = list(pool.map(self.get, [f"/{n % 4}" for n in range(8)]))
+        self.assertEqual(got, [b"x"] * 8)
+        times = [at for at, _, _ in Site.asked]
+        self.assertEqual(len(times), 4)
+        self.assertTrue(all(b - a >= 0.09 for a, b in zip(times, times[1:], strict=False)), times)
+
+    def test_a_second_run_on_the_same_folder_is_refused(self) -> None:
+        with self.assertRaisesRegex(Refused, "Another run"):
+            Fetcher(self.cache, CONTACT)
+        self.fetcher.close()
+        Fetcher(self.cache, CONTACT).close()
+
     def test_it_visits_nobody_else(self) -> None:
         for url in ("https://example.test/a", "http://www.sec.gov/a", "https://www.sec.gov.example.test/a", "file:///etc/hosts"):
             with self.assertRaises(ValueError):
@@ -196,6 +244,11 @@ class Searching(unittest.TestCase):
         self.assertEqual(fetch.results(answer()).rows, ())
 
     def test_a_changed_layout_is_an_error(self) -> None:
+        for ciks in ("0000012345", [], ["x"], [None], ["1/2"], ["-5"], ["12345678901"]):
+            row = hit("a.htm", "EX-10")
+            row["_source"]["ciks"] = ciks
+            with self.assertRaises(ValueError):
+                fetch.results(answer(row))
         number = {"_id": 7, "_source": {"file_type": "EX-10", "ciks": ["1"]}}
         for changed in (b"<html>", b"{}", b'{"hits": {"hits": {}}}', answer({"_id": "x"}), answer(number), answer(hit("a.htm", "Exhibit 10.1"))):
             with self.assertRaises(ValueError):
