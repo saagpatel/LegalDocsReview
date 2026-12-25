@@ -173,7 +173,9 @@ fn finish_uploads(conn: &Connection, docs_dir: &Path) {
         let stored = stored_path(docs_dir, id);
         let done = match documents::get_by_id(conn, id) {
             Ok(_) if is_free(&stored) => fs::rename(&path, &stored),
-            Ok(_) | Err(AppError::NotFound(_)) => fs::remove_file(&path),
+            // It can be the only copy of a document that is still there.
+            Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+            Err(AppError::NotFound(_)) => fs::remove_file(&path),
             Err(_) => continue,
         };
         if let Err(e) = done {
@@ -387,6 +389,26 @@ mod tests {
         assert_eq!(docs.each_ref().map(text), ["one", "two", "three"]);
         assert!(!lost.exists());
         assert_eq!(app.files().len(), 4, "{:?}", app.files());
+    }
+
+    #[test]
+    fn a_copy_whose_document_is_there_is_never_removed() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let part = app.docs.join(format!("{}.part", doc.id));
+        fs::rename(&doc.stored_path, &part).unwrap();
+        // Something else has the name: a folder, then a file with content.
+        fs::create_dir(&doc.stored_path).unwrap();
+        start(&app.db, app.dir.path(), &app.docs).unwrap();
+        assert_eq!(fs::read_to_string(&part).unwrap(), "a contract");
+        fs::remove_dir(&doc.stored_path).unwrap();
+        fs::write(&doc.stored_path, "something else").unwrap();
+        start(&app.db, app.dir.path(), &app.docs).unwrap();
+        assert_eq!(fs::read_to_string(&part).unwrap(), "a contract");
+        // Once the name is free, the document gets its file.
+        fs::remove_file(&doc.stored_path).unwrap();
+        start(&app.db, app.dir.path(), &app.docs).unwrap();
+        assert_eq!(text(&doc), "a contract");
     }
 
     #[test]
