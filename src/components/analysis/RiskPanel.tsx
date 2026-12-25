@@ -24,9 +24,9 @@ function RiskMeter({ score, level }: { score: number; level: RiskLevel }) {
         <span
           className={`text-2xl font-bold ${
             level === "low"
-              ? "text-green-600"
+              ? "text-green-700"
               : level === "medium"
-                ? "text-yellow-600"
+                ? "text-yellow-700"
                 : "text-red-600"
           }`}
         >
@@ -39,7 +39,7 @@ function RiskMeter({ score, level }: { score: number; level: RiskLevel }) {
           style={{ width: `${Math.min(score, 100)}%` }}
         />
       </div>
-      <div className="flex justify-between text-xs text-gray-400 mt-1">
+      <div className="flex justify-between text-xs text-gray-500 mt-1">
         <span>Low Risk</span>
         <span>High Risk</span>
       </div>
@@ -64,9 +64,12 @@ function FlagItem({ flag }: { flag: RiskFlag }) {
 
   return (
     <div className="flex gap-3 p-3 bg-gray-50 rounded-lg">
-      <Icon className={`h-5 w-5 flex-shrink-0 mt-0.5 ${iconColor}`} />
+      <Icon
+        className={`h-5 w-5 flex-shrink-0 mt-0.5 ${iconColor}`}
+        aria-hidden="true"
+      />
       <div className="min-w-0">
-        <div className="flex items-center gap-2 mb-1">
+        <div className="flex flex-wrap items-center gap-2 mb-1">
           <span className="text-xs font-medium text-gray-500 uppercase">
             {flag.category.replace(/_/g, " ")}
           </span>
@@ -76,6 +79,7 @@ function FlagItem({ flag }: { flag: RiskFlag }) {
             }`}
           >
             {flag.severity}
+            <span className="sr-only"> severity</span>
           </span>
         </div>
         <p className="text-sm text-gray-700">{flag.description}</p>

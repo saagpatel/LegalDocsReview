@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
 import { ArrowLeft, FileBarChart, Download, Copy } from "lucide-react";
 import toast from "react-hot-toast";
+import Loading from "@/components/Loading";
 import { getDocument, getReports } from "@/lib/commands";
 import type { Report } from "@/lib/commands";
 import type { Document } from "@/types";
@@ -47,11 +48,7 @@ function Reports() {
   }, [selectedReport]);
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="animate-spin h-8 w-8 border-2 border-brand-600 border-t-transparent rounded-full" />
-      </div>
-    );
+    return <Loading label="Loading reports" />;
   }
 
   return (
@@ -59,9 +56,10 @@ function Reports() {
       <div className="flex items-center gap-4 mb-6">
         <button
           onClick={() => navigate(`/documents/${id ?? ""}`)}
+          aria-label="Back to the document"
           className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
         >
-          <ArrowLeft className="h-5 w-5" />
+          <ArrowLeft className="h-5 w-5" aria-hidden="true" />
         </button>
         <div>
           <h1 className="text-2xl font-bold">Reports</h1>
@@ -71,7 +69,10 @@ function Reports() {
 
       {reports.length === 0 ? (
         <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
-          <FileBarChart className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+          <FileBarChart
+            className="h-12 w-12 text-gray-300 mx-auto mb-4"
+            aria-hidden="true"
+          />
           <p className="text-gray-500">No reports generated yet</p>
           <button
             onClick={() => navigate(`/documents/${id ?? ""}`)}
@@ -90,6 +91,7 @@ function Reports() {
               <button
                 key={report.id}
                 onClick={() => setSelectedReport(report)}
+                aria-pressed={selectedReport?.id === report.id}
                 className={`w-full text-left p-3 rounded-lg border text-sm transition-colors ${
                   selectedReport?.id === report.id
                     ? "border-brand-500 bg-brand-50"
@@ -99,7 +101,7 @@ function Reports() {
                 <p className="font-medium text-gray-900">
                   {report.report_type.replace(/_/g, " ")}
                 </p>
-                <p className="text-xs text-gray-500">
+                <p className="text-xs text-gray-600">
                   {new Date(report.created_at).toLocaleString()}
                 </p>
               </button>
@@ -116,18 +118,23 @@ function Reports() {
                       onClick={handleCopy}
                       className="flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 px-3 py-1.5 rounded-lg hover:bg-gray-100"
                     >
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                       Copy
                     </button>
                     {selectedReport.export_path && (
                       <button className="flex items-center gap-1 text-sm text-brand-600 hover:text-brand-700 px-3 py-1.5 rounded-lg hover:bg-brand-50">
-                        <Download className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
                         Open File
                       </button>
                     )}
                   </div>
                 </div>
-                <pre className="p-6 text-sm text-gray-700 whitespace-pre-wrap max-h-[600px] overflow-y-auto font-mono">
+                <pre
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Report text"
+                  className="p-6 text-sm text-gray-700 whitespace-pre-wrap max-h-[600px] overflow-y-auto font-mono"
+                >
                   {selectedReport.content}
                 </pre>
               </div>
