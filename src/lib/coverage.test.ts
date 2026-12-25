@@ -73,6 +73,16 @@ describe("coverageLine", () => {
     );
   });
 
+  it("does not call an older reading whole when a part of it had failed", () => {
+    const failed = { ...base, page_count: 6, read_pages: [1, 2, 3, 4, 5, 6] };
+    const c = { ...failed, windows_ok: 2 };
+    expect(coverageLine(c)).toBe(
+      "Read pages 1-6 of 6. Part of the reading failed. Run the analysis again.",
+    );
+    expect(isComplete(c)).toBe(false);
+    expect(isComplete(failed)).toBe(true);
+  });
+
   it("merges ranges", () => {
     expect(pageRanges([3, 1, 2, 2])).toBe("1-3");
     expect(pageRanges([])).toBe("none");

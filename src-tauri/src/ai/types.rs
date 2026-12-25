@@ -89,7 +89,7 @@ impl Coverage {
                 "Read the stored text; pages could not be checked".to_string()
             };
         }
-        let mut line = if self.complete && self.empty_pages.is_empty() {
+        let mut line = if self.complete && self.every_part_answered() && self.empty_pages.is_empty() {
             let n = self.page_count;
             let what = if self.thin_pages.is_empty() { "Read all" } else { "Went through all" };
             format!("{what} {n} {}", if n == 1 { "page" } else { "pages" })
@@ -115,13 +115,21 @@ impl Coverage {
         for n in &self.notes {
             line = add_sentence(&line, n);
         }
+        if !self.every_part_answered() {
+            line = add_sentence(&line, "Part of the reading failed. Run the analysis again.");
+        }
         line
+    }
+
+    /// An older app called a reading complete although a part of it had failed.
+    pub fn every_part_answered(&self) -> bool {
+        self.windows_ok >= self.windows_total
     }
 
     /// True only when every page was read and none of them holds almost nothing. Pages with only a
     /// stamp may be scans whose text was never read, so absence cannot be judged.
     pub fn is_whole(&self) -> bool {
-        self.complete && self.thin_pages.is_empty()
+        self.complete && self.every_part_answered() && self.thin_pages.is_empty()
     }
 }
 
@@ -166,6 +174,37 @@ pub struct RiskAssessmentResponse {
     pub risk_level: String,
     pub flags: Vec<RiskFlag>,
     pub summary: String,
+}
+
+const LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+/// The level a model's word stands for, such as "Very high risk", or `None` for a word the app does not
+/// know. Of two levels, as in "low/medium" or "low to medium", it is the worse one.
+pub fn level_named(word: &str) -> Option<&'static str> {
+    let mut worst = None;
+    let word = word.to_lowercase();
+    let parts = word.split(|c: char| c.is_whitespace() || matches!(c, '/' | '-' | '\u{2013}' | '_' | '.'));
+    for part in parts.filter(|part| !matches!(*part, "" | "risk" | "very" | "to")) {
+        let level = match part {
+            "low" | "minimal" | "minor" => 0,
+            "medium" | "moderate" => 1,
+            "high" | "severe" | "critical" | "extreme" => 2,
+            _ => return None,
+        };
+        worst = worst.max(Some(level));
+    }
+    worst.map(|level: usize| LEVELS[level])
+}
+
+/// The level to show for a score. When the model's own word for it is worse, that one is shown.
+pub fn level_of(score: i32, word: &str) -> &'static str {
+    let from_score = match score {
+        ..=33 => 0,
+        34..=66 => 1,
+        67.. => 2,
+    };
+    let from_word = level_named(word).and_then(|name| LEVELS.iter().position(|l| *l == name)).unwrap_or(0);
+    LEVELS[from_score.max(from_word)]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

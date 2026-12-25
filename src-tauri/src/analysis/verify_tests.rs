@@ -118,7 +118,7 @@ async fn a_clause_that_is_not_confirmed_moves_no_score_and_raises_no_missing_fla
     let scored = provider.scored.lock().unwrap()[0].clone();
     assert_eq!(scored.clauses.len(), 8, "the scorer sees confirmed clauses only");
     assert_eq!(scored.unconfirmed_types, vec!["insurance_requirements", "governing_law"]);
-    assert_eq!((risk.overall_score, risk.risk_level.as_str()), (40, "low"));
+    assert_eq!((risk.overall_score, risk.risk_level.as_str()), (40, "medium"), "the level goes with the score");
     assert_eq!(risk.unconfirmed_clauses, Some(3));
     let flags: Vec<RiskFlag> = serde_json::from_str(&risk.flags).unwrap();
     assert!(flags.is_empty(), "the rules call none of them missing: {flags:?}");

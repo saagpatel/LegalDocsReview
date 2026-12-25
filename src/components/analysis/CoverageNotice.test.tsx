@@ -22,6 +22,14 @@ describe("CoverageNotice", () => {
     );
   });
 
+  it("warns about an older reading that overlooked a part that failed", () => {
+    const failed = { ...whole, windows_total: 5, windows_ok: 4 };
+    render(<CoverageNotice coverage={{ ...failed, thin_pages: [2] }} />);
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent("Only part of the contract was read");
+    expect(notice).toHaveTextContent("Run the analysis again.");
+  });
+
   it("says in words that a part reading is partial, not only in colour", () => {
     const part = { ...whole, complete: false, read_pages: [1, 2, 3] };
     render(<CoverageNotice coverage={part} />);
