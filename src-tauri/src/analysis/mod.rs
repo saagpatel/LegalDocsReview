@@ -7,8 +7,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::ai::{AiProvider, ContractType, ExtractionResponse};
-#[cfg(test)]
-use crate::ai::RiskFlag;
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
@@ -215,5 +213,117 @@ mod tests {
         let doc = documents::get_by_id(&conn, &id).unwrap();
         assert_eq!(doc.processing_status, "extracted", "Analyze must stay available");
         assert_eq!(doc.error_message.as_deref(), Some(err.to_string().as_str()));
+    }
+
+    // ---- the risk step on a part reading ----
+
+    use crate::ai::{ComparisonResponse, Coverage, RiskAssessmentResponse, RiskFlag};
+
+    struct RiskFake;
+
+    #[async_trait::async_trait]
+    impl AiProvider for RiskFake {
+        fn name(&self) -> &str { "fake" }
+        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
+            let flag = |d: &str| RiskFlag {
+                category: "other".into(),
+                severity: "medium".into(),
+                description: d.into(),
+                clause_reference: None,
+                suggestion: None,
+            };
+            Ok(RiskAssessmentResponse {
+                overall_score: 40,
+                risk_level: "medium".into(),
+                flags: vec![
+                    flag("There is no indemnification clause.", Some(true)),
+                    flag("Tenant defaults after one missing payment.", Some(false)),
+                    flag("Late fees are 10 percent a month.", None),
+                ],
+                summary: "Looks ordinary.".into(),
+            })
+        }
+        async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
+        async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+    }
+
+    fn stored_extraction(db: &Database, coverage: Option<Coverage>) -> (String, String) {
+        let conn = db.conn.lock().unwrap();
+        let doc = documents::insert(
+            &conn,
+            &documents::CreateDocument {
+                filename: "lease.pdf".into(),
+                original_path: "lease.pdf".into(),
+                stored_path: "lease.pdf".into(),
+                file_hash: "h".into(),
+                file_size: 1,
+                contract_type: "lease".into(),
+            },
+        )
+        .unwrap();
+        let data = ExtractionResponse {
+            parties: vec![],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![],
+            contract_type: "lease".into(),
+            raw_json: String::new(),
+            coverage,
+            unconfirmed_types: vec![],
+        };
+        let ext = extractions::insert(
+            &conn,
+            &extractions::CreateExtraction {
+                document_id: doc.id.clone(),
+                ai_provider: "fake".into(),
+                ai_model: None,
+                contract_type: "lease".into(),
+                extracted_data: serde_json::to_string(&data).unwrap(),
+                confidence_score: None,
+                processing_time_ms: None,
+            },
+        )
+        .unwrap();
+        (doc.id, ext.id)
+    }
+
+    fn coverage(complete: bool) -> Coverage {
+        Coverage {
+            page_count: 10,
+            read_pages: if complete { (1..=10).collect() } else { vec![1, 2, 3] },
+            windows_total: 2,
+            windows_ok: if complete { 2 } else { 1 },
+            paged: true,
+            complete,
+            empty_pages: vec![],
+            split_edges: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn on_a_part_reading_the_models_absence_flags_go_and_the_summary_says_what_was_read() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(false)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        let text: Vec<&str> = flags.iter().map(|f| f.description.as_str()).collect();
+        assert_eq!(text.len(), 2, "the absence flag is dropped by its field, no rule flag is added: {text:?}");
+        assert_eq!(text[0], "Tenant defaults after one missing payment.", "wording does not matter");
+        assert!(text[1].ends_with(risk_rules::UNCHECKED_NOTE), "a flag without the field is labelled");
+        let summary = ra.summary.unwrap();
+        assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
+        assert!(summary.contains("cover only what was read"));
+    }
+
+    #[tokio::test]
+    async fn a_whole_reading_keeps_flags_unlabelled_and_adds_the_rule_flags() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert!(flags.iter().all(|f| !f.description.ends_with(risk_rules::UNCHECKED_NOTE)));
+        assert!(flags.len() > 3, "the lease has no clauses, so the rule flags are added: {}", flags.len());
+        assert_eq!(ra.summary.as_deref(), Some("Looks ordinary."));
     }
 }

@@ -17,6 +17,9 @@ pub const MAX_WINDOWS: usize = 12;
 /// Bytes of the previous page carried into a window that shares no page with the one before it.
 pub const TAIL_BYTES: usize = 1200;
 
+/// A tail shorter than this (unless it is the whole page) is not worth carrying.
+const MIN_TAIL: usize = 200;
+
 /// A page with fewer letters than this is marked as holding very little text.
 const THIN_LETTERS: usize = 40;
 
@@ -75,31 +78,67 @@ pub fn plan_windows(pages: &[ReadPage], budget_bytes: Option<usize>, max_windows
     windows
 }
 
-/// The last `TAIL_BYTES` of a page, starting at a word.
-fn tail_of(page: &ReadPage) -> String {
-    let t = page.text.trim_end();
-    if t.len() <= TAIL_BYTES {
-        return t.to_string();
+/// A line that starts a paragraph or a numbered section: "3.", "3)", "Section 3", "Article 3".
+fn starts_a_section(line: &str) -> bool {
+    let l = line.trim_start();
+    let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 && l[digits..].starts_with(['.', ')']) {
+        return true;
     }
-    let mut start = t.len() - TAIL_BYTES;
+    let lower = l.to_lowercase();
+    ["section ", "article ", "clause "].iter().any(|k| lower.starts_with(k))
+}
+
+/// The end of a page, at most `max` bytes. The flag says whether the tail starts where a clause
+/// starts (the whole page, a paragraph or a numbered section), so a clause that begins on this
+/// page is carried whole. A tail that starts mid-sentence cannot promise that.
+fn tail_of(page: &ReadPage, max: usize) -> (String, bool) {
+    let t = page.text.trim_end();
+    if t.len() <= max {
+        return (t.to_string(), true);
+    }
+    let mut start = t.len() - max;
     while !t.is_char_boundary(start) {
         start += 1;
     }
     let cut = &t[start..];
-    match cut.find(char::is_whitespace) {
-        Some(i) => cut[i..].trim_start().to_string(),
-        None => cut.to_string(),
+    if let Some(i) = cut.find("\n\n") {
+        let rest = cut[i + 2..].trim_start();
+        if !rest.is_empty() {
+            return (rest.to_string(), true);
+        }
     }
+    for (i, _) in cut.match_indices('\n') {
+        let rest = &cut[i + 1..];
+        if starts_a_section(rest) {
+            return (rest.to_string(), true);
+        }
+    }
+    let snapped = match cut.find(char::is_whitespace) {
+        Some(i) => cut[i..].trim_start(),
+        None => cut,
+    };
+    (snapped.to_string(), false)
 }
 
-/// Window text, with the tail of the page before it when no page is shared with the last window.
-pub fn window_text_with_tail(pages: &[ReadPage], w: Window, carry_tail: bool) -> String {
+/// The text of a window that shares no page with the one before it: the tail of the page before
+/// it (as much as the budget has room for, at most `TAIL_BYTES`) followed by the window. `budget`
+/// of `None` carries no tail. The flag says whether a clause over the page edge is seen whole.
+pub fn window_with_tail(pages: &[ReadPage], w: Window, budget: Option<usize>) -> (String, bool) {
     let body = window_text(pages, w);
-    if carry_tail && w.first > 0 {
-        let prev = &pages[w.first - 1];
-        return format!("[End of page {}, repeated so a clause over the page edge stays whole]\n{}\n{}", prev.number, tail_of(prev), body);
+    if w.first == 0 {
+        return (body, true);
     }
-    body
+    let Some(budget) = budget else { return (body, false) };
+    let prev = &pages[w.first - 1];
+    let header = format!("[End of page {}, repeated for context; its start was read in the window before]\n", prev.number);
+    let free = budget.saturating_sub(body.len() + header.len() + 1);
+    let wanted = prev.text.trim_end().len().min(MIN_TAIL);
+    if free < wanted {
+        return (body, false);
+    }
+    let (tail, boundary) = tail_of(prev, free.min(TAIL_BYTES));
+    (format!("{header}{tail}\n{body}"), boundary)
 }
 
 pub fn window_text(pages: &[ReadPage], w: Window) -> String {
@@ -211,6 +250,7 @@ pub async fn read_contract(
     // The tail of a page rides along in a window that shares no page with the one before it, so the
     // window budget leaves room for it. A budget too small for that carries no tail at all.
     let tail_ok = budget.is_some_and(|b| b >= 4 * TAIL_BYTES);
+    let tail_budget = budget.filter(|_| tail_ok);
     let plan_budget = match budget {
         Some(b) if tail_ok => Some(b - TAIL_BYTES),
         other => other,
@@ -218,11 +258,19 @@ pub async fn read_contract(
     let windows = plan_windows(pages, plan_budget, max_windows);
     let mut parts = Vec::new();
     let mut ok_windows: Vec<bool> = Vec::new();
+    // Whether a clause over the edge before each window is seen whole (a shared page, or a tail
+    // that starts where a clause starts).
+    let mut edge_seen_whole: Vec<bool> = Vec::new();
     let mut read: Vec<i32> = Vec::new();
     let mut last_error: Option<AppError> = None;
     for (i, w) in windows.iter().enumerate() {
         let shares_a_page = i > 0 && windows[i - 1].last >= w.first;
-        let text = window_text_with_tail(pages, *w, tail_ok && !shares_a_page);
+        let (text, whole) = if shares_a_page || i == 0 {
+            (window_text(pages, *w), true)
+        } else {
+            window_with_tail(pages, *w, tail_budget)
+        };
+        edge_seen_whole.push(whole);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
                 parts.push(r);
@@ -246,13 +294,14 @@ pub async fn read_contract(
     }
     read.sort_unstable();
 
-    // An edge between two windows that share no page is covered only by a carried tail, and only
-    // when the later window came back. Otherwise a clause over that edge may be cut in two.
+    // An edge between two windows that share no page is covered only by a carried tail that starts
+    // where a clause starts, and only when both windows came back. Otherwise a clause over that
+    // edge may be cut in two.
     let mut split_edges: Vec<i32> = Vec::new();
     if paged {
         for i in 1..windows.len() {
             let shares_a_page = windows[i - 1].last >= windows[i].first;
-            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] && !tail_ok {
+            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] && !edge_seen_whole[i] {
                 split_edges.push(pages[windows[i].first - 1].number as i32);
             }
         }
@@ -483,6 +532,11 @@ mod tests {
         assert!(!fake.seen.lock().unwrap()[0].contains("[Page 2]"));
     }
 
+    /// A page of about `n` bytes whose last paragraph (about 900 bytes) starts after a blank line.
+    fn paragraphed(n: usize, tag: &str) -> String {
+        format!("{}\n\n{}", words(n - 900, ""), words(900, tag))
+    }
+
     #[tokio::test]
     async fn a_page_with_only_a_stamp_counts_as_read_but_is_marked() {
         let mut pages = lettered(&[300, 300]);
@@ -496,19 +550,58 @@ mod tests {
 
     #[tokio::test]
     async fn the_tail_of_the_previous_page_crosses_an_edge_that_no_window_shares() {
-        // Pages of 3000 bytes, budget 5000: with the tail reserved, one page fits a window.
-        let pages = lettered(&[3000, 3000, 3000]);
+        // Pages of about 3000 bytes, budget 5000: with the tail reserved, one page fits a window.
+        let pages: Vec<ReadPage> = (1..=3)
+            .map(|i| ReadPage { number: i, text: paragraphed(3000, &format!(" END{i}")) })
+            .collect();
         let fake = Fake::new(Some(5000), &[]);
         let p: Arc<dyn AiProvider> = fake.clone();
         let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
         assert_eq!(c.windows_total, 3);
-        assert!(c.complete && c.split_edges.is_empty(), "{c:?}");
+        assert!(c.complete && c.split_edges.is_empty(), "the tail starts at a paragraph: {c:?}");
         let seen = fake.seen.lock().unwrap();
         assert!(!seen[0].contains("repeated"));
         assert!(seen[1].starts_with("[End of page 1"), "{}", &seen[1][..60]);
+        assert!(!seen[1].contains("stays whole"), "the marker promises nothing");
         assert!(seen[1].contains("END1"), "the end of page 1 is in window 2");
-        assert!(seen[1].contains("[Page 2]") && !seen[1].contains("END2 END3"));
+        assert!(seen[1].contains("[Page 2]") && !seen[1].contains("END3"));
         assert!(seen[2].contains("END2"));
+    }
+
+    #[tokio::test]
+    async fn a_tail_that_starts_mid_sentence_does_not_count_as_covering_the_edge() {
+        // Nothing in the last 1200 bytes starts a paragraph or a section, so a clause that began
+        // earlier on the page is not seen whole by any window.
+        let pages = lettered(&[3000, 3000]);
+        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.split_edges, vec![1]);
+        assert!(!c.complete);
+    }
+
+    #[tokio::test]
+    async fn a_numbered_section_start_counts_as_a_clause_start() {
+        let text = format!("{}\n7. Rent is due monthly. {}", words(2000, ""), words(900, " END1"));
+        let pages = vec![ReadPage { number: 1, text }, ReadPage { number: 2, text: words(3000, " END2") }];
+        let p: Arc<dyn AiProvider> = Fake::new(Some(5000), &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert!(c.split_edges.is_empty(), "{c:?}");
+    }
+
+    #[test]
+    fn the_tail_is_cut_to_the_room_the_marker_and_window_leave() {
+        // A page of 9000 bytes fits a budget of 10000 alone, but not with a full tail.
+        let pages = vec![
+            ReadPage { number: 1, text: paragraphed(3000, " END1") },
+            ReadPage { number: 2, text: words(9000, " END2") },
+        ];
+        let w = Window { first: 1, last: 1 };
+        let (text, _) = window_with_tail(&pages, w, Some(10_000));
+        assert!(text.len() <= 10_000, "{} bytes does not fit the budget", text.len());
+        assert!(text.contains("END1"));
+        // With no room at all, there is no tail and the edge is not covered.
+        let (text, whole) = window_with_tail(&pages, w, Some(9_050));
+        assert!(!text.contains("repeated") && !whole);
     }
 
     #[tokio::test]
