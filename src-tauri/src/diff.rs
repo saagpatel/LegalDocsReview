@@ -547,10 +547,10 @@ mod tests {
 
     #[test]
     fn a_word_with_very_many_hyphens_takes_no_long_time() {
-        let long = "a-".repeat(100_000) + "a";
+        let long = "a-".repeat(400_000) + "a";
         let started = std::time::Instant::now();
         assert_eq!(changes(&[&long], &[&long]), vec![]);
-        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
     }
 
     #[test]
