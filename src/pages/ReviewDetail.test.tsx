@@ -55,6 +55,70 @@ const goToSecond = async () => {
   await screen.findByRole("heading", { name: "two.pdf" });
 };
 
+const inQuestion = (name: string) =>
+  within(screen.getByRole("alertdialog")).getByRole("button", { name });
+
+it("asks before a document is deleted, and Keep deletes nothing", async () => {
+  invoke.mockClear();
+  let fail = (_: Error) => {};
+  open({ delete_document: new Promise((_, reject) => (fail = reject)) });
+  const button = await screen.findByRole("button", { name: "Delete" });
+  const deletes = () =>
+    invoke.mock.calls.filter(([command]) => command === "delete_document");
+  fireEvent.click(button);
+  const question = screen.getByRole("alertdialog", {
+    name: "Delete “one.pdf”?",
+  });
+  expect(question).toHaveTextContent("its reports with their text files");
+  expect(question).toHaveTextContent(
+    "unless an earlier version of the app made it",
+  );
+  expect(inQuestion("Keep")).toHaveFocus();
+  fireEvent.click(inQuestion("Keep"));
+  expect(question).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+  expect(deletes()).toHaveLength(0);
+  // A delete that fails leaves the page and the keyboard where they were.
+  fireEvent.click(button);
+  fireEvent.click(inQuestion("Delete"));
+  fail(new Error("busy"));
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "one.pdf could not be deleted: busy",
+    ),
+  );
+  expect(deletes()).toEqual([["delete_document", { documentId: "one" }]]);
+  expect(button).toHaveFocus();
+  expect(button).toHaveAttribute("aria-disabled", "false");
+});
+
+it("closes the question when the page moves on to another document", async () => {
+  open({});
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await goToSecond();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
+it("closes the question when an analysis fails and the page is drawn anew", async () => {
+  let fail = (_: Error) => {};
+  open({ analyze_document: new Promise((_, reject) => (fail = reject)) });
+  fireEvent.click(
+    await screen.findByRole("button", { name: /^(Run|Re-?run|Analy)/ }),
+  );
+  const before = screen.getByRole("button", { name: "Delete" });
+  fireEvent.click(before);
+  // The next answers take a moment, so that the waiting page is drawn in between.
+  const answer = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (...asked) => {
+    await new Promise((done) => setTimeout(done));
+    return answer(...asked);
+  });
+  fail(new Error("no answer"));
+  await vi.waitFor(() => expect(before).not.toBeInTheDocument());
+  await screen.findByRole("button", { name: "Delete" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
 it("says when a deleted document's file was not found", async () => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_document")
@@ -79,11 +143,11 @@ it("says when a deleted document's file was not found", async () => {
     </MemoryRouter>,
   );
   const button = await screen.findByRole("button", { name: "Delete" });
-  act(() => {
-    button.click();
-    button.click();
-  });
-  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  fireEvent.click(inQuestion("Delete"));
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(button);
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   await screen.findByText("Home");
   const deletes = invoke.mock.calls.filter(([c]) => c === "delete_document");
   expect(deletes).toHaveLength(1);
@@ -103,6 +167,7 @@ it("stays on the document the person went to while a delete ran", async () => {
   let done = (_: string | null) => {};
   open({ delete_document: new Promise((resolve) => (done = resolve)) });
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  fireEvent.click(inQuestion("Delete"));
   await goToSecond();
   await act(async () => done(null));
   expect(toast.success).toHaveBeenLastCalledWith("one.pdf was deleted");
