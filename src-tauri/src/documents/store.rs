@@ -38,9 +38,7 @@ fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
 /// Copies a file into the app's folder and adds it as a document.
 pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: String) -> AppResult<Document> {
     let id = uuid::Uuid::new_v4().to_string();
-    let is_new = is_gone(docs_dir);
-    fs::create_dir_all(docs_dir)?;
-    know_folder(&db.conn.lock().expect("db lock poisoned"), docs_dir, is_new);
+    know_folder(&db.conn.lock().expect("db lock poisoned"), docs_dir, is_gone(docs_dir))?;
     let aside = copy_aside(source, docs_dir, &id)?;
     let added = add(db, &id, source, &aside, docs_dir, contract_type);
     if added.is_err() {
@@ -133,7 +131,7 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 /// stops in between, both names lead to the finished copy, and the next start takes the first away.
 fn link_new(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)?;
-    fs::remove_file(from)
+    fs::remove_file(from).inspect_err(|_| drop(fs::remove_file(to)))
 }
 
 /// Deletes a document and its stored file. Earlier versions kept one file for a contract that was
@@ -141,9 +139,8 @@ fn link_new(from: &Path, to: &Path) -> io::Result<()> {
 /// because on a Mac `Lease.pdf` and `lease.pdf` are.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     let stored = PathBuf::from(settled(conn, id)?.stored_path);
-    let real = fs::canonicalize(&stored).ok();
     let shared = documents::other_stored_paths(conn, id)?.iter().map(Path::new).any(|other| {
-        other == stored || (real.is_some() && fs::canonicalize(other).ok() == real)
+        other == stored || is_one_file(other, &stored)
     });
     // A document without a stored file has nothing to remove. For any other, a file that cannot be
     // looked at stops the delete, or it would come back with its disk.
@@ -163,6 +160,17 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(tx.commit()?)
 }
 
+fn is_one_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    let number = |path: &Path| {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    };
+    #[cfg(not(unix))]
+    let number = |path: &Path| fs::canonicalize(path).ok();
+    number(a).is_some_and(|a| number(b) == Some(a))
+}
+
 /// Only true when somebody could look: a file in a folder that is a link to a disk that is not there
 /// is out of reach, not gone. A folder that was never made, or is there no more, has nothing in it.
 pub fn is_gone(path: &Path) -> bool {
@@ -173,35 +181,46 @@ pub fn is_gone(path: &Path) -> bool {
 /// True when a missing file is really missing: its folder is the one the app knows, or there is none.
 pub fn is_known(conn: &Connection, missing: &Path) -> bool {
     let Some(folder) = missing.parent() else { return false };
-    let mark = fs::read_to_string(folder.join(MARK)).ok();
+    let mark = read_mark(folder);
     is_gone(folder) || (mark.is_some() && mark == settings::get(conn, MARK_SETTING).ok().flatten())
 }
 
-/// Puts the mark into the documents folder. A folder is only taken for the app's own when the app just
-/// made it, when the list is empty, or when a file from before there were marks is still in it. An
-/// empty folder in place of a disk that is away gets no mark.
-fn know_folder(conn: &Connection, docs_dir: &Path, is_new: bool) {
-    let mark = || -> AppResult<()> {
-        let known = settings::get(conn, MARK_SETTING)?;
-        if !is_new && (known.is_some() || !docs_dir.is_dir() || !has_an_old_file(conn, docs_dir)?) {
-            return Ok(());
-        }
-        let path = docs_dir.join(MARK);
-        let number = match private_file::create_new(&path) {
-            Ok(mut file) => {
-                let number = known.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-                file.write_all(number.as_bytes())?;
-                number
-            }
-            // The database is newer than the folder.
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => fs::read_to_string(&path)?,
-            Err(e) => return Err(e.into()),
-        };
-        settings::set(conn, MARK_SETTING, &number)
-    };
-    if let Err(e) = mark() {
-        log::warn!("the documents folder got no mark: {e}");
+/// Nothing for a mark that is not whole.
+fn read_mark(folder: &Path) -> Option<String> {
+    fs::read_to_string(folder.join(MARK)).ok().filter(|mark| uuid::Uuid::parse_str(mark).is_ok())
+}
+
+/// Puts the mark into the documents folder, and makes the folder when it `is_new`. Another folder is only
+/// taken for the app's own when the list is empty, or when it has a damaged mark or a file from before
+/// there were marks. An empty folder in place of a disk that is away gets no mark.
+fn know_folder(conn: &Connection, docs_dir: &Path, is_new: bool) -> AppResult<()> {
+    let known = settings::get(conn, MARK_SETTING)?;
+    if is_new {
+        // It gets its name only with the mark in it, so that it is never there without one.
+        let unnamed = docs_dir.with_extension("new");
+        fs::create_dir_all(&unnamed)?;
+        write_mark(conn, &unnamed, known)?;
+        return Ok(fs::rename(&unnamed, docs_dir)?);
     }
+    if let Some(mark) = read_mark(docs_dir) {
+        // The database can be newer than the folder.
+        return if known.is_none() { settings::set(conn, MARK_SETTING, &mark) } else { Ok(()) };
+    }
+    let is_damaged = docs_dir.join(MARK).is_file();
+    if is_damaged || (known.is_none() && docs_dir.is_dir() && has_an_old_file(conn, docs_dir)?) {
+        write_mark(conn, docs_dir, known)?;
+    }
+    Ok(())
+}
+
+/// The file has its name only when it is whole and on the disk, and the database hears of it last.
+fn write_mark(conn: &Connection, folder: &Path, known: Option<String>) -> AppResult<()> {
+    let mark = known.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let unnamed = folder.join(format!("{MARK}-new"));
+    let mut file = File::create(&unnamed)?;
+    file.write_all(mark.as_bytes()).and_then(|()| file.sync_all())?;
+    fs::rename(&unnamed, folder.join(MARK))?;
+    settings::set(conn, MARK_SETTING, &mark)
 }
 
 /// Files that this version stored do not count: they can have come into the wrong folder.
@@ -248,7 +267,9 @@ fn take_lock_off(_stored: &Path) {}
 /// Tidies what an upload left behind when the app stopped. Called once, at the start.
 pub fn finish_uploads(db: &Database, docs_dir: &Path) {
     let conn = db.conn.lock().expect("db lock poisoned");
-    know_folder(&conn, docs_dir, false);
+    if let Err(e) = know_folder(&conn, docs_dir, false) {
+        log::warn!("start-up: the documents folder got no mark: {e}");
+    }
     let Ok(entries) = fs::read_dir(docs_dir) else { return };
     for path in entries.flatten().map(|entry| entry.path()) {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
@@ -266,6 +287,9 @@ pub fn finish_uploads(db: &Database, docs_dir: &Path) {
 /// `pages::ensure` does not ask: it compares the hash of the file before it reads its pages.
 pub fn settled(conn: &Connection, id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(conn, id)?;
+    if doc.stored_path.is_empty() {
+        return Ok(doc);
+    }
     let copy = Path::new(&doc.stored_path).with_file_name(unfinished_name(id));
     if !fs::exists(&copy)? {
         return Ok(doc);
@@ -638,6 +662,30 @@ mod tests {
         finish_uploads(&app.db, &app.docs);
         delete(&app.db.conn.lock().unwrap(), &missing.id).unwrap();
         assert_eq!(text(&there), "3f_there.pdf");
+    }
+
+    #[test]
+    fn a_damaged_mark_is_mended_and_that_of_another_folder_does_not_count() {
+        let app = app();
+        let docs = ["one", "two"].map(|content| app.upload(content).unwrap());
+        docs.iter().for_each(|doc| fs::remove_file(&doc.stored_path).unwrap());
+        let mark = fs::read_to_string(app.docs.join(MARK)).unwrap();
+        fs::write(app.docs.join(MARK), uuid::Uuid::new_v4().to_string()).unwrap();
+        assert!(delete(&app.db.conn.lock().unwrap(), &docs[0].id).is_err());
+
+        // As a power cut can leave it.
+        fs::write(app.docs.join(MARK), "").unwrap();
+        assert!(delete(&app.db.conn.lock().unwrap(), &docs[0].id).is_err());
+        finish_uploads(&app.db, &app.docs);
+        assert_eq!(fs::read_to_string(app.docs.join(MARK)).unwrap(), mark);
+        delete(&app.db.conn.lock().unwrap(), &docs[0].id).unwrap();
+
+        // The folder is never there without its mark, also when making it stopped halfway before.
+        fs::remove_dir_all(&app.docs).unwrap();
+        fs::create_dir(app.docs.with_extension("new")).unwrap();
+        app.upload("three").unwrap();
+        assert_eq!(fs::read_to_string(app.docs.join(MARK)).unwrap(), mark);
+        delete(&app.db.conn.lock().unwrap(), &docs[1].id).unwrap();
     }
 
     #[test]
