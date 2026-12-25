@@ -145,6 +145,31 @@ pub fn comparison_user_prompt(text_a: &str, text_b: &str, contract_type: &Contra
     )
 }
 
+pub fn explain_change_system_prompt() -> &'static str {
+    "You explain one change between two versions of a contract passage. Use only the text given. \
+     Do not add facts, advice or opinions about fairness. Reply in plain text, at most two sentences."
+}
+
+pub fn explain_change_user_prompt(
+    passage_a: &str,
+    passage_b: &str,
+    changed_a: &str,
+    changed_b: &str,
+    contract_type: &ContractType,
+) -> String {
+    let or_none = |s: &str| if s.trim().is_empty() { "(none)".to_string() } else { s.to_string() };
+    format!(
+        "This is a {}. One passage changed between the old and the new version. Say what changed and what it does to the meaning.\n\n\
+         OLD PASSAGE:\n{}\n\nNEW PASSAGE:\n{}\n\n\
+         WORDS AROUND THE CHANGE, OLD:\n{}\n\nWORDS AROUND THE CHANGE, NEW:\n{}",
+        contract_type.display_name(),
+        or_none(passage_a),
+        or_none(passage_b),
+        or_none(changed_a),
+        or_none(changed_b)
+    )
+}
+
 pub fn summary_system_prompt() -> &'static str {
     "You are a legal document summarizer. Write a concise, client-ready executive summary. \
      Respond with plain text only — no JSON, no markdown headers."

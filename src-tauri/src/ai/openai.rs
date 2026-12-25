@@ -152,6 +152,19 @@ impl AiProvider for OpenAiProvider {
         super::ollama::parse_comparison_response_public(&response)
     }
 
+    async fn explain_change(
+        &self,
+        passage_a: &str,
+        passage_b: &str,
+        changed_a: &str,
+        changed_b: &str,
+        contract_type: &ContractType,
+    ) -> AppResult<String> {
+        let system = prompts::explain_change_system_prompt().to_string();
+        let prompt = prompts::explain_change_user_prompt(passage_a, passage_b, changed_a, changed_b, contract_type);
+        self.call_api(&system, &prompt, 512, false).await
+    }
+
     async fn generate_summary(
         &self,
         extraction: &ExtractionResponse,

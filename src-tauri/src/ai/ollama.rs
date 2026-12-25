@@ -372,6 +372,19 @@ impl AiProvider for OllamaProvider {
         parse_comparison_response(&response)
     }
 
+    async fn explain_change(
+        &self,
+        passage_a: &str,
+        passage_b: &str,
+        changed_a: &str,
+        changed_b: &str,
+        contract_type: &ContractType,
+    ) -> AppResult<String> {
+        let system = prompts::explain_change_system_prompt().to_string();
+        let prompt = prompts::explain_change_user_prompt(passage_a, passage_b, changed_a, changed_b, contract_type);
+        self.generate_text(&system, &prompt).await
+    }
+
     async fn generate_summary(
         &self,
         extraction: &ExtractionResponse,

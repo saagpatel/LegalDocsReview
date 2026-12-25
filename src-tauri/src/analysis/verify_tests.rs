@@ -127,6 +127,9 @@ impl AiProvider for Scripted {
     async fn compare_documents(&self, _a: &str, _b: &str, _ct: &ContractType) -> AppResult<ComparisonResponse> {
         unreachable!()
     }
+    async fn explain_change(&self, _a: &str, _b: &str, _ca: &str, _cb: &str, _c: &ContractType) -> AppResult<String> {
+        unreachable!()
+    }
     async fn generate_summary(&self, e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> {
         self.summary_clause_count.lock().unwrap().push(e.clauses.len());
         Ok("A short summary.".into())

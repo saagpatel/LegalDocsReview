@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use tauri::State;
 
-use crate::ai::{AiProvider, ContractType, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::ai::{AiProvider, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::analysis;
 use crate::db::Database;
-use crate::db::{comparisons, documents, settings};
+use crate::db::{comparisons, settings};
 use crate::error::{AppError, AppResult};
 
 fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
@@ -41,39 +42,8 @@ pub async fn compare_documents(
     document_a_id: String,
     document_b_id: String,
 ) -> AppResult<comparisons::Comparison> {
-    let (text_a, text_b, contract_type_str) = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        let doc_a = documents::get_by_id(&conn, &document_a_id)?;
-        let doc_b = documents::get_by_id(&conn, &document_b_id)?;
-
-        let text_a = doc_a.raw_text.ok_or_else(|| {
-            AppError::Validation("Document A has no extracted text".to_string())
-        })?;
-        let text_b = doc_b.raw_text.ok_or_else(|| {
-            AppError::Validation("Document B has no extracted text".to_string())
-        })?;
-
-        (text_a, text_b, doc_a.contract_type)
-    };
-
-    let contract_type = contract_type_str
-        .parse::<ContractType>()
-        .map_err(|_| AppError::Validation(format!("Unknown contract type: {contract_type_str}")))?;
-
-    let provider = create_provider(&db)?;
-    let result = provider.compare_documents(&text_a, &text_b, &contract_type).await?;
-
-    let differences_json = serde_json::to_string(&result.differences)
-        .map_err(AppError::Json)?;
-
-    let conn = db.conn.lock().expect("db lock poisoned");
-    comparisons::insert(&conn, &comparisons::CreateComparison {
-        document_a_id: &document_a_id,
-        document_b_id: Some(&document_b_id),
-        template_id: None,
-        comparison_type: "document_vs_document",
-        differences: &differences_json,
-        summary: Some(&result.summary),
-        ai_provider: Some(provider.name()),
-    })
+    // The changes come from an exact word comparison. A provider only explains them, and the
+    // comparison works the same without one.
+    let provider = create_provider(&db).ok();
+    analysis::compare::compare(&db, &document_a_id, &document_b_id, provider).await
 }
