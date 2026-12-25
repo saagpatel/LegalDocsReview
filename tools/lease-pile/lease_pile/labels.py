@@ -119,7 +119,11 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
     at = _find(quote, clause.text) if quote.strip() == quote and quote else -1
     if at < 0:
         raise ValueError("the quote is not word for word in this clause")
-    touched = [(a, b) for a, b in sentences(clause.text, clause.heading) if a < at + len(quote) and at < b]
+    every = [found.start() for found in re.finditer(rf"(?<!\w){re.escape(quote)}(?!\w)", clause.text)]
+    cut = sentences(clause.text, clause.heading)
+    if len({tuple(clause.text[a:b] for a, b in cut if a < one + len(quote) and one < b) for one in every}) > 1:
+        raise ValueError("these words stand in more than one sentence of the clause: quote more of the one that is meant")
+    touched = [(a, b) for a, b in cut if a < at + len(quote) and at < b]
     if len(touched) > 1:
         raise ValueError("the quote runs over more than one sentence: each needs a label of its own")
     if len(quote.split()) <= FEW_WORDS and not any(clause.text[a:b].strip(" .;") == quote.strip(" .;") for a, b in touched):

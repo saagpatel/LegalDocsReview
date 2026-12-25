@@ -94,8 +94,8 @@ line is one label in a fixed form:
 - `odd`, from 0 to 10, says how surprising the demand is. It can be left out.
 - A sentence that only defines or repeats something gets the words "no demand" as its `what`.
 
-A label is refused when its quote is not word for word in that clause or runs over more than one
-sentence, when its limit or trigger is not in the quote, or when it has another form. The command
+A label is refused when its quote is not word for word in that clause, runs over more than one
+sentence, or stands in two different ones, when its limit or trigger is not in the quote, or when it has another form. The command
 names each refused line.
 
 Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
@@ -142,12 +142,12 @@ look for a twin of each of the twelve in the whole list of demands. The command 
 line. `list` is the fingerprint of the list that was read. When a demand or a quote in it changes,
 the search has to be done again.
 
-Under each quote the page has the whole clause, closed until one opens it, with the quote marked and
-with every clause above it (2 above 2.2). Of a clause with more than 600 words it shows the first and
-last part, what stands around the quote, and how many words are left out. The quote itself runs to
-the full stop, takes the words that lead into a list with it, and a next sentence that begins like
-"However". Above it stand the title of its clause and what the clauses above it say. Such rules miss
-cases. That is why the whole clause is there. On paper only the quotes are shown, and the page says so.
+The words of the lease come first and largest. The label stands below them, small, and the page says
+that it can be wrong. Under it is the whole clause, closed until one opens it, with the quote marked
+and with every clause above it (2 above 2.2). The quote itself runs to the full stop, takes the words
+that lead into a list with it, and a next sentence that begins like "However". Above it stand the
+title of its clause and what the clauses above it say. Such rules miss cases. That is why the whole
+clause is there. On paper only the quotes are shown, and it says at each one where the clause goes on.
 
 A clause that seems to name a company, anywhere in what is shown, is left out, because companies
 appear only through the link. That check knows the parties named at the top of the lease and endings such as "Inc.". It

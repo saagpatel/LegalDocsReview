@@ -12,8 +12,6 @@ from .split import NUMBER, _parts
 from .store import Pile, made_up
 
 WANT = 12
-MOST_WORDS, PART = 600, 240
-"""Of a clause with more words than this only so many are shown at its beginning and at its end."""
 LONGEST = 700
 """A longer quote is no longer a single clause that one reads for fun."""
 ENDINGS = "Inc|LLC|L\\.L\\.C|Corp|Corporation|Incorporated|Ltd|Limited|LLP|L\\.?P|N\\.A|Co|Company|Holdings|Partners|Partnership|Properties|Associates|Trust|Bank"
@@ -61,10 +59,20 @@ class Entry:
     def quote(self) -> str:
         return self.clause[self.start : self.stop]
 
+    @property
+    def around(self) -> str:
+        """Where the clause says more than the quote: before it, after it, or both."""
+        before = self.clause[: self.start].strip() != self.title
+        return " and ".join(word for word, there in (("before", before), ("after", self.clause[self.stop :].strip())) if there)
+
+
+def _short_hash(text: str) -> str:
+    return sha256(text.encode()).hexdigest()[:16]
+
 
 def fingerprint(demands: list[Demand]) -> str:
     """Stands for a list of demands: another key or another quote in it, and the fingerprint is another one."""
-    return sha256("\n".join(sorted({f"{demand.key} | {demand.quote}" for demand in demands})).encode()).hexdigest()[:16]
+    return _short_hash("\n".join(sorted({f"{demand.key} | {demand.quote}" for demand in demands})))
 
 
 def names_a_company(quote: str, lease: str, summary: str = "") -> bool:
@@ -115,17 +123,25 @@ def whole_sentences(clause: str, heading: str, at: int, end: int) -> tuple[int, 
     return start + len(clause[start:]) - len(clause[start:].lstrip()), len(clause[: ends[last]].rstrip())
 
 
-def _above(pile: Pile, demand: Demand) -> list[tuple[str, str]]:
-    """The title and text of every clause that the one of this demand is a part of, from the outside in."""
-    rows = pile.db.execute("SELECT number, article, heading, text FROM clauses WHERE lease = ? ORDER BY start", (demand.lease,)).fetchall()
-    own = _parts(demand.clause)
-    above = [("", article) for number, article, _, _ in rows if number == demand.clause and article]
-    for number, _, heading, text in rows:
-        parts = _parts(number)
-        if len(parts) < len(own) and own[: len(parts)] == parts:
+def _above(pile: Pile, demand: Demand, lease: str) -> list[tuple[str, str]]:
+    """The title and text of everything that the clause of this demand is a part of, from the outside in: 2, then 2.2."""
+    rows = pile.db.execute("SELECT number, heading, start, text FROM clauses WHERE lease = ? ORDER BY start", (demand.lease,)).fetchall()
+    own, here = _parts(demand.clause), next(start for number, _, start, _ in rows if number == demand.clause)
+    above: dict[tuple[int, ...], tuple[str, str]] = {}
+    # A bare title such as "ARTICLE 2" belongs to no clause. The last one in front of the clause is the one, not the one in the contents.
+    inside = [(start, start + len(text)) for _, _, start, text in rows]
+    lines, at = lease[:here].split("\n"), 0
+    for n, line in enumerate(lines):
+        if (found := NUMBER.match(line)) and not any(a <= at < b for a, b in inside):
+            parts = _parts(found["named"] or found["plain"] or found["single"])
+            title = f"{line} {lines[n + 1]}" if n + 1 < len(lines) and not line[found.end() :] and not NUMBER.match(lines[n + 1]) else line
+            above[parts] = (title.strip(), "")
+        at += len(line) + 1
+    for number, heading, start, text in rows:
+        if start < here:
             first = _text(text, heading, len(text))
-            above.append((text[:first].strip(), text[first:].strip()))
-    return above
+            above[_parts(number)] = (text[:first].strip(), text[first:].strip())
+    return [above[own[:size]] for size in range(1, len(own)) if own[:size] in above]
 
 
 def _entry(pile: Pile, demand: Demand) -> Entry:
@@ -140,10 +156,17 @@ def _entry(pile: Pile, demand: Demand) -> Entry:
     if re.fullmatch(NUMBER, title) and len(before.split()) <= LONGEST_TITLE + 1 and not DUTY_WORDS.search(before):
         # A few words in front that the splitter did not take for a title are shown as well.
         title = before
-    return Entry(demand, url, clause, start, stop, title, _above(pile, demand))
+    return Entry(demand, url, clause, start, stop, title or demand.clause, _above(pile, demand, lease))
 
 
-def _objection(entry: Entry, lease: str) -> str:
+def _in_two_senses(entry: Entry, heading: str) -> bool:
+    """Whether the words of the label stand in the clause more than once, in sentences that differ."""
+    quote = entry.demand.quote
+    places = (found.start() for found in re.finditer(re.escape(quote), entry.clause))
+    return len({entry.clause[slice(*whole_sentences(entry.clause, heading, at, at + len(quote)))] for at in places}) > 1
+
+
+def _objection(entry: Entry, heading: str, lease: str) -> str:
     """Why a clause does not go on the page, or nothing."""
     quote, lead_in = entry.quote, " ".join(text for _, text in entry.above)
     if len(quote) > LONGEST:
@@ -152,6 +175,8 @@ def _objection(entry: Entry, lease: str) -> str:
         return "what stands above it is too long for the page"
     if (quote[:1].islower() or quote[:1].isdigit()) and not ITEM.match(quote):
         return "begins in the middle of a sentence"
+    if _in_two_senses(entry, heading):
+        return "its words stand in the clause twice, in different sentences"
     if PAGE_NUMBER.search(quote):
         return "a page number stands in it"
     whole = " | ".join([entry.clause, *(part for one in entry.above for part in one)])
@@ -175,7 +200,8 @@ def choose(groups: list[Group], pile: Pile, want: int = WANT) -> tuple[list[Entr
             continue
         entry = _entry(pile, demand)
         lease = pile.db.execute("SELECT text FROM leases WHERE id = ?", (demand.lease,)).fetchone()[0]
-        if reason := _objection(entry, lease):
+        heading = pile.db.execute("SELECT heading FROM clauses WHERE lease = ? AND number = ?", (demand.lease, demand.clause)).fetchone()[0]
+        if reason := _objection(entry, heading, lease):
             left.append((group, reason))
         elif any(one.url == entry.url and one.quote == entry.quote for one in entries):
             left.append((group, "stands in a sentence that is already there"))
@@ -202,6 +228,7 @@ h2 { font-size: 1rem; line-height: 1.5rem; font-weight: 600; color: var(--soft);
 blockquote { margin: 0 0 0.75rem; font: 1.375rem/1.45 Charter, "Iowan Old Style", Georgia, serif; white-space: pre-line; }
 a { color: inherit; text-underline-offset: 0.2em; display: inline-block; padding: 0.25rem 0; }
 a:hover { color: var(--rule); }
+.label { font-size: 0.875rem; color: var(--soft); }
 summary { cursor: pointer; padding: 0.25rem 0; }
 .whole { margin: 0.5rem 0 1rem; padding-left: 1rem; border-left: 3px solid var(--line); white-space: pre-line; }
 mark { background: var(--note); color: inherit; }
@@ -222,41 +249,24 @@ a:focus-visible, summary:focus-visible { outline: 3px solid var(--rule); outline
 MADE_UP = "Made up. These leases and their companies do not exist. The clauses were written to try out this page."
 
 
-def _heading(demand: Demand) -> str:
+def label_of(demand: Demand) -> str:
     who = {"both": "Both parties", "nobody": "Nobody"}.get(demand.who, demand.who.capitalize())
     return f"{who}: {demand.what}" if demand.duty == "states" else f"{who} {demand.duty} {demand.what}"
 
 
-def _shown(text: str, start: int = 0, stop: int = 0) -> str:
-    """A whole text for the page, with the quote in it marked. Of a very long one the first and last part, and what is around the quote."""
-    words = [found.span() for found in re.finditer(r"\S+", text)]
-    near = [n for n, (a, b) in enumerate(words) if a < stop and start < b]
-    keep = set(range(len(words)))
-    if len(words) > MOST_WORDS:
-        keep = {n for n in keep if n < PART or n >= len(words) - PART or (near and near[0] - PART // 4 <= n <= near[-1] + PART // 4)}
-    out, at, n = "", 0, 0
-    while n < len(words):
-        if n not in keep:
-            gap = next((later for later in range(n, len(words)) if later in keep), len(words))
-            out += f" <em>[{gap - n} words are left out here. They are in the lease.]</em> "
-            n, at = gap, words[gap][0]
-            continue
-        a, b = words[n]
-        out += html.escape(text[at:a]) + ("<mark>" if near and n == near[0] else "") + html.escape(text[a:b]) + ("</mark>" if near and n == near[-1] else "")
-        n, at = n + 1, b
-    return out
-
-
 def _item(number: int, entry: Entry) -> str:
-    context = [f"Part of {(title or text).rstrip(' .:')}" + (f", which begins: “{text}”" if title and text else "") for title, text in entry.above]
-    context += [f"Clause {entry.title.rstrip(' .:')}"] if entry.title else []
-    whole = "".join(f'<p class="whole">{_shown(" ".join(part for part in one if part))}</p>' for one in entry.above)
-    whole += f'<p class="whole">{_shown(entry.clause, entry.start, entry.stop)}</p>'
+    above = [f"Part of {(title or text).rstrip(' .:')}" + (f", which begins: “{text}”" if title and text else "") for title, text in entry.above]
+    whole = "".join(f'<p class="whole">{html.escape(" ".join(part for part in one if part))}</p>' for one in entry.above)
+    before, after = (html.escape(part) for part in (entry.clause[: entry.start], entry.clause[entry.stop :]))
+    whole += f'<p class="whole">{before}<mark>{html.escape(entry.quote)}</mark>{after}</p>'
     link = f"Made-up lease for number {number} (the link leads nowhere)" if made_up(entry.url) else f"Read number {number} in the filing"
     return (
-        f'<li><span class="number" aria-hidden="true">{number}</span><h2>{html.escape(_heading(entry.demand))}</h2>\n'
-        + "".join(f'<p class="soft">{html.escape(line)}</p>\n' for line in context)
-        + f"<blockquote>{html.escape(entry.quote)}</blockquote>\n"
+        f'<li><span class="number" aria-hidden="true">{number}</span>'
+        + "".join(f'<p class="soft">{html.escape(line)}</p>\n' for line in above)
+        + f"<h2>Clause {html.escape(entry.title.rstrip(' .:'))}</h2>\n"
+        f"<blockquote>{html.escape(entry.quote)}</blockquote>\n"
+        + (f'<p class="paper">The clause says more {entry.around} this.</p>\n' if entry.around else "")
+        + f'<p class="label">Label: {html.escape(label_of(entry.demand))}</p>\n'
         f"<details><summary>Read the whole clause of number {number}</summary>{whole}</details>\n"
         f'<a href="{html.escape(entry.url)}" rel="noreferrer">{link}</a></li>'
     )
@@ -284,12 +294,13 @@ def page(entries: list[Entry], leases: int, demands: int, today: date, left_out:
 {f'<p class="made-up">{MADE_UP}</p>' if fake else ""}
 <p>{said} from {where}. Among {demands} different demands, each of these was found in one lease only.{left}</p>
 <p><strong>Rare in this pile only. Not legal advice.</strong></p>
+<p>The label under each clause was written by a person or a program and can be wrong. Only the words in quotation style come from the lease.</p>
 <p class="soft">Names of companies were looked for, and clauses with one were left out. One can still slip through.</p>
 <p class="paper">On paper only the quotes are shown. Read each whole clause in the lease before you rely on a quote.</p>
 <ol>
 {chr(10).join(items)}
 </ol>
-<p class="soft">The large text is word for word from the lease. The short line above it is a summary and not part of the lease. Read the whole clause: what stands around a sentence can change what it means, and so can another clause of the lease.</p>
+<p class="soft">The large text, and the whole clause that opens below it, are word for word from the lease. Read the whole clause: what stands around a sentence can change what it means, and so can another clause of the lease.</p>
 <p class="soft">Counted on {today:%B} {today.day}, {today.year}.</p>
 </main>
 </body>

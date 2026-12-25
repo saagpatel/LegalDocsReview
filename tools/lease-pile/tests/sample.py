@@ -15,8 +15,7 @@ def make(folder: Path, seed: int = 12) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     truth = planted.prepare(folder, seed, size=12, hidden=12)
     planted.hunt(folder, truth)
-    if tool.booklet(folder) == 0:
-        raise RuntimeError("a page before anybody has searched for twins")
+    tool.booklet(folder)
     asked = json.loads((folder / "to-search.json").read_text(encoding="utf-8"))
     with (folder / "labels.jsonl").open("a", encoding="utf-8") as labels:
         for one in asked["search"]:

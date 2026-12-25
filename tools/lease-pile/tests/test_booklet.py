@@ -144,7 +144,7 @@ class Booklet(unittest.TestCase):
         self.assertEqual(set(seen.quotes), {sentence for _, sentence in planted.ODD.values()})
         self.assertTrue(all(quote in leases[link] for quote, link in zip(seen.quotes, seen.links, strict=True)))
         self.assertEqual(text.count("Made-up lease for number"), 12)
-        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "(made up)</title>"):
+        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "was written by a person or a program and can be wrong", "(made up)</title>"):
             self.assertIn(words, text)
         self.assertFalse(seen.tags & {"script", "img", "link", "iframe", "form", "svg"})
         self.assertNotRegex(text, r"url\(|@import")
@@ -197,7 +197,7 @@ class Booklet(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose(groups, pile)
 
-    def printed(self, lines: list[str], number: str, words: str, what: str = "keep a goat on the roof", front: str = "LEASE") -> tuple[Page, list[str], str]:
+    def printed(self, lines: list[str], number: str, words: str, what: str = "keep a goat on the roof", front: str = "LEASE", duty: str = "must") -> tuple[Page, list[str], str]:
         """The page for one label, why the clause was left out, and the text of the page. The clauses come out of the real splitter."""
         pile = Pile(":memory:")
         lines = [front, *lines]
@@ -205,10 +205,11 @@ class Booklet(unittest.TestCase):
         for one in split(lines).clauses:
             row = (one.number, one.heading, one.article, one.start, one.text)
             pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, ?, ?, ?, ?, ?)", row)
-        fixed = {"who": "tenant", "duty": "must", "what": what, "limit": "", "trigger": "", "odd": 9}
+        fixed = {"who": "tenant", "duty": duty, "what": what, "limit": "", "trigger": "", "odd": 9}
         found = read([json.dumps({"lease": "https://example.test/1", "clause": number, "quote": words, **fixed})], pile)
         self.assertEqual(found.refused, [])
         entries, left = choose(count(found, 1), pile)
+        self.entries = entries
         text = page(entries, 1, 1, TODAY)
         return Page(text), [reason for _, reason in left], text
 
@@ -226,7 +227,7 @@ class Booklet(unittest.TestCase):
             seen, left, text = self.printed(f"1. Use. {clause}".split("\n"), "1", words)
             self.assertEqual((seen.quotes, left), ([wanted or clause], []))
             self.assertEqual((seen.whole, seen.marked), ([f"1. Use. {clause}"], seen.quotes))
-            self.assertIn('<p class="soft">Clause 1. Use</p>', text)
+            self.assertIn('<h2>Clause 1. Use</h2>', text)
         for clause, reason in (
             (f"and {goat} at noon.", "middle of a sentence"), (f"10 days a year Tenant shall {goat}.", "middle of a sentence"),
             (f"Tenant shall {goat}; {'very ' * 200} much.", "too long"), (f"Tenant shall {goat}\n12\nat noon.", "page number"),
@@ -250,25 +251,40 @@ class Booklet(unittest.TestCase):
         self.assertEqual(seen.quotes, ["(a) Smoking in the hall. (b) Goats on the roof."])
         self.assertIn("Clause 3. Prohibited Uses<", text)
         lines = [f"1. Term. {more}", "ARTICLE 2", "PROHIBITED USES", f"2.1 Goats. Goats on the roof at any hour. {more}"]
-        self.assertIn("Part of PROHIBITED USES<", self.printed(lines, "2.1", "Goats on the roof at any hour.")[2])
+        self.assertIn("Part of ARTICLE 2 PROHIBITED USES<", self.printed(lines, "2.1", "Goats on the roof at any hour.")[2])
 
-    def test_a_very_long_clause_says_how_much_is_left_out(self) -> None:
-        words = [f"Word{n}" for n in range(2000)]
+    def test_a_long_clause_is_there_as_a_whole(self) -> None:
         goat = "Tenant shall keep a goat."
-        clause = f"1. Use. {' '.join(words[:1000])}. {goat} {' '.join(words[1000:])}."
-        seen, _, text = self.printed([clause], "1", goat)
-        self.assertEqual((seen.quotes, seen.marked), ([goat], [goat]))
-        self.assertEqual(len(re.findall(r"\[\d+ words are left out here", text)), 2)
-        shown = len(re.findall(r"Word\d+", seen.whole[0]))
-        self.assertEqual(shown + sum(map(int, re.findall(r"\[(\d+) words", text))), 2000)
-        for there in ("Word0 ", "Word999.", "Word1000 ", "Word1999."):
-            self.assertIn(there, seen.whole[0])
+        clause = f"1. Use. {' '.join(f'Word{n}' for n in range(1000))}. {goat} The foregoing does not apply. {'And so on. ' * 500}End."
+        self.assertEqual(self.printed([clause], "1", goat)[0].whole, [clause])
+
+    def test_the_same_words_in_two_senses(self) -> None:
+        goat = "keep a goat on the roof"
+        clause = f"1. Use. Tenant may {goat} in May. Tenant pays. In June Tenant shall not {goat}."
+        pile, lines = Pile(":memory:"), [clause]
+        pile.db.execute("INSERT INTO leases VALUES (1, 'https://example.test/1', 'lease', ?, 'kept', '')", (clause,))
+        pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, '1', 'Use', '', 0, ?)", (clause,))
+        fixed = {"who": "tenant", "duty": "must not", "what": goat, "limit": "", "trigger": ""}
+        line = json.dumps({"lease": "https://example.test/1", "clause": "1", "quote": goat, **fixed})
+        self.assertIn("more than one sentence of the clause", read([line], pile).refused[0][1])
+        self.assertEqual(self.printed(lines, "1", f"In June Tenant shall not {goat}.")[0].quotes, [f"In June Tenant shall not {goat}."])
+        twice = f"1. Use. Tenant shall {goat}. Tenant pays. Tenant shall {goat}."
+        self.assertEqual(self.printed([twice], "1", goat)[0].quotes, [f"Tenant shall {goat}."])
+        lists = f"1. Use. Tenant shall: (a) pay; (b) {goat}; (c) sing. Tenant shall not: (a) smoke; (b) {goat}; (c) dance."
+        self.assertEqual(self.printed([lists], "1", f"(b) {goat};")[1], ["its words stand in the clause twice, in different sentences"])
+
+    def test_paper_says_where_a_clause_goes_on(self) -> None:
+        goat = "Tenant shall keep a goat."
+        for clause, around in ((f"{goat} If Landlord objects, the foregoing shall not apply.", "after"), (f"Tenant pays. {goat}", "before"), (f"A pays. {goat} B pays.", "before and after"), (goat, "")):
+            text = self.printed([f"1. Use. {clause}"], "1", goat)[2]
+            self.assertEqual(re.findall(r'<p class="paper">The clause says more (.*) this', text), [around] if around else [], clause)
+        self.assertIn("  .paper { display: block; }", text[text.index("@media print") :])
 
     def test_the_summary_line_is_escaped_and_names_nobody(self) -> None:
         self.assertIn("Tenant must keep a &lt;b&gt;goat", self.printed(["1. Use. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.", "keep a <b>goat</b>")[2])
         text = self.printed(["1. Cats & <i>Dogs</i>. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.")[2]
         self.assertNotIn("<i>", text)
-        self.assertIn('<p class="soft">Clause 1. Cats &amp; &lt;i&gt;Dogs&lt;/i&gt;</p>', text, "a title that the splitter did not see")
+        self.assertIn('<h2>Clause 1. Cats &amp; &lt;i&gt;Dogs&lt;/i&gt;</h2>', text, "a title that the splitter did not see")
         for what in ("feed the goat of mossgate", "feed the goat of acme inc", "feed the hp goat"):
             left = self.printed(["1. Use. Tenant shall keep a goat."], "1", "Tenant shall keep a goat.", what, "LEASE between HP, as Landlord, and Mossgate, as Tenant.")[1]
             self.assertEqual(left, ["names a company"], what)
