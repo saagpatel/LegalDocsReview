@@ -1184,7 +1184,7 @@ mod tests {
             let text = format!("The tenant accepts the fee \u{2611}{selector}");
             assert!(other_mark(&[&text], "The tenant accepts the fee").is_some(), "{selector:?}");
             assert_eq!(found(&[&text], "The tenant accepts the fee"), vec![], "{selector:?}");
-            for quote in [format!("The tenant accepts the fee \u{2611}"), format!("The tenant accepts the fee \u{2611}{selector}")] {
+            for quote in ["The tenant accepts the fee \u{2611}".to_string(), format!("The tenant accepts the fee \u{2611}{selector}")] {
                 assert_eq!(found(&[&text], &quote).len(), 1, "{quote}");
             }
             let plain = "The tenant accepts the fee \u{2611}";
