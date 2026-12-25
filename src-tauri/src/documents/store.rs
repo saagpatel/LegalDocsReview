@@ -124,9 +124,9 @@ impl Leftover {
     /// Removes the file, unless another document may use it. Returns what the person has to know about
     /// files that are still there. It can wait for a slow disk, so do not hold the database here.
     pub fn clean_up(self) -> Option<String> {
-        let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports are still there, in the folder {}", folder.display()));
+        let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports may still be in the folder {}", folder.display()));
         let notes: Vec<String> = self.remove_file().into_iter().chain(reports).collect();
-        (!notes.is_empty()).then(|| notes.join(" "))
+        (!notes.is_empty()).then(|| notes.iter().map(|note| note.trim_end_matches('.')).collect::<Vec<_>>().join(". "))
     }
 
     fn remove_file(self) -> Option<String> {
@@ -421,7 +421,7 @@ mod tests {
         assert_eq!(delete(&conn, &without.id).unwrap(), None);
         fs::remove_file(&with.stored_path).unwrap();
         let note = delete(&conn, &with.id).unwrap().unwrap();
-        assert!(note.contains("not found") && note.ends_with("The text files of its reports are still there, in the folder /app/reports"), "{note}");
+        assert!(note.contains("not found") && note.ends_with(". The text files of its reports may still be in the folder /app/reports"), "{note}");
     }
 
     #[test]

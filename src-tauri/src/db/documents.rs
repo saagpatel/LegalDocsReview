@@ -179,6 +179,15 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Earlier versions kept a comparison with a deleted document, and its quotes, without the document.
+pub fn drop_lost_comparisons(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM comparisons WHERE document_b_id IS NULL AND comparison_type IN ('exact_words', 'document_vs_document')",
+        [],
+    )?;
+    Ok(())
+}
+
 pub fn get_stats(conn: &Connection) -> AppResult<DocumentStats> {
     let total: i64 = conn.query_row("SELECT COUNT(*) FROM documents", [], |row| row.get(0))?;
     let analyzed: i64 = conn.query_row(
@@ -362,7 +371,9 @@ mod tests {
 
     #[test]
     fn a_comparison_left_without_its_second_document_goes_at_the_next_start() {
-        let db = test_db();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
         let conn = db.conn.lock().unwrap();
         let [a, b] = [0, 1].map(|_| insert(&conn, &sample_create()).unwrap().id);
         for (id, second, kind) in [
@@ -376,7 +387,10 @@ mod tests {
                 params![id, a, second, kind],
             ).unwrap();
         }
-        crate::db::migrations::run(&conn).unwrap();
+        drop(conn);
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
         let mut left = conn.prepare("SELECT id FROM comparisons ORDER BY id").unwrap();
         let left: Vec<String> = left.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
         assert_eq!(left, ["whole", "with a template"]);
