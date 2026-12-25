@@ -79,6 +79,11 @@ fn quote_lines(check: Option<&Lookup>, quote: &str) -> String {
     let place = match check {
         Some(Lookup::Found(place)) => place,
         Some(Lookup::TooShort) => return format!("Not checked: too short to confirm.\n  Text: {quote}"),
+        Some(Lookup::OtherMark(place)) => {
+            let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
+            let at = if pages.is_empty() { String::new() } else { format!(" (page {})", page_ranges(&pages)) };
+            return format!("Not confirmed. These words {}{at}\n  Text: {quote}", verify::OTHER_MARK);
+        }
         Some(Lookup::Missing) | None => return format!("Not confirmed. These words were not found in the contract.\n  Text: {quote}"),
     };
     let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
@@ -143,7 +148,7 @@ fn build_report_content(
     let left_out_clauses = checks.len() - confirmed;
     if !checks.is_empty() {
         content.push_str(&format!(
-            "Quotes found in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right, and it does not check parties and dates.\n\
+            "Quotes confirmed in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right, and it does not check parties and dates.\n\
              A quote may leave out words before or after it, such as \"not\" or an exception. Read the page.\n",
             checks.len()
         ));
@@ -209,6 +214,12 @@ fn build_report_content(
             extraction.clauses.len()
         )),
         Some(_) => {}
+    }
+    // The check has become stricter since some scores were made.
+    if left_out_of_score.is_some_and(|n| n as usize != left_out_clauses) {
+        content.push_str(&format!(
+            "Now {left_out_clauses} clause(s) are not confirmed. The check of the quotes has changed since this score was made, so the score and its flags may count some of them. Run the analysis again for a new one.\n\n"
+        ));
     }
 
     if !risk.flags.is_empty() {
@@ -423,7 +434,7 @@ mod tests {
             ("Terms", "Net 30"),
         ];
         let report = report_with(&quotes, Some(2)).await;
-        assert!(report.contains("Quotes found in the contract: 2 of 4."), "{report}");
+        assert!(report.contains("Quotes confirmed in the contract: 2 of 4."), "{report}");
         assert!(report.contains("Quote: In the contract, pages 1-2\n  Text: Rent is due on the first day of each month.\n  Words just after it in the contract: \". No pets are allowed.\"\n"), "{report}");
         assert!(report.contains("Quote: In the contract, page 2\n  Words just before it in the contract: \"Rent is due on the first day of each month. No\"\n  Text: pets are allowed\n"), "{report}");
         assert_eq!(report.matches("Quote: Not confirmed.").count(), 1, "{report}");
@@ -441,5 +452,9 @@ mod tests {
         assert!(report.contains("This score was made before quotes were checked") && report.contains("The summary leaves out 1"), "{report}");
         let clean = report_with(&[("Pets", "No pets are allowed.")], Some(0)).await;
         assert!(!clean.contains("Not confirmed") && !clean.contains("before quotes were checked"), "{clean}");
+        assert!(!clean.contains("has changed since"), "{clean}");
+        // The score counted a clause that is not confirmed today.
+        let old = report_with(&[("Pets", "No pets are allowed."), ("Moon", "The Tenant shall insure the moon.")], Some(0)).await;
+        assert!(old.contains("Now 1 clause(s) are not confirmed. The check of the quotes has changed since"), "{old}");
     }
 }

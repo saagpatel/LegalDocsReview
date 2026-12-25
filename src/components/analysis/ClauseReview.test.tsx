@@ -54,7 +54,9 @@ describe("ClauseReview", () => {
     expect(await row(/Rent.*In the contract, page 2/)).toBeInTheDocument();
     expect(await row(/Moon.*Not confirmed/)).toBeInTheDocument();
     expect(
-      screen.getByText("1 of 2 quotes found in the contract, 1 not confirmed."),
+      screen.getByText(
+        "1 of 2 quotes confirmed in the contract, 1 not confirmed.",
+      ),
     ).toBeInTheDocument();
   });
 
@@ -91,6 +93,34 @@ describe("ClauseReview", () => {
     expect(screen.queryByRole("region")).not.toBeInTheDocument();
     expect(
       screen.getByText(/These words were not found in the contract/),
+    ).toBeInTheDocument();
+  });
+
+  it("shows where words with another tick mark stand and does not call them missing", async () => {
+    const marked = {
+      ...answer.checks[0]!,
+      state: "other_mark" as const,
+      before: "\u25cb",
+    };
+    checksFor.mockResolvedValue({
+      ...answer,
+      checks: [marked, answer.checks[1]!],
+    });
+    render(<ClauseReview clauses={clauses} extractionId="e1" />);
+    fireEvent.click(await row(/Rent.*Not confirmed, check the mark, page 2/));
+    expect(
+      screen.getByText(
+        /stand in the contract, but a mark beside them.*Look there/,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not found in the contract/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Show in the contract" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "0 of 2 quotes confirmed in the contract, 2 not confirmed.",
+      ),
     ).toBeInTheDocument();
   });
 
