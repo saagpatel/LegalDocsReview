@@ -72,100 +72,71 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
     documents::insert_as(&conn, id, &new)
 }
 
-/// Deletes a document and its stored file. Earlier versions kept one file for a contract that was
-/// uploaded twice: it stays until the last of its documents goes.
-/// Returns the stored path when that file was not there. The document is still deleted. If it cannot
-/// be told whether another document has the same file, nothing is deleted.
+/// Deletes a document and its stored file. Returns a sentence for the person when that file was not
+/// there, or is still there under another name. After an error nothing is deleted.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
-    let stored_path = documents::get_by_id(conn, id)?.stored_path;
-    let stored = PathBuf::from(&stored_path);
-    let mut missing = None;
-    if !stored_path.is_empty() {
-        let mut shared = false;
-        for other in documents::stored_paths_like(conn, id)? {
-            shared = shared || same_entry(&stored, Path::new(&other))?;
-        }
-        let there = if shared { fs::symlink_metadata(&stored).map(drop) } else { remove_file(&stored) };
-        match there {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => missing = Some(stored_path),
-            Err(e) => return Err(e.into()),
-        }
-    }
+    let stored = documents::get_by_id(conn, id)?.stored_path;
+    let note = if stored.is_empty() { None } else { remove_unless_used(Path::new(&stored), &documents::other_stored_paths(conn, id)?)? };
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, id)?;
     tx.commit()?;
-    Ok(missing)
+    Ok(note)
 }
 
-/// Whether both paths lead to the same entry of the same folder, so that removing one removes the
-/// other. Two hard links are two entries, and each belongs to its document.
-fn same_entry(stored: &Path, other: &Path) -> AppResult<bool> {
-    if stored == other {
-        return Ok(true);
-    }
-    // A path that leads nowhere is not the file. One that cannot be followed might be.
-    let real = |path: &Path| match fs::canonicalize(path) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        found => found.map(Some),
+/// Earlier versions kept one file for a contract that was uploaded twice, and a person may have put
+/// links into the folder. So as long as another document reaches the same file, however it does,
+/// nothing on the disk is touched.
+fn remove_unless_used(stored: &Path, others: &[String]) -> AppResult<Option<String>> {
+    let path = stored.display();
+    let Some(file) = which_file(stored)? else {
+        return Ok(Some(format!("Its file was not found: {path}. If it is on a disk that is not connected, it is still there.")));
     };
-    match (real(stored)?, real(other)?) {
-        (Some(a), Some(b)) => same_entry_of(stored, other, &a, &b),
-        _ => Ok(false),
-    }
-}
-
-/// `a` and `b` are where the paths lead in the end.
-#[cfg(unix)]
-fn same_entry_of(stored: &Path, other: &Path, a: &Path, b: &Path) -> AppResult<bool> {
-    if number(fs::metadata(a)?) != number(fs::metadata(b)?) {
-        return Ok(false);
-    }
-    if is_one_entry(stored, other)? {
-        return Ok(true);
-    }
-    // Removing a link leaves the file alone.
-    if fs::symlink_metadata(stored)?.is_symlink() || !fs::symlink_metadata(other)?.is_symlink() {
-        return Ok(false);
-    }
-    Err(AppError::Validation(
-        "Another document reaches this file through a link. Delete that document first. Nothing was deleted.".into(),
-    ))
-}
-
-/// What stands for a file, a folder or a link, whatever path leads to it.
-#[cfg(unix)]
-fn number(meta: fs::Metadata) -> (u64, u64) {
-    use std::os::unix::fs::MetadataExt;
-    (meta.dev(), meta.ino())
-}
-
-/// Whether two paths name one entry of one folder. Many drives take capitals and accents in more
-/// than one spelling, so the names alone do not tell: the folder knows how many entries it has.
-#[cfg(unix)]
-fn is_one_entry(a: &Path, b: &Path) -> io::Result<bool> {
-    use std::os::unix::fs::DirEntryExt;
-    let (Some(folder_a), Some(folder_b)) = (a.parent(), b.parent()) else { return Ok(false) };
-    let (Some(name_a), Some(name_b)) = (a.file_name(), b.file_name()) else { return Ok(false) };
-    let entry = number(fs::symlink_metadata(a)?);
-    if entry != number(fs::symlink_metadata(b)?) || number(fs::metadata(folder_a)?) != number(fs::metadata(folder_b)?) {
-        return Ok(false);
-    }
-    let mut names = Vec::new();
-    for found in fs::read_dir(folder_a)? {
-        let found = found?;
-        if found.ino() == entry.1 {
-            names.push(found.file_name());
+    for other in others {
+        let same = which_file(Path::new(other)).map_err(|e| {
+            AppError::Validation(format!(
+                "Nothing was deleted. Another document may need the same file, but its own cannot be checked now: {other} ({e})"
+            ))
+        })?;
+        if same.as_ref() == Some(&file) {
+            return Ok(None);
         }
     }
-    // With two entries, a name in another spelling could mean either: then the file stays.
-    let is_listed = |name: &std::ffi::OsStr| names.iter().any(|listed| listed == name);
-    Ok(names.len() < 2 || name_a == name_b || !is_listed(name_a) || !is_listed(name_b))
+    let entry = fs::symlink_metadata(stored)?;
+    remove_file(stored)?;
+    let has_another_name = entry.is_symlink() || names_of(&entry) > 1;
+    Ok(has_another_name.then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
+}
+
+/// What stands for a file, whatever path leads to it.
+#[cfg(unix)]
+type FileId = (u64, u64);
+#[cfg(not(unix))]
+type FileId = PathBuf;
+
+/// The file that a path leads to in the end, or `None` when it leads nowhere.
+fn which_file(path: &Path) -> io::Result<Option<FileId>> {
+    #[cfg(unix)]
+    let found = fs::metadata(path).map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    });
+    #[cfg(not(unix))]
+    let found = fs::canonicalize(path);
+    match found {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => Ok(None),
+        found => found.map(Some),
+    }
+}
+
+/// How many names a file has.
+#[cfg(unix)]
+fn names_of(entry: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::nlink(entry)
 }
 
 #[cfg(not(unix))]
-fn same_entry_of(_stored: &Path, _other: &Path, a: &Path, b: &Path) -> AppResult<bool> {
-    Ok(a == b)
+fn names_of(_entry: &fs::Metadata) -> u64 {
+    1
 }
 
 /// Removes a stored file. If that is refused, Finder's lock may be on it, because earlier versions
@@ -298,23 +269,39 @@ mod tests {
         }
     }
 
+    /// Whatever leads to the file, and in whichever order the documents go: none loses its file, and
+    /// the app never says just "deleted" while the contract is still there.
     #[cfg(unix)]
     #[test]
-    fn two_hard_links_are_two_names_and_each_goes_with_its_row() {
-        let app = app();
-        fs::create_dir(&app.docs).unwrap();
-        let first_path = app.docs.join("one.pdf");
-        let second_path = app.docs.join("two.pdf");
-        fs::write(&first_path, "a contract").unwrap();
-        fs::hard_link(&first_path, &second_path).unwrap();
-        let conn = app.db.conn.lock().unwrap();
-        let first = old_row(&conn, &first_path.to_string_lossy());
-        let second = old_row(&conn, &second_path.to_string_lossy());
-        delete(&conn, &first.id).unwrap();
-        assert!(!first_path.exists());
-        assert_eq!(fs::read_to_string(&second_path).unwrap(), "a contract");
-        delete(&conn, &second.id).unwrap();
-        assert!(!second_path.exists());
+    fn no_link_or_second_name_makes_a_document_lose_its_file_or_hides_what_is_left() {
+        use std::os::unix::fs::symlink;
+        for way in ["a second name", "a link", "a link to a link", "a link of another upload"] {
+            for file_goes_first in [true, false] {
+                let app = app();
+                fs::create_dir_all(&app.docs).unwrap();
+                let (file, other) = (app.docs.join("3f1c9ab0_Lease.pdf"), app.docs.join("other.pdf"));
+                fs::write(&file, "a contract").unwrap();
+                let rows = [&file, &other].map(|path| old_row(&app.db.conn.lock().unwrap(), &path.to_string_lossy()));
+                match way {
+                    "a second name" => fs::hard_link(&file, &other).unwrap(),
+                    "a link to a link" => {
+                        symlink(&file, app.docs.join("between.pdf")).unwrap();
+                        symlink(app.docs.join("between.pdf"), &other).unwrap();
+                    }
+                    _ => symlink(&file, &other).unwrap(),
+                }
+                if way == "a link of another upload" {
+                    app.run("UPDATE documents SET file_hash = id");
+                }
+                let conn = app.db.conn.lock().unwrap();
+                let [first, last] = if file_goes_first { [&rows[0], &rows[1]] } else { [&rows[1], &rows[0]] };
+                assert_eq!(delete(&conn, &first.id).unwrap(), None, "{way}");
+                assert_eq!(text(last), "a contract", "{way}");
+                let note = delete(&conn, &last.id).unwrap();
+                let left = file.exists();
+                assert_eq!(note.is_some_and(|n| n.contains("still there under another name")), left || other.exists(), "{way}, {file_goes_first}");
+            }
+        }
     }
 
     #[test]
@@ -392,33 +379,6 @@ mod tests {
         assert_eq!(text(&doc), "a contract");
     }
 
-    /// Most Macs take `Lease.pdf` and `lease.pdf` for one name.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn another_spelling_of_the_name_is_the_same_entry() {
-        let app = app();
-        fs::create_dir_all(&app.docs).unwrap();
-        fs::write(app.dir.path().join("contract"), "a contract").unwrap();
-        for link in [false, true] {
-            let stored = app.docs.join("3f1c9ab0_Lease.pdf");
-            if link {
-                std::os::unix::fs::symlink(app.dir.path().join("contract"), &stored).unwrap();
-            } else {
-                fs::hard_link(app.dir.path().join("contract"), &stored).unwrap();
-            }
-            let conn = app.db.conn.lock().unwrap();
-            let first = old_row(&conn, &stored.to_string_lossy());
-            let second = old_row(&conn, &app.docs.join("3f1c9ab0_lease.pdf").to_string_lossy());
-            if !Path::new(&second.stored_path).exists() {
-                return; // This drive tells them apart.
-            }
-            delete(&conn, &first.id).unwrap();
-            assert_eq!(text(&second), "a contract");
-            delete(&conn, &second.id).unwrap();
-            assert!(app.files().is_empty());
-        }
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn a_locked_file_that_cannot_be_removed_stays_locked() {
@@ -465,7 +425,7 @@ mod tests {
         let path = app.docs.join("3f1c9ab0_Lease.pdf").to_string_lossy().into_owned();
         let conn = app.db.conn.lock().unwrap();
         for doc in [old_row(&conn, &path), old_row(&conn, &path)] {
-            assert_eq!(delete(&conn, &doc.id).unwrap().as_deref(), Some(path.as_str()));
+            assert!(delete(&conn, &doc.id).unwrap().unwrap().contains(&path));
         }
     }
 
@@ -498,44 +458,28 @@ mod tests {
         assert!(app.files().is_empty());
     }
 
-    /// The other name of the same folder, and a second name of the file beside it.
+    /// The folder under another path, and, where the drive takes it, the name in another spelling.
     #[cfg(unix)]
     #[test]
-    fn another_path_to_the_same_entry_keeps_the_file_also_when_it_has_two_names() {
+    fn another_path_to_the_same_file_keeps_it_until_the_last_document_goes() {
         let app = app();
         fs::create_dir_all(&app.docs).unwrap();
         let alias = app.dir.path().join("alias");
         std::os::unix::fs::symlink(&app.docs, &alias).unwrap();
-        let stored = app.docs.join("3f1c9ab0_Lease.pdf");
-        fs::write(&stored, "a contract").unwrap();
-        fs::hard_link(&stored, app.docs.join("second name.pdf")).unwrap();
-        let conn = app.db.conn.lock().unwrap();
-        let first = old_row(&conn, &stored.to_string_lossy());
-        let second = old_row(&conn, &alias.join("3f1c9ab0_Lease.pdf").to_string_lossy());
-        delete(&conn, &first.id).unwrap();
-        assert_eq!(text(&second), "a contract");
-        delete(&conn, &second.id).unwrap();
-        assert_eq!(app.files(), ["second name.pdf"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_document_behind_a_link_goes_first_and_then_nothing_is_left() {
-        let app = app();
-        fs::create_dir_all(&app.docs).unwrap();
-        let stored = app.docs.join("3f1c9ab0_Lease.pdf");
-        let link = app.docs.join("link.pdf");
-        fs::write(&stored, "a contract").unwrap();
-        std::os::unix::fs::symlink(&stored, &link).unwrap();
-        let conn = app.db.conn.lock().unwrap();
-        let direct = old_row(&conn, &stored.to_string_lossy());
-        let linked = old_row(&conn, &link.to_string_lossy());
-        assert!(delete(&conn, &direct.id).is_err());
-        assert_eq!(text(&direct), "a contract");
-        assert_eq!(delete(&conn, &linked.id).unwrap(), None);
-        assert_eq!(text(&direct), "a contract");
-        delete(&conn, &direct.id).unwrap();
-        assert!(app.files().is_empty());
+        for other in [alias.join("3f1c9ab0_Lease.pdf"), app.docs.join("3f1c9ab0_lease.pdf")] {
+            let stored = app.docs.join("3f1c9ab0_Lease.pdf");
+            fs::write(&stored, "a contract").unwrap();
+            if !other.exists() {
+                return; // This drive tells capitals apart.
+            }
+            let conn = app.db.conn.lock().unwrap();
+            let first = old_row(&conn, &stored.to_string_lossy());
+            let second = old_row(&conn, &other.to_string_lossy());
+            assert_eq!(delete(&conn, &first.id).unwrap(), None);
+            assert_eq!(text(&second), "a contract");
+            assert_eq!(delete(&conn, &second.id).unwrap(), None);
+            assert!(app.files().is_empty());
+        }
     }
 
     #[test]
@@ -550,12 +494,12 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_file_still_deletes_the_document_and_returns_the_path() {
+    fn a_missing_file_still_deletes_the_document_and_is_said() {
         let app = app();
         let doc = app.upload("a contract").unwrap();
         fs::remove_file(&doc.stored_path).unwrap();
         let missing = delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
-        assert_eq!(missing.as_deref(), Some(doc.stored_path.as_str()));
+        assert!(missing.unwrap().contains(&format!("not found: {}", doc.stored_path)));
         assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
     }
 

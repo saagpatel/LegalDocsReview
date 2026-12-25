@@ -37,7 +37,7 @@ export async function unmarkBaseline(documentId: string): Promise<void> {
   return invoke<void>("unmark_baseline", { documentId });
 }
 
-/** The stored path when that file was not found; otherwise null. */
+/** A sentence about the stored file, when it was not found or is still there. */
 export async function deleteDocument(
   documentId: string,
 ): Promise<string | null> {

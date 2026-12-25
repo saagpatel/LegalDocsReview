@@ -66,7 +66,8 @@ it("says when a deleted document's file was not found", async () => {
         raw_text: "text",
         processing_status: "extracted",
       };
-    if (command === "delete_document") return "/data/documents/gone.pdf";
+    if (command === "delete_document")
+      return "Its file was not found: /data/documents/gone.pdf.";
     return [];
   });
   render(
@@ -80,7 +81,7 @@ it("says when a deleted document's file was not found", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await vi.waitFor(() =>
     expect(toast.success).toHaveBeenCalledWith(
-      "Document deleted. Its file was not found: /data/documents/gone.pdf. If it is on a disk that is not connected, it is still there.",
+      "Document deleted. Its file was not found: /data/documents/gone.pdf.",
     ),
   );
 });
