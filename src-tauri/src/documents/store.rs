@@ -19,7 +19,7 @@ use super::report_files::{self, ReportFiles};
 use super::{hash_and_size, hash_of};
 use crate::data_folder::{DataFolder, OpenFolder};
 use crate::db::documents::{self, CreateDocument, Document};
-use crate::db::{is_in_place, Database};
+use crate::db::Database;
 use crate::error::{AppError, AppResult};
 
 const DOCUMENTS: &str = "documents";
@@ -129,21 +129,21 @@ pub fn upload(db: &Database, source: &Path, folder: &DataFolder, contract_type: 
     let docs = folder.folder_or_create(DOCUMENTS)?;
     let id = Uuid::new_v4().to_string();
     let stored = stored_path(folder, &id);
-    let copy = copy_into(source, &docs, &file_name(&id), &stored)?;
-    add(db, &id, source, &stored, copy, contract_type).map_err(|error| undo(&docs, &file_name(&id), &stored, error))
+    let copy = copy_into(source, folder, &docs, &file_name(&id))?;
+    add(db, &id, source, &stored, copy, contract_type).map_err(|error| undo(folder, &docs, &file_name(&id), error))
 }
 
 /// Removes the copy that this upload made, and says so if that fails: no document leads to it.
-fn undo(docs: &OpenFolder, name: &str, stored: &Path, error: AppError) -> AppError {
+fn undo(folder: &DataFolder, docs: &OpenFolder, name: &str, error: AppError) -> AppError {
     match docs.remove(name) {
         Ok(()) => error,
-        Err(left) => AppError::Validation(format!("{error}. The copy of the contract could not be removed: {} ({left})", stored.display())),
+        Err(left) => AppError::Validation(format!("{error}. The copy of the contract could not be removed: {} ({left})", folder.name_of(&format!("{DOCUMENTS}/{name}")))),
     }
 }
 
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
-fn copy_into(source: &Path, docs: &OpenFolder, name: &str, stored: &Path) -> AppResult<File> {
+fn copy_into(source: &Path, folder: &DataFolder, docs: &OpenFolder, name: &str) -> AppResult<File> {
     // A device may never end.
     let not_a_file = || AppError::Validation("This is not a file that can be uploaded.".into());
     if !fs::metadata(source)?.is_file() {
@@ -156,7 +156,7 @@ fn copy_into(source: &Path, docs: &OpenFolder, name: &str, stored: &Path) -> App
     let mut to = docs.create(name)?;
     if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.sync_all()) {
         drop(to);
-        return Err(undo(docs, name, stored, e.into()));
+        return Err(undo(folder, docs, name, e.into()));
     }
     Ok(to)
 }
@@ -195,10 +195,6 @@ pub fn forget(conn: &Connection, id: &str, folder: &DataFolder) -> AppResult<Lef
     let folder = folder.try_clone()?;
     // Nobody else writes from here on, so no report can come in between unnoticed.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    // Not before that, because the wait for the database can take seconds.
-    if !is_in_place(&folder, conn)? {
-        return Err(AppError::Validation("The data folder was moved or changed while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
-    }
     let stored = documents::get_by_id(&tx, id)?.stored_path;
     let reports = report_files::of_document(&tx, id)?;
     documents::delete(&tx, id)?;
@@ -231,7 +227,7 @@ impl Leftover {
                 let says = format!("The app did not remove a file from an earlier version or another data folder. It was stored as {}", self.stored);
                 // The stored path can be an old one of this data folder.
                 Some(match self.folder.with_same_name(DOCUMENTS, Path::new(&self.stored)) {
-                    Some(here) => format!("{says}. A PDF of that name is still in {}", here.display()),
+                    Some(here) => format!("{says}. A PDF of that name is still in {here}"),
                     None => says,
                 })
             }
@@ -311,7 +307,7 @@ mod tests {
         let docs = app.folder().folder_or_create(DOCUMENTS).unwrap();
         let taken = app.docs.join("taken.pdf");
         fs::write(&taken, "old").unwrap();
-        assert!(copy_into(&app.source("new"), &docs, "taken.pdf", &taken).is_err());
+        assert!(copy_into(&app.source("new"), &app.folder(), &docs, "taken.pdf").is_err());
         assert_eq!(fs::read_to_string(&taken).unwrap(), "old");
     }
 
@@ -364,7 +360,7 @@ mod tests {
         let source = app.source("first");
         let docs = app.folder().folder_or_create(DOCUMENTS).unwrap();
         let stored = stored_path(&app.folder(), "one");
-        let copy = copy_into(&source, &docs, "one.pdf", &stored).unwrap();
+        let copy = copy_into(&source, &app.folder(), &docs, "one.pdf").unwrap();
         fs::write(&source, "changed since").unwrap();
         let doc = add(&app.db, "one", &source, &stored, copy, "lease".into()).unwrap();
         assert_eq!(text(&doc), "first");
@@ -446,10 +442,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let app = app();
         let doc = app.upload("a contract").unwrap();
-        let stored = Path::new(&doc.stored_path);
         let docs = app.folder().folder_or_create(DOCUMENTS).unwrap();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
-        let error = undo(&docs, &file_name(&doc.id), stored, AppError::Validation("no".into())).to_string();
+        let error = undo(&app.folder(), &docs, &file_name(&doc.id), AppError::Validation("no".into())).to_string();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(error.contains(&doc.stored_path), "{error}");
     }
@@ -736,11 +731,8 @@ mod tests {
                 move_it();
             }
             let (own, other) = if by_link { (&first, &copy) } else { (&away, &first) };
-            assert_eq!(forgotten.is_err(), moves_early);
-            if let Ok(leftover) = forgotten {
-                assert_eq!(leftover.clean_up(), None);
-            }
-            assert_eq!((pdfs(own), pdfs(other)), (usize::from(moves_early), 1));
+            assert_eq!(forgotten.unwrap().clean_up(), None);
+            assert_eq!((pdfs(own), pdfs(other)), (0, 1));
         }
     }
 

@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
 - On macOS and Linux the app takes its lock in the data folder that it has opened. A link or a pipe in place of the lock file is refused
 - On macOS and Linux the app no longer starts when its data folder was moved or replaced by another one while it started
+- On macOS and Linux the text file of a report is written, and removed again after an error, in the data folder that the app has opened. A link in place of the folder `reports` is refused
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
 - When an upload ends after you have gone to another page, the app stays there

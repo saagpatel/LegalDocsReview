@@ -9,7 +9,6 @@ mod commands;
 mod navigation;
 mod only_one;
 mod data_folder;
-mod private_file;
 #[cfg(test)]
 mod testsupport;
 
