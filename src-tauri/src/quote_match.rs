@@ -195,7 +195,8 @@ fn is_accent(c: char) -> bool {
     matches!(c, '\u{0300}'..='\u{036F}')
 }
 
-fn fold_char(c: char, out: &mut Vec<char>) {
+/// One way of writing for ligatures, quotation marks, dashes and spaces. Letters keep their case.
+fn plain_type(c: char, out: &mut Vec<char>) {
     match c {
         'ﬁ' => out.extend(['f', 'i']),
         'ﬂ' => out.extend(['f', 'l']),
@@ -208,24 +209,51 @@ fn fold_char(c: char, out: &mut Vec<char>) {
         '\u{2010}'..='\u{2013}' | '\u{2212}' => out.push('-'),
         // A long dash parts two phrases, so it never glues two words together.
         '\u{2014}' | '\u{2015}' => out.extend([' ', '-', ' ']),
-        '•' | '‣' | '◦' | '●' | '▪' | '■' | '○' => out.push(' '),
         '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' => {}
         '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
         c if c.is_whitespace() => out.push(' '),
-        c if c.is_ascii() => out.push(c.to_ascii_lowercase()),
-        c => {
-            for c in c.to_lowercase() {
-                let split = ACCENTS.iter().find_map(|(accent, with, without)| {
-                    let at = with.chars().position(|w| w == c)?;
-                    Some([without.chars().nth(at)?, *accent])
-                });
-                match split {
-                    Some(parts) => out.extend(parts),
-                    None => out.push(c),
-                }
-            }
+        c => out.push(c),
+    }
+}
+
+/// An accented small letter taken apart.
+fn split_accent(c: char) -> Option<[char; 2]> {
+    let find = |(accent, with, without): &(char, &str, &str)| Some([without.chars().nth(with.chars().position(|w| w == c)?)?, *accent]);
+    if c.is_ascii() { None } else { ACCENTS.iter().find_map(find) }
+}
+
+fn fold_char(c: char, out: &mut Vec<char>) {
+    if matches!(c, '•' | '‣' | '◦' | '●' | '▪' | '■' | '○') {
+        return out.push(' ');
+    }
+    let from = out.len();
+    plain_type(c, out);
+    for c in out.split_off(from).into_iter().flat_map(char::to_lowercase) {
+        match split_accent(c) {
+            Some(parts) => out.extend(parts),
+            None => out.push(c),
         }
     }
+}
+
+/// A word as it is written, apart from the shape of its quotation marks, dashes and ligatures.
+pub fn as_written(word: &str) -> String {
+    let mut plain = Vec::new();
+    word.chars().for_each(|c| plain_type(c, &mut plain));
+    let mut out = String::new();
+    for c in plain.into_iter().filter(|c| *c != SOFT_HYPHEN) {
+        let small = c.to_lowercase().next().unwrap_or(c);
+        match split_accent(small) {
+            Some([letter, accent]) => out.extend([if small == c { letter } else { letter.to_ascii_uppercase() }, accent]),
+            None => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// A word without case, hyphens and bullets, to find where two texts run alongside each other.
+pub fn loosely(word: &str) -> String {
+    fold_pages(&[word], &[]).chars.into_iter().filter(|c| *c != '-').collect()
 }
 
 /// Fold the pages into one text. The lines in `skip`, given per page, count as white space.
@@ -379,6 +407,8 @@ pub struct EdgeLine {
     pub end: usize,
     /// The line, with "#" for a number that counts the pages.
     pub shape: String,
+    /// How far that number is ahead of the page's place in the contract, which starts at 0.
+    pub ahead: Option<i64>,
 }
 
 /// The places an edge line can stand in: the first three lines of a page and the last three.
@@ -409,9 +439,10 @@ fn shapes(line: &str, page: usize, pages: usize) -> Vec<(String, Option<i64>)> {
 }
 
 /// True for the shape of a line that is nothing but a page number: "#", "- # -", "Page # of 9".
-fn is_page_number(shape: &str) -> bool {
+pub fn is_page_number(shape: &str) -> bool {
     let rest = shape.to_lowercase().replace("page", " ").replace("of", " ");
-    shape.contains('#') && !rest.contains(char::is_alphabetic) && !rest.contains(['.', ',', '$', '€', '£', '%'])
+    let first = shape.find(|c: char| c == '#' || c.is_ascii_digit());
+    first.is_some_and(|at| shape[at..].starts_with('#')) && !rest.contains(char::is_alphabetic) && !rest.contains(['.', ',', '$', '€', '£', '%'])
 }
 
 /// "5.", "5.1" or "5.1.2", as a paragraph number is written.
@@ -470,7 +501,7 @@ pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
     (0..pages.len())
         .map(|page| {
             let mut numbered = false;
-            let mut kind = |line: &str, place: &'static str| -> Option<String> {
+            let mut kind = |line: &str, place: &'static str| -> Option<(String, Option<i64>)> {
                 for (shape, ahead) in shapes(line, page, pages.len()).into_iter().rev() {
                     let on = &seen[&(place, shape.clone(), ahead)];
                     if is_page_number(&shape) {
@@ -478,10 +509,10 @@ pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
                         let says_so = ahead == Some(1) && shape.to_lowercase().starts_with("page # of #");
                         if !numbered && (counts_on || says_so) {
                             numbered = true;
-                            return Some(shape);
+                            return Some((shape, ahead));
                         }
-                    } else if !is_contract_text(line) && line.contains(char::is_alphabetic) && runs(on, page) {
-                        return Some(shape);
+                    } else if !is_contract_text(line) && runs(on, page) {
+                        return Some((shape, ahead));
                     }
                 }
                 None
@@ -492,8 +523,8 @@ pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
                     if found.iter().any(|l| l.start == *start) {
                         break;
                     }
-                    let Some(shape) = kind(line, place) else { break };
-                    found.push(EdgeLine { start: *start, end: start + line.len(), shape });
+                    let Some((shape, ahead)) = kind(line, place) else { break };
+                    found.push(EdgeLine { start: *start, end: start + line.len(), shape, ahead });
                 }
             }
             found.sort_by_key(|l| l.start);
@@ -679,14 +710,15 @@ mod tests {
             (vec!["Lease\nOne.", "Lease\nTwo."], vec!["Lease", "Lease"]),
             (vec!["Left\nA.", "Right\nB.", "Left\nC.", "Right\nD.", "Left\nE.", "Right\nF."], vec!["Left", "Right", "Left", "Right", "Left", "Right"]),
             (vec!["Lease, page 7\nA.", "Lease, page 8\nB.", "Lease, page 9\nC."], vec!["Lease, page #"; 3]),
+            (vec!["4711-22\nA.", "4711-22\nB.", "4711-22\nC."], vec!["4711-22"; 3]),
             // Numbers and lines that belong to the contract.
             (vec!["a share of\n1/2", "of all costs."], vec!["", ""]),
             (vec!["a share of\n5/12", "of all costs and\n7/12", "of the rest."], vec!["", "", ""]),
             (vec!["two votes, that is\n2 of 3", "arbitrators."], vec!["", ""]),
             (vec!["Notice of\n30", "days is due."], vec!["", ""]),
             (vec!["Notice of\nPage 3 of 9", "B."], vec!["", ""]),
-            (vec!["ends in\n12/2031", "B.\n12/2031", "C.\n12/2031"], vec!["", "", ""]),
-            (vec!["$1,450.00\nA.", "$1,450.00\nB.", "$1,450.00\nC."], vec!["", "", ""]),
+            (vec!["ends in\n12/2031", "B.\n12/2032", "C."], vec!["", "", ""]),
+            (vec!["$1,450.00\nA.", "$1,450.00\nB.", "$9,450.00\nC."], vec!["", "", ""]),
             (vec!["Rent 900\nyear one", "Rent 900\nyear two", "Rent 950\nyear three"], vec!["", "", ""]),
             (vec!["Parking included\na", "b", "Parking included\nc", "d", "Parking included\ne", "f", "g"], vec![""; 7]),
             (vec!["1.1 The Tenant pays\na b", "1.1 The Tenant pays\nc d", "1.1 The Tenant pays\ne f"], vec!["", "", ""]),

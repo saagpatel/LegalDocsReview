@@ -1,9 +1,10 @@
 <!-- portfolio-context:start -->
+
 # Portfolio Context
 
 ## What This Project Is
 
-LegalDocsReview is a native desktop app for reviewing contracts and legal documents. It uses Tauri, React, and Rust to ingest PDFs and extract text locally; clause extraction, risk scoring, document comparison, and report summaries require an AI provider. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. OpenAI and Claude receive document text and extracted clauses for analysis; Ollama can run locally.
+LegalDocsReview is a native desktop app for reviewing contracts and legal documents. It uses Tauri, React, and Rust to ingest PDFs and extract text locally; clause extraction, risk scoring, and report summaries require an AI provider; two contracts are compared word by word without one. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. OpenAI and Claude receive document text and extracted clauses for analysis; Ollama can run locally.
 
 ## Current State
 
@@ -11,14 +12,14 @@ All core sprints (1–6) are complete — AI integration (OpenAI, Claude, local 
 
 ## Stack
 
-| Layer | Technology |
-|-------|------------|
-| Desktop shell | Tauri 2 |
-| Frontend | React, TypeScript, Vite, Tailwind CSS |
-| Backend | Rust — PDF text extraction, clause parsing, risk logic |
-| AI providers | OpenAI Chat Completions API, Anthropic Claude Messages API, Ollama (local) |
-| Storage | SQLite via rusqlite (local app data dir) |
-| Testing | Vitest |
+| Layer         | Technology                                                                 |
+| ------------- | -------------------------------------------------------------------------- |
+| Desktop shell | Tauri 2                                                                    |
+| Frontend      | React, TypeScript, Vite, Tailwind CSS                                      |
+| Backend       | Rust — PDF text extraction, clause parsing, risk logic                     |
+| AI providers  | OpenAI Chat Completions API, Anthropic Claude Messages API, Ollama (local) |
+| Storage       | SQLite via rusqlite (local app data dir)                                   |
+| Testing       | Vitest                                                                     |
 
 ## How To Run
 

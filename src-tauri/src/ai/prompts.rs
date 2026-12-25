@@ -88,29 +88,6 @@ pub fn risk_user_prompt(
     )
 }
 
-pub fn comparison_system_prompt() -> &'static str {
-    "You are a legal document comparison expert. Compare two contract versions and categorize differences. \
-     You MUST respond with valid JSON only — no markdown, no explanations, no preamble."
-}
-
-pub fn comparison_user_prompt(text_a: &str, text_b: &str, contract_type: &ContractType) -> String {
-    format!(
-        "Compare these two versions of a {} and identify all differences.\n\n\
-         RULES:\n\
-         1. Categorize each difference as \"substantive\" or \"formatting\"\n\
-         2. Rate significance as \"high\", \"medium\", or \"low\"\n\
-         3. Quote exact text from each document\n\
-         4. Respond with ONLY the JSON object below — no other text\n\n\
-         JSON Schema:\n{}\n\n\
-         DOCUMENT A:\n---\n{}\n---\n\n\
-         DOCUMENT B:\n---\n{}\n---",
-        contract_type.display_name(),
-        COMPARISON_SCHEMA,
-        text_a,
-        text_b
-    )
-}
-
 pub fn summary_system_prompt() -> &'static str {
     "You are a legal document summarizer. Write a concise, client-ready executive summary. \
      Respond with plain text only — no JSON, no markdown headers."
@@ -220,20 +197,6 @@ const RISK_ASSESSMENT_SCHEMA: &str = r#"{
     }
   ],
   "summary": "2-3 sentence risk overview"
-}"#;
-
-const COMPARISON_SCHEMA: &str = r#"{
-  "differences": [
-    {
-      "category": "parties|payment|term|liability|indemnification|confidentiality|termination|other",
-      "diff_type": "substantive|formatting",
-      "description": "What changed and why it matters",
-      "text_a": "Exact text from document A or null",
-      "text_b": "Exact text from document B or null",
-      "significance": "high|medium|low"
-    }
-  ],
-  "summary": "Overall comparison summary"
 }"#;
 
 #[cfg(test)]

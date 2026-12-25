@@ -2,6 +2,7 @@ mod error;
 mod db;
 mod ai;
 mod documents;
+mod diff;
 mod quote_match;
 mod analysis;
 mod commands;

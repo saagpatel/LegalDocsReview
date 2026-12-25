@@ -180,19 +180,3 @@ pub struct RiskFlag {
     pub clause_reference: Option<String>,
     pub suggestion: Option<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComparisonResponse {
-    pub differences: Vec<Difference>,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Difference {
-    pub category: String,
-    pub diff_type: String,
-    pub description: String,
-    pub text_a: Option<String>,
-    pub text_b: Option<String>,
-    pub significance: String,
-}
