@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .clean import paragraphs
-from .judge import SAME_LEASE, problem, shingles, similarity, title
+from .judge import SAME_LEASE, mixed, problem, shingles, similarity, title
 from .split import split
 
 SCHEMA = """
@@ -42,6 +42,8 @@ def made_up(url: str) -> bool:
 
     Every other link has to be a filing, so nothing can pass for one that is not.
     """
+    if ".." in url:
+        raise ValueError(f"not the link of a filing: {url}")
     if re.fullmatch(re.escape(FILINGS) + r"[\w./-]+", url, re.ASCII):
         return False
     parts = urlsplit(url)
@@ -76,7 +78,9 @@ class Pile:
         found = split(lines)
         marks = shingles(text)
         reason = problem(lines, found.clauses)
-        status = "refused" if reason else "doubtful" if found.doubts else "kept"
+        other_space = mixed(lines, found.clauses)
+        doubts = [*found.doubts, *([other_space] if other_space else [])]
+        status = "refused" if reason else "doubtful" if doubts else "kept"
         for lease, (other, theirs) in self._seen.items():
             # A lease that adds up is not given up for a copy of it that does not.
             if status == "refused" or (status == "kept" and other == "doubtful"):
@@ -84,7 +88,7 @@ class Pile:
             if similarity(marks, theirs) > SAME_LEASE:
                 status, reason = "refused", f"nearly the same as lease {lease}"
         if status == "doubtful":
-            reason = "its clauses do not add up"
+            reason = "its clauses do not add up" if found.doubts else "it may be more or something else than an office"
         with self.db:
             lease = self._put(url, " ".join(title(lines)), text, status, reason or "")
             if status != "refused":
@@ -93,7 +97,7 @@ class Pile:
                     "INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (?, ?, ?, ?, ?, ?)",
                     [(lease, c.number, c.heading, c.article, c.start, c.text) for c in found.clauses],
                 )
-            self.db.executemany("INSERT INTO doubts VALUES (?, ?)", [(lease, doubt) for doubt in found.doubts])
+            self.db.executemany("INSERT INTO doubts VALUES (?, ?)", [(lease, doubt) for doubt in doubts])
         return status, reason or ""
 
     def _put(self, url: str, name: str, text: str, status: str, reason: str) -> int:
@@ -104,6 +108,11 @@ class Pile:
 
     def count(self, status: str) -> int:
         return int(self.db.execute("SELECT count(*) FROM leases WHERE status = ?", (status,)).fetchone()[0])
+
+    def failed(self, want: int, most: int) -> bool:
+        """Whether the first `most` candidates gave too few clean leases. More candidates afterwards do not change that."""
+        first = [status for (status,) in self.db.execute("SELECT status FROM leases ORDER BY id LIMIT ?", (most,))]
+        return len(first) == most and first.count("kept") < want
 
     def reasons(self) -> list[tuple[str, int]]:
         """Why the others are not counted, most frequent first."""

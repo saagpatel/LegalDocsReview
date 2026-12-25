@@ -1,5 +1,6 @@
 import contextlib
 import io
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -59,10 +60,22 @@ class Storing(unittest.TestCase):
 
     def test_copies_are_still_known_after_reopening(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            for name, status in (("a", "kept"), ("b", "refused")):
+            pages = (("a", lease(1, "plain")[0], "kept"), ("b", lease(1, "plain")[0], "refused"), ("c", doubtful(2), "doubtful"), ("d", doubtful(2), "refused"))
+            for name, page, status in pages:
                 pile = Pile(Path(folder) / "pile.sqlite")
-                self.assertEqual(pile.add(LINK.format(name), lease(1, "plain")[0])[0], status)
+                self.assertEqual(pile.add(LINK.format(name), page)[0], status)
                 pile.db.close()
+
+    def test_a_lease_is_stored_whole_or_not_at_all(self) -> None:
+        self.pile.db.execute("CREATE TRIGGER broken BEFORE INSERT ON clauses WHEN NEW.number = '9' BEGIN SELECT RAISE(ABORT, 'full'); END")
+        with self.assertRaises(sqlite3.Error):
+            self.add("a", lease(1, "plain")[0])
+        self.assertEqual([self.pile.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("leases", "clauses")], [0, 0])
+
+    def test_space_for_something_else_is_set_apart(self) -> None:
+        page = lease(1, "plain")[0].replace("general office work", "general office work and retail sales")
+        self.assertEqual(self.add("a", page), ("doubtful", "it may be more or something else than an office"))
+        self.assertIn("retail", self.pile.db.execute("SELECT doubt FROM doubts").fetchone()[0])
 
     def test_a_page_that_cannot_be_read_is_refused_with_its_reason(self) -> None:
         for name, page in (("a", "<img src=scan.gif>"), ("b", "<p>Lease</p><![bad[x"), ("c", "<!-- <p>Lease")):
@@ -77,7 +90,7 @@ class Storing(unittest.TestCase):
         self.assertTrue(made_up(LINK.format("a")))
         for url in (
             "https://www.sec.gov.example/Archives/a.htm", "http://www.sec.gov/Archives/a.htm", "https://example.com/a.htm", "javascript:alert(1)",
-            "https://www.sec.gov/Archives/a.htm?x=\"", "https://example.test/a b", "https://test/a", "",
+            "https://www.sec.gov/Archives/a.htm?x=\"", "https://example.test/a b", "https://test/a", "", "https://www.sec.gov/Archives/../a.htm",
         ):  # fmt: skip
             with self.assertRaises(ValueError, msg=url):
                 made_up(url)
@@ -109,9 +122,33 @@ class Command(unittest.TestCase):
         for line in ("Of 4 candidates, 1 are clean leases. 1 are set apart", "1  nearly the same as another lease", "1 pages in links.tsv are missing", "Go on"):
             self.assertIn(line, self.said)
         self.assertEqual(self.run_on({"e": "<p>Dear Tenant</p>"}, want=2, most=5), 3)
-        self.assertIn("STOP: 5 candidates gave fewer than 2", self.said)
+        self.assertIn("STOP: the first 5 candidates gave fewer than 2", self.said)
         self.assertNotIn(LINK.format("a"), self.said, "nothing is looked at twice")
-        self.assertEqual(self.run_on({"f": lease(3, "table")[0]}, want=2, most=5), 0)
+        self.assertEqual(self.run_on({"f": lease(3, "table")[0], "g": lease(4, "plain")[0]}, want=2, most=5), 3, "good ones afterwards change nothing")
+        self.assertNotIn(LINK.format("f"), self.said)
+
+    def test_one_long_list_is_judged_by_its_first_candidates(self) -> None:
+        bad = {f"bad{n}": "<p>Dear Tenant</p>" for n in range(4)}
+        self.assertEqual(self.run_on({**bad, "a": lease(1, "plain")[0], "b": lease(2, "plain")[0]}, want=2, most=5), 3)
+        self.assertEqual(self.run_on({}, want=1, most=5), 0, "one of the first five is enough here")
+
+    def test_an_empty_page_is_looked_at_once_it_is_there(self) -> None:
+        self.assertEqual(self.run_on({"a": " "}, want=1), 1)
+        self.assertIn("1 pages in links.tsv are missing or empty", self.said)
+        (self.folder / "a").write_text(lease(1, "plain")[0], encoding="utf-8")
+        self.assertEqual(self.run_on({}, want=1), 0)
+
+    def test_the_list_is_checked_before_anything_is_stored(self) -> None:
+        (self.folder / "a").write_text(lease(1, "plain")[0], encoding="utf-8")
+        for second in ("b\thttps://example.com/b", "b\thttps://www.sec.gov/Archives/b.htm", "link\thttps://example.test/b"):
+            with contextlib.suppress(FileExistsError):
+                (self.folder / "link").symlink_to("/etc/hosts")
+            (self.folder / "links.tsv").write_text(f"\ufeffa\t{LINK.format('a')}\n{second}\n", encoding="utf-8")
+            with self.assertRaises(ValueError, msg=second):
+                tool.store(self.folder)
+            self.assertFalse((self.folder / "pile.sqlite").exists())
+        (self.folder / "links.tsv").write_text(f"\ufeffa\t{LINK.format('a')}\n", encoding="utf-8")
+        self.assertEqual(tool.listed(self.folder)[0][0].name, "a", "a byte order mark is no part of the name")
 
     def test_the_limits_of_the_command(self) -> None:
         self.assertEqual((tool.WANT, tool.MOST), (20, 200))
@@ -124,7 +161,3 @@ class Command(unittest.TestCase):
             (self.folder / "links.tsv").write_text(line, encoding="utf-8")
             with self.assertRaises(ValueError, msg=line):
                 tool.listed(self.folder)
-
-
-if __name__ == "__main__":
-    unittest.main()

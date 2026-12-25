@@ -6,7 +6,7 @@ from statistics import median
 from .split import Clause
 
 OTHER_PAPER = re.compile(
-    r"\b(amend(ment|ing)?|modif(ication|ying|y)|supplement|addendum|rider|sub[- ]?(lease|let)|assignment|assumption|terminat(ion|ing|e)|cancell?ation|buy-?out"
+    r"\b(amend(ment|ing)?|modif(ication|ying|y)|supplement(al)?|addendum|rider|sub[- ]?(lease|let)|assignment|assumption|terminat(ion|ing|e)|cancell?ation|buy-?out"
     r"|surrender|extension|renewal|guarant(y|ee)|memorandum|estoppel|letter|consent|commencement|subordination|licen[cs]e|handbook|notice|purchase|occupancy|exhibit [a-z] to|short form|option to|term sheet)\b"
 )
 RULES = re.compile(r"\brules\b(,? (and|&|or) regulations)?")
@@ -16,13 +16,33 @@ LEASE = re.compile(
 )
 """A line that names a lease: the word stands at its end, or before the space that is let."""
 OTHER_SPACE = re.compile(
-    r"\b(ground|land|warehouse|industrial|retail|store|restaurant|rooftop|apartment|residential|house|equipment|vehicle|farm|hangar|laboratory) lease\b"
+    r"\b(ground|land|warehouse|industrial|retail|store|shop|restaurant|rooftop|apartment|residential|house|equipment|vehicle|farm|hangar|laboratory) lease\b"
 )
-# The office space itself, not the office of a party: "with offices at 1 Main Street".
-OFFICE = re.compile(r"(?<!principal )(?<!executive )(?<!registered )(?<!home )\boffices?\b(?! (of|at|located)\b)", re.IGNORECASE)
+SUBLEASE = re.compile(r"\bsub[- ]?(landlord|lessor|tenant|lessee)\b|\blicensor\b|\blicenses to\b", re.IGNORECASE)
+"""Parties that only a sublease or a license has. In the opening or the clause on the premises they name who signs."""
+MIXED = re.compile(
+    r"\b(warehous\w+|manufactur\w+|industrial|factory|retail|shops?|showroom|restaurant|cafe|laborator\w+)\b"
+    r"|\b(?:leases?|lets?|rents?|demises?) to \w+ [^.]{0,80}?\b(land(?! (?:on|upon|under)\b)|acres?|parcel|equipment|machinery|copiers?|vehicles)\b",
+    re.IGNORECASE,
+)
+"""What the space may be besides an office, anywhere in these clauses, and what else can be let."""
+# The office space itself, not the office of a party ("with offices at 1 Main Street") nor a shop in an office building.
+OFFICE = re.compile(
+    r"(?<!principal )(?<!registered )(?<!home )(?<!its )(?<!their )(?<!'s )(?<!\u2019s )"
+    r"\b(offices|(?<!executive )office)\b(?! (of|at|located|building|tower|park|complex|equipment|furniture|supplies)\b)",
+    re.IGNORECASE,
+)
 SHORT = 60
 SAME_LEASE = 0.8
 """Two papers that share more of their wording than this are one lease."""
+
+
+PLAINLY = re.compile(
+    r"\boffice space\b|(?<!related )(?<!and )(?<!incidental )(?<!ancillary )(?<!home )\boffice (use|purposes?|work|only|suite)\b"
+    r"|\b(general|business|administrative|professional|corporate|law)( and \w+)? offices?\b|\b(for|as) offices\b",
+    re.IGNORECASE,
+)
+"""Says that the space is let as an office, and not only that somebody may keep one in it."""
 
 
 def _is_a_detail(line: str) -> bool:
@@ -60,7 +80,7 @@ def problem(lines: list[str], clauses: list[Clause]) -> str | None:
         return "an amendment, a sublease, a guaranty or another paper about a lease"
     if RULES.search(name) or re.match(r"(the following |these )?(building )?rules\b", first):
         return "a set of building rules"
-    if OTHER_SPACE.search(name) and "office" not in name:
+    if OTHER_SPACE.search(name) and ("office" not in name or "equipment" in name):
         return "the lease of something else than an office"
     named = [line for line in top if "lease" in line]
     if not named and not re.search(r"\bthis ((office|building) |(agreement|deed|indenture|contract) of )?lease\b", first):
@@ -72,9 +92,9 @@ def problem(lines: list[str], clauses: list[Clause]) -> str | None:
             return "a summary of a lease"
     elif named and not any(LEASE.fullmatch(line) for line in named):
         return "its title is not one that is known for a lease"
-    space = [c.text for c in clauses if re.search(r"premises|\buse\b", f"{c.article} {c.heading}", re.IGNORECASE)]
-    # What stands in front of the first clause can be a page that sums up the lease, with its permitted use.
-    space.append("\n".join(front) if clauses else "")
+    space = _space(text, clauses)
+    if any(SUBLEASE.search(one) for one in space[:1] + [c.text for c in clauses if "premises" in f"{c.article} {c.heading}".lower()]):
+        return "a sublease or a license, by the names of its parties"
     if not any(OFFICE.search(one) for one in space):
         return "neither the front nor the clauses on premises and use say office"
     if len(re.findall(r"\b(tenant|lessee)\b", text, re.IGNORECASE)) < 40:
@@ -83,6 +103,28 @@ def problem(lines: list[str], clauses: list[Clause]) -> str | None:
         return "fewer than 15 numbered clauses found"
     if median(len(c.text) for c in clauses) < 100:
         return "the numbers found belong to a list, not to clauses"
+    return None
+
+
+def _space(text: str, clauses: list[Clause]) -> list[str]:
+    """What stands in front of the first clause, and the clauses on premises and use.
+
+    The front can be a page that sums up the lease, with its permitted use.
+    """
+    front = text[: clauses[0].start] if clauses else ""
+    return [front, *(c.text for c in clauses if re.search(r"premises|\buse\b", f"{c.article} {c.heading}", re.IGNORECASE))]
+
+
+def mixed(lines: list[str], clauses: list[Clause]) -> str | None:
+    """Why an office lease may be the lease of something else as well: somebody has to look."""
+    space = _space("\n".join(lines), clauses)
+    # The name of the paper says nothing yet: "LEASE OF OFFICE SPACE" can stand above a clinic.
+    front = "\n".join(line for line in space[0].split("\n") if line.lower() not in title(lines))
+    if not any(PLAINLY.search(one) for one in [front, *space[1:]]):
+        return "an office is only mentioned in passing"
+    for one in [" ".join(title(lines)), *space]:
+        if found := MIXED.search(one):
+            return f"the title, premises or use names something else than an office: {(found[1] or found[2]).lower()}"
     return None
 
 

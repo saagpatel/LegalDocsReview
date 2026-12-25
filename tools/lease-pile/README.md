@@ -41,21 +41,28 @@ and the link of the filing. Nothing is fetched: the pages have to be there alrea
 the doubts and the link of each candidate. A candidate ends up in one of three groups:
 
 - **kept**: an office lease whose clauses add up. Only these are counted.
-- **doubtful**: an office lease with a doubt from the splitter. It is stored with its doubts and
-  set apart, and the command says how many there are.
+- **doubtful**: an office lease with a doubt. The splitter has one, or the title, the premises or
+  the use also name a warehouse, a shop, land, equipment and the like, or an office is only
+  mentioned in passing. It is stored with its doubts and set apart, and the command says how many
+  there are.
 - **refused**: with the reason. An amendment, a sublease, a guaranty, a summary, a set of building
   rules, the lease of something else than an office, a title that is not known, or a copy.
 
-`lease_pile/judge.py` goes by the title, the first sentence, and the clauses on premises and use.
-It refuses what it does not know, so a good lease under a strange title is lost. A paper is a copy
-when more than 80 percent of the five-word runs of the shorter one are in the other.
+`lease_pile/judge.py` goes by the title, the opening, and the clauses on premises and use. It
+refuses titles it does not know, so a good lease under a strange title is lost. It knows only the
+words on its lists: a lease of another kind of space that also says "general office use" is kept.
+
+A paper is a copy when more than 80 percent of the five-word runs of the shorter one are in the
+other. With one word in twenty changed at random, about three copies in four are still seen. With
+one in fourteen hardly any is, and the lease counts twice. Two different leases that share four fifths of
+their clauses word for word count as one.
 
 A link has to lead into the SEC's archive. Made-up leases use a name that ends in `.test`, which
 can never be a real site, and never go into one pile with real ones.
 
 The command ends with 0 when there are 20 clean leases, with 1 when more candidates are needed,
-and with 3 when 200 candidates gave fewer than 20. Then stop: this way of finding leases does
-not work.
+and with 3 when the first 200 candidates gave fewer than 20. Then stop: this way of finding leases
+does not work. Good leases added afterwards do not change that.
 
 ## Tests
 
