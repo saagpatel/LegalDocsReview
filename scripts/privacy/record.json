@@ -171,6 +171,7 @@
     "log",
     "rusqlite",
     "pdf-extract",
+    "adobe-cmap-parser",
     "uuid",
     "sha2",
     "thiserror",
