@@ -73,6 +73,25 @@ mod unix {
                 Err(error) => Err(error),
             }
         }
+
+        /// Whether this process has the file open that has this name in the open folder. SQLite does not
+        /// say which files it has opened besides the database.
+        pub fn has_open(&self, name: &str) -> io::Result<bool> {
+            let own = match look(&self.open, &CString::new(name)?) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                own => own?,
+            };
+            // Both systems list the open files of the process that asks there, by number.
+            for entry in std::fs::read_dir("/dev/fd")? {
+                let Some(number) = entry?.file_name().to_str().and_then(|name| name.parse::<libc::c_int>().ok()) else { continue };
+                // SAFETY: all-zero is a valid `stat`. A number that is closed by now gives an error.
+                let mut found: libc::stat = unsafe { std::mem::zeroed() };
+                if unsafe { libc::fstat(number, &mut found) } == 0 && (found.st_dev, found.st_ino) == (own.st_dev, own.st_ino) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }
     }
 }
 
@@ -90,12 +109,28 @@ impl DataFolder {
     pub fn holds(&self, name: &str) -> io::Result<bool> {
         Ok(std::fs::symlink_metadata(self.path.join(name))?.is_file())
     }
+
+    pub fn has_open(&self, _name: &str) -> io::Result<bool> {
+        Ok(true)
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_file_counts_as_open_only_while_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = DataFolder::open(dir.path()).unwrap();
+        let file = folder.open_or_create("file").unwrap();
+        folder.open_or_create("other").unwrap();
+        assert!(folder.has_open("file").unwrap());
+        assert!(!folder.has_open("other").unwrap() && !folder.has_open("nothing").unwrap());
+        drop(file);
+        assert!(!folder.has_open("file").unwrap());
+    }
 
     #[test]
     fn only_a_plain_file_that_its_path_leads_to_is_held() {
