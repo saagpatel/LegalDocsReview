@@ -152,7 +152,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
         text,
         page_count: Some(pages.len() as i32),
         pages,
-        unseen: unseen::look(&doc),
+        unseen: unseen::look(&doc, bytes),
         file_hash: super::hash_of(bytes),
     })
 }
