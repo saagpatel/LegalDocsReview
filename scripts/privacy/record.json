@@ -1,0 +1,154 @@
+{
+  "requests": {
+    "src-tauri/src/ai/claude.rs": ["post(API_URL)"],
+    "src-tauri/src/ai/ollama.rs": ["get(&url)", "post(&url)", "post(&url)"],
+    "src-tauri/src/ai/openai.rs": ["post(API_URL)"]
+  },
+  "networkCalls": {
+    "src-tauri/src/ai/claude.rs": 2,
+    "src-tauri/src/ai/http.rs": 2,
+    "src-tauri/src/ai/ollama.rs": 4,
+    "src-tauri/src/ai/openai.rs": 2,
+    "src-tauri/src/error.rs": 2
+  },
+  "programs": {},
+  "links": {},
+  "senders": {
+    "client_for": {
+      "src-tauri/src/ai/claude.rs": 2,
+      "src-tauri/src/ai/http.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 2,
+      "src-tauri/src/ai/openai.rs": 2
+    },
+    "self.client": {
+      "src-tauri/src/ai/ollama.rs": 1
+    },
+    "create_provider": {
+      "src/pages/Settings.tsx": 1,
+      "src-tauri/src/commands/analysis_commands.rs": 2,
+      "src-tauri/src/commands/comparison_commands.rs": 2,
+      "src-tauri/src/commands/report_commands.rs": 2
+    },
+    "extract_clauses": {
+      "src-tauri/src/ai/claude.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 1,
+      "src-tauri/src/ai/openai.rs": 1,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/analysis/reading.rs": 1
+    },
+    "score_risk": {
+      "src-tauri/src/ai/claude.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 1,
+      "src-tauri/src/ai/openai.rs": 1,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/analysis/mod.rs": 1
+    },
+    "generate_summary": {
+      "src-tauri/src/ai/claude.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 1,
+      "src-tauri/src/ai/openai.rs": 1,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/commands/report_commands.rs": 1
+    },
+    "run_full_analysis": {
+      "src-tauri/src/analysis/mod.rs": 1,
+      "src-tauri/src/commands/analysis_commands.rs": 1
+    },
+    "analyze_document": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/analysis_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "compare_documents": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/ai/claude.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 1,
+      "src-tauri/src/ai/openai.rs": 1,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/commands/comparison_commands.rs": 2,
+      "src-tauri/src/lib.rs": 1
+    },
+    "generate_report": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/report_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "analyzeDocument": {
+      "src/lib/commands.ts": 1,
+      "src/pages/ReviewDetail.tsx": 2
+    },
+    "compareDocuments": {
+      "src/lib/commands.ts": 1,
+      "src/pages/Comparison.tsx": 2
+    },
+    "generateReport": {
+      "src/lib/commands.ts": 1,
+      "src/pages/ReviewDetail.tsx": 2
+    },
+    "handleAnalyze": {
+      "src/pages/ReviewDetail.tsx": 2
+    },
+    "handleCompare": {
+      "src/pages/Comparison.tsx": 2
+    },
+    "handleGenerateReport": {
+      "src/pages/ReviewDetail.tsx": 2
+    }
+  },
+  "networkPackages": ["reqwest"],
+  "offlinePackages": [
+    "@tauri-apps/api",
+    "@tauri-apps/plugin-dialog",
+    "lucide-react",
+    "react",
+    "react-dom",
+    "react-dropzone",
+    "react-hot-toast",
+    "react-router",
+    "tauri",
+    "tauri-plugin-log",
+    "tauri-plugin-dialog",
+    "serde",
+    "serde_json",
+    "log",
+    "rusqlite",
+    "pdf-extract",
+    "uuid",
+    "sha2",
+    "thiserror",
+    "async-trait"
+  ],
+  "notContacted": [
+    "https://schema.tauri.app/config/2",
+    "com.legaldocsreview.app"
+  ],
+  "configFiles": ["src-tauri/build.rs", "src-tauri/tauri.conf.json"],
+  "limits": {
+    "src-tauri/tauri.conf.json": [
+      "\"csp\": \"default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'\""
+    ],
+    "src-tauri/src/lib.rs": [".plugin(navigation::guard())"],
+    "src-tauri/src/navigation.rs": [
+      ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
+    ],
+    "src-tauri/src/ai/http.rs": [
+      ".filter(|h| is_this_mac(h)) { builder = builder.no_proxy();",
+      "builder = builder.resolve_to_addrs(host, &here"
+    ],
+    "src-tauri/src/ai/claude.rs": [
+      "const API_URL: &str = \"https://api.anthropic.com/v1/messages\";",
+      "client: client_for(API_URL)"
+    ],
+    "src-tauri/src/ai/openai.rs": [
+      "const API_URL: &str = \"https://api.openai.com/v1/chat/completions\";",
+      "client: client_for(API_URL)"
+    ],
+    "src-tauri/src/ai/ollama.rs": [
+      "client: client_for(&base_url)",
+      "let url = self.url(\"/api/version\")?;",
+      "let url = self.url(\"/api/show\").ok()?;",
+      "let url = self.url(\"/api/generate\")?;",
+      "Ok(format!(\"{}{path}\", self.base_url))"
+    ]
+  }
+}

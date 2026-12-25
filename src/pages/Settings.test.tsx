@@ -26,6 +26,10 @@ const change = async (label: string, value: string) =>
 const save = () =>
   fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
 
+/** What is spoken follows a second after what is seen. */
+const spoken = (status: HTMLElement, sentence: string) =>
+  vi.waitFor(() => expect(status).toHaveTextContent(sentence), 3000);
+
 it("starts with nothing leaving this Mac", async () => {
   render(<Settings />);
   expect(await box()).toHaveTextContent("In use now: this Mac only.");
@@ -38,9 +42,10 @@ it("puts what applies now first until the choice is saved", async () => {
   const status = within(await box()).getByRole("status");
   await change("AI Provider", "ollama");
 
-  expect(status).toHaveTextContent(
-    "Not saved. After saving: this Mac only. Until then: Anthropic.",
-  );
+  const sentence =
+    "Not saved. After saving: this Mac only. Until then: Anthropic.";
+  expect(await box()).toHaveTextContent(sentence);
+  await spoken(status, sentence);
   expect(await box()).toHaveTextContent(
     /Until you save.*api\.anthropic\.com.*After saving.*This Mac only/,
   );
@@ -48,12 +53,30 @@ it("puts what applies now first until the choice is saved", async () => {
   expect(await box()).toHaveClass("bg-amber-50");
 
   save();
-  await vi.waitFor(() =>
-    expect(status).toHaveTextContent("In use now: this Mac only."),
-  );
+  await spoken(status, "In use now: this Mac only.");
   expect(within(await box()).getByRole("status")).toBe(status);
   expect(await box()).not.toHaveClass("bg-amber-50");
   expect(stored.ai_provider).toBe("ollama");
+});
+
+it("speaks once the typing stops, not after every letter", async () => {
+  render(<Settings />);
+  const status = within(await box()).getByRole("status");
+  const heard: (string | null)[] = [];
+  const listen = () => heard.push(status.textContent);
+  new MutationObserver(listen).observe(status, {
+    characterData: true,
+    childList: true,
+    subtree: true,
+  });
+  for (const address of ["http://a", "http://ab", "http://abc"]) {
+    await change("Ollama URL", address);
+    expect(await box()).toHaveTextContent(`After saving: ${address}.`);
+  }
+  await spoken(status, "After saving: http://abc.");
+  expect(heard).toEqual([
+    "Not saved. After saving: http://abc. Until then: this Mac only.",
+  ]);
 });
 
 it("says how the keys are stored", async () => {
