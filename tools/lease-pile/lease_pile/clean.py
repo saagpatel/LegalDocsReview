@@ -1,67 +1,241 @@
 """Turns a lease saved as a web page into plain paragraphs."""
 
 import re
+from collections import Counter
 from html.parser import HTMLParser
 
 BLOCKS = {
-    "address", "blockquote", "br", "center", "dd", "div", "dl", "dt", "h1", "h2", "h3", "h4",
-    "h5", "h6", "hr", "li", "ol", "p", "pre", "table", "tr", "ul",
+    "address", "article", "aside", "blockquote", "body", "br", "caption", "center", "dd", "details", "dir", "div",
+    "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header",
+    "hr", "legend", "li", "main", "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "tbody", "tfoot",
+    "thead", "tr", "ul",
 }  # fmt: skip
-SILENT = {"script", "style", "title"}
-# "- 12 -", "12", "Page 12 of 40", "A-3", "iv"
-PAGE_NUMBER = re.compile(r"(page\s+)?[-–—\s]*([a-z]-)?(\d{1,3}|[ivxl]{1,6})[-–—\s]*(of\s+\d+)?", re.IGNORECASE)
-PAGE_BREAK = "\f"
-ROW, CELL = "\x1e", "\x1f"
-"""Where a table row or a cell begins."""
+EMPTY = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+SILENT = {"script", "style", "template", "title"}
+HEADINGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+LISTS = {"dir", "menu", "ol", "ul"}
+CELLS = {"td", "th"}
+# "- 12 -", "Page 12", "12 of 40": a page number wherever it stands
+DRESSED_NUMBER = re.compile(
+    r"[-–—]\s*(\d{1,3}|[ivxl]{1,6})\s*[-–—]|page\s+[-–—\s]*([a-z]-)?(\d{1,3}|[ivxl]{1,6})[-–—\s]*(of\s+\d+)?|\d{1,3}\s+of\s+\d+", re.IGNORECASE
+)
+# "12", "A-3", "iv": may as well be an amount, an exhibit or an article
+BARE_NUMBER = re.compile(r"(?:[a-z]-)?(\d{1,3}|[ivxl]{1,6})", re.IGNORECASE)
+PAGES_AHEAD = 5
+"""How much larger than the pages seen so far a bare page number may be."""
+PAGE_BREAK, ROW, CELL, RAISED = "\f", "\x1e", "\x1f", "\x1d"
+"""Marks between the lines: a new page, and where a table row or a cell begins."""
+MARKS = {PAGE_BREAK, ROW, CELL}
 FURNITURE_LETTERS = 90
 """A running header or footer is shorter than this, and is not a sentence."""
-BREAK_STYLE = re.compile(r"(page-)?break-(before|after)\s*:\s*(always|page|left|right)", re.IGNORECASE)
+BREAK = r"(page-)?break-{}\s*:\s*(always|page|left|right)"
+BREAK_BEFORE = re.compile(BREAK.format("before"), re.IGNORECASE)
+BREAK_AFTER = re.compile(BREAK.format("after"), re.IGNORECASE)
+LIST_KIND = re.compile(r"list-style(?:-type)?\s*:([^;]*)", re.IGNORECASE)
+KINDS = {
+    "1": "1", "a": "a", "A": "A", "i": "i", "I": "I", "decimal": "1", "decimal-leading-zero": "1",
+    "lower-alpha": "a", "lower-latin": "a", "upper-alpha": "A", "upper-latin": "A", "lower-roman": "i", "upper-roman": "I",
+    "none": None, "disc": None, "circle": None, "square": None,
+}  # fmt: skip
+"""What the tags and their own style can call the numbers of a list. None shows no number."""
+LIST_PLACES = {"inside", "outside", "inherit", "initial", "unset"}
+GAP = re.compile(
+    r"(?:margin|padding)(?:-left|-right)?\s*:[^;]*?(?<![\d.])(?=[\d.]*[1-9])|display\s*:\s*(?:inline-|table-cell)|float\s*:\s*(?:left|right)",
+    re.IGNORECASE,
+)
+"""Styles that set a piece of a line apart, where the text itself has no space."""
+SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]+(?:pt|px|em|rem|%))", re.IGNORECASE)
+HEIGHT = re.compile(r"(?<![-\w])(vertical-align|top|bottom)\s*:\s*([^;]+)", re.IGNORECASE)
+LEVEL = re.compile(r"baseline|auto|inherit|initial|unset|[-+]?0*\.?0*(pt|px|em|in|%)?", re.IGNORECASE)
+"""Values that leave a piece of a line at the height of the rest."""
+OWN_LINE = re.compile(r"display\s*:\s*(?:block|flex|table|list-item)\b(?!-)", re.IGNORECASE)
+
+Look = tuple[str, str]
+"""The size and the height of a piece of a line. A digit that looks different is not part of the number beside it."""
+Line = tuple[str, bool]
+"""A line or a mark, and whether it stands in a table."""
+
+
+def _list_number(number: int, kind: str) -> str:
+    """The number in front of a list item, as a browser shows it."""
+    if kind in {"a", "A"} and number > 0:
+        letters = ""
+        while number > 0:
+            number, rest = divmod(number - 1, 26)
+            letters = chr(97 + rest) + letters
+        return letters.upper() if kind == "A" else letters
+    if kind in {"i", "I"} and 0 < number < 4000:
+        roman = ""
+        values = (1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1)
+        for value, sign in zip(values, ("m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"), strict=True):
+            count, number = divmod(number, value)
+            roman += sign * count
+        return roman.upper() if kind == "I" else roman
+    return str(number)
+
+
+ROMAN = {_list_number(number, "i"): number for number in range(1, 100)}
+
+
+def _list_kind(given: dict[str, str | None], usual: str | None) -> str | None:
+    """How the items of a list, or one item, are numbered: its own style first, then its type, then the usual way."""
+    if styled := LIST_KIND.search(given.get("style") or ""):
+        # A kind that is not known here, such as lower-greek, shows no number rather than a wrong one.
+        named = [KINDS.get(word) for word in styled[1].lower().split() if word not in LIST_PLACES and not word.startswith("url(")]
+        if named:
+            return next((kind for kind in named if kind), None)
+    return KINDS.get(given.get("type") or "", usual)
+
+
+def _look(tag: str, given: dict[str, str | None], around: Look) -> Look:
+    size, height = around
+    style = given.get("style") or ""
+    if tag in {"small", "big"}:
+        size = tag + size
+    elif tag == "font" and given.get("size"):
+        size = f"size {given['size']}".strip()
+    if found := SIZE.search(style):
+        size = (found[1] or found[2]).strip().lower()
+    if tag in {"sub", "sup"}:
+        height = tag
+    for name, value in HEIGHT.findall(style):
+        height = "" if LEVEL.fullmatch(value.strip()) else f"{name} {value.strip()}".lower()
+    return size, height
+
+
+def _whole_number(text: str | None) -> int | None:
+    found = re.match(r"\s*([-+]?\d{1,6})(?!\d)", text or "")
+    return int(found[1]) if found else None
 
 
 class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.lines: list[str] = [""]
-        self.in_table: list[bool] = [False]
-        self.silent = self.tables = self.typed = 0
+        self.lines: list[Line] = [("", False)]
+        self.open: list[tuple[str, bool, str, Look]] = []
+        """The elements around the current place, whether a new page follows each, what else does (a gap or a
+        new line), and how the text in it looks."""
+        self.look: Look = ("", "")
+        """How the last piece of text looked."""
+        self.depth: Counter[str] = Counter()
+        """How many of each kind are open."""
+        self.lists: list[tuple[int, str | None, int]] = []
+        """For each list around it the next number, its kind, and the step to the one after."""
+        self.numbers: list[str] = []
+        """The numbers of the list items around it whose text is still to come, outermost first."""
+
+    def _inside(self, *tags: str) -> bool:
+        return any(self.depth[tag] for tag in tags)
 
     def _line(self, text: str = "") -> None:
-        self.lines.append(text)
-        self.in_table.append(self.tables > 0)
+        self.lines.append((text, self._inside("table")))
+
+    def _apart(self, sign: str) -> None:
+        """Sets what follows apart from what came before."""
+        if sign == "\n":
+            self._line()
+        else:
+            self.lines[-1] = (self.lines[-1][0] + sign, self.lines[-1][1])
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        self.tables += tag == "table"
-        self.typed += tag == "pre"
-        if tag in SILENT:
-            self.silent += 1
-        elif tag in BLOCKS:
-            if tag == "hr" or any(name == "style" and BREAK_STYLE.search(value or "") for name, value in attrs):
-                self._line(PAGE_BREAK)
-            if tag == "tr":
-                self._line(ROW)
-            self._line()
-        elif tag in {"td", "th"}:
+        given = dict(attrs)
+        style = given.get("style") or ""
+        after = ""
+        if tag not in BLOCKS | CELLS:
+            after = "\n" if OWN_LINE.search(style) else " " if GAP.search(style) else ""
+        if tag in BLOCKS - {"br", "table"}:
+            self._close("p", not_through={"table"})
+        # Many old pages never close a list item.
+        if tag == "li":
+            self._close("li", not_through={"table"} | LISTS)
+        if tag not in EMPTY:
+            around = self.open[-1][3] if self.open else ("", "")
+            self.open.append((tag, bool(BREAK_AFTER.search(style)), after, _look(tag, given, around)))
+            self.depth[tag] += 1
+        if tag == "hr" or BREAK_BEFORE.search(style):
+            self._line(PAGE_BREAK)
+        if tag in {"tr", "table"}:
+            self._line(ROW)
+        if tag in CELLS:
             self._line(CELL)
+        if tag in BLOCKS | CELLS or BREAK_BEFORE.search(style):
+            self._line()
+        else:
+            self._apart(after)
+        if tag in LISTS:
+            start = _whole_number(given.get("start")) if tag == "ol" else None
+            kind = _list_kind(given, "1" if tag == "ol" else None)
+            back = tag == "ol" and "reversed" in given
+            # A list that counts down from its length: not known yet, so without numbers.
+            self.lists.append((1 if start is None else start, None if back and start is None else kind, -1 if back else 1))
+        elif tag == "li":
+            following, usual, step = self.lists[-1] if self.lists else (1, None, 1)
+            value = _whole_number(given.get("value"))
+            number = following if value is None else value
+            kind = _list_kind(given, usual)
+            self.numbers.append(f"{_list_number(number, kind)}. " if kind else "")
+            if self.lists:
+                self.lists[-1] = (number + step, usual, step)
+        if tag in EMPTY and BREAK_AFTER.search(style):
+            self._line(PAGE_BREAK)
             self._line()
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in SILENT:
-            self.silent = max(0, self.silent - 1)
-        elif tag in BLOCKS:
-            if tag in {"tr", "table"}:
+        if tag in HEADINGS:
+            tag = next((kind for kind, *_ in reversed(self.open) if kind in HEADINGS), tag)
+        if tag in BLOCKS | CELLS:
+            # A stray end inside a cell must not end the table around it.
+            self._close(tag, not_through=({"table"} | (LISTS if tag == "li" else set())) - {tag})
+        elif self._inside(tag):
+            # The end of a font or a link ends nothing else, however the page mixed them up.
+            at = next(at for at in reversed(range(len(self.open))) if self.open[at][0] == tag)
+            _, new_page, after, _ = self.open.pop(at)
+            self.depth[tag] -= 1
+            self._apart(after)
+            if new_page:
+                self._line(PAGE_BREAK)
+                self._line()
+
+    def _close(self, tag: str, not_through: set[str]) -> None:
+        """Closes the innermost `tag` and all that is open inside it, unless one of the others stands between."""
+        if not self._inside(tag):
+            return
+        for kind, *_ in reversed(self.open):
+            if kind == tag:
+                break
+            if kind in not_through:
+                return
+        closed = ""
+        while closed != tag:
+            closed, new_page, after, _ = self.open.pop()
+            self.depth[closed] -= 1
+            self._apart(after)
+            if closed in LISTS:
+                self.lists.pop()
+            if closed == "li" and self.numbers:
+                self.numbers.pop()
+            if new_page:
+                self._line(PAGE_BREAK)
+            if closed in {"tr", "table"}:
                 self._line(ROW)
-            self._line()
-        self.tables = max(0, self.tables - (tag == "table"))
-        self.typed = max(0, self.typed - (tag == "pre"))
+            if closed in BLOCKS or new_page:
+                self._line()
 
     def handle_data(self, data: str) -> None:
-        if not self.silent:
-            data = re.sub(f"[\r{PAGE_BREAK}{ROW}{CELL}]", " ", data)
-            # Outside <pre>, line breaks inside a tag are only how the file was typed.
-            first, *more = data.split("\n") if self.typed else [data.replace("\n", " ")]
-            self.lines[-1] += first
-            for line in more:
-                self._line(line)
+        if self._inside(*SILENT):
+            return
+        data = re.sub(f"[\r{PAGE_BREAK}{ROW}{CELL}{RAISED}]", " ", data).replace("\u00ad", "").replace("\u200b", "")
+        if data.strip():
+            data = "".join(self.numbers) + data
+            self.numbers.clear()
+        look = self.open[-1][3] if self.open else ("", "")
+        if look != self.look and data:
+            data, self.look = RAISED + data, look
+        # Outside <pre>, line breaks inside a tag are only how the file was typed.
+        first, *more = data.split("\n") if self._inside("pre") else [data.replace("\n", " ")]
+        self.lines[-1] = (self.lines[-1][0] + first, self.lines[-1][1])
+        for line in more:
+            self._line(line)
 
 
 def decode(body: bytes) -> str:
@@ -72,26 +246,56 @@ def decode(body: bytes) -> str:
 
 
 def paragraphs(html: str) -> list[str]:
+    """The text of a page, one paragraph or table row a line.
+
+    Text that a style hides or strikes out is kept like any other, and an empty cell leaves
+    no trace.
+    """
+    if html.rfind("<!--") > max(html.rfind("-->"), html.rfind("--!>")):
+        raise ValueError("this page has a comment that never ends, and all behind it would be lost")
+    for tag in ("script", "style", "title", "textarea"):
+        if len(re.findall(rf"<{tag}\b", html, re.IGNORECASE)) > len(re.findall(rf"</{tag}\b", html, re.IGNORECASE)):
+            raise ValueError(f"this page has a {tag} that never ends, and all behind it would be lost")
     parser = _Text()
-    parser.feed(html)
+    parser.feed(html.replace("\r\n", "\n").replace("\r", "\n"))
     parser.close()
     # \s covers the hard spaces these files use for indents, but would eat the marks.
-    marks = {PAGE_BREAK, ROW, CELL}
-    typed = [line if line in marks else re.sub(r"\s+", " ", line).strip() for line in parser.lines]
-    lines: list[str] = []
-    for text, in_table in _rows([one for one in zip(typed, parser.in_table, strict=True) if one[0]]):
-        # A bare number in a table may be a rent. Anywhere else it is the number of the page.
-        if text != PAGE_BREAK and not in_table and PAGE_NUMBER.fullmatch(text):
-            text = PAGE_BREAK
-        if text != PAGE_BREAK or lines[-1:] != [PAGE_BREAK]:
-            lines.append(text)
-    return _without_furniture(lines)
+    typed = [(text if text in MARKS else _plain(text), table) for text, table in parser.lines]
+    found = _without_furniture(_without_page_numbers(_rows([line for line in typed if line[0]])))
+    if html.strip() and not found:
+        raise ValueError("this page shows no text")
+    return found
 
 
-def _rows(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
-    """Makes one line of a table row such as "1.1 | Grant | 3". A row that lays out whole paragraphs stays as it is."""
-    out: list[tuple[str, bool]] = []
-    row: list[tuple[str, bool]] = []
+def _plain(text: str) -> str:
+    # "$500" and a raised 1 behind it are not $5001, but "1" and a raised "st" are 1st.
+    text = re.sub(f"(?<=\\d)([.,]?){RAISED}+(?=\\d)", r"\1 ", text).replace(RAISED, "")
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _without_page_numbers(lines: list[Line]) -> list[Line]:
+    """Makes one page break of page numbers and the breaks beside them. Numbers in a table stay."""
+    marked = [(PAGE_BREAK, False) if not table and DRESSED_NUMBER.fullmatch(text) else (text, table) for text, table in lines]
+    out: list[Line] = []
+    pages = 0
+    for at, (text, in_table) in enumerate(marked):
+        beside = any(one == PAGE_BREAK for one, _ in marked[max(0, at - 1) : at + 2])
+        if beside and not in_table and (bare := BARE_NUMBER.fullmatch(text)):
+            number = int(bare[1]) if bare[1].isdecimal() else ROMAN.get(bare[1].lower())
+            # Far more than the pages so far: an amount.
+            if number is not None and number <= pages + PAGES_AHEAD:
+                text = PAGE_BREAK
+        if text == PAGE_BREAK and out and out[-1][0] == PAGE_BREAK:
+            continue
+        pages += text == PAGE_BREAK
+        out.append((text, in_table))
+    return out
+
+
+def _rows(lines: list[Line]) -> list[Line]:
+    """Makes one line of a table row such as "1.1 | Grant | 3". A row with several lines in a cell stays as it is."""
+    out: list[Line] = []
+    row: list[Line] = []
     for line in [*lines, (ROW, False)]:
         if line[0] != ROW:
             row.append(line)
@@ -105,19 +309,23 @@ def _rows(lines: list[tuple[str, bool]]) -> list[tuple[str, bool]]:
     return out
 
 
-def _without_furniture(lines: list[str]) -> list[str]:
-    """Drops running headers and footers: short lines that keep turning up at a page break."""
+def _without_furniture(lines: list[Line]) -> list[str]:
+    """Drops running headers and footers: short lines that turn up at many different page breaks.
 
-    def at_a_break(at: int) -> bool:
-        return len(lines[at]) < FURNITURE_LETTERS and not lines[at].endswith((".", "]", ")")) and PAGE_BREAK in lines[max(0, at - 2) : at + 3]
-
-    counts: dict[str, int] = {}
-    for at, line in enumerate(lines):
-        if line != PAGE_BREAK and at_a_break(at):
-            counts[line] = counts.get(line, 0) + 1
-    often = max(4, lines.count(PAGE_BREAK) // 2)
-    return [
-        line
-        for at, line in enumerate(lines)
-        if line != PAGE_BREAK and not (at_a_break(at) and counts[line] >= often)
-    ]
+    The first one stays, because it may be the title. Nothing in a table is dropped: it may be an amount.
+    """
+    breaks: dict[str, set[int]] = {}
+    near: dict[int, set[int]] = {}
+    for at, (text, in_table) in enumerate(lines):
+        if text == PAGE_BREAK or in_table or len(text) >= FURNITURE_LETTERS or text.endswith((".", "]", ")")):
+            continue
+        near[at] = {i for i in range(max(0, at - 2), min(len(lines), at + 3)) if lines[i][0] == PAGE_BREAK}
+        breaks.setdefault(text, set()).update(near[at])
+    often = max(4, sum(text == PAGE_BREAK for text, _ in lines) // 2)
+    out: list[str] = []
+    seen: set[str] = set()
+    for at, (text, _) in enumerate(lines):
+        if text != PAGE_BREAK and not (text in seen and near.get(at) and len(breaks[text]) >= often):
+            out.append(text)
+            seen.add(text)
+    return out
