@@ -113,10 +113,15 @@ class WhereTheLeaseEnds(unittest.TestCase):
     def test_exhibits_behind_the_lease_stay_out(self) -> None:
         for heading in (
             SIGNED, "EXECUTED by Landlord and Tenant.", "RULES AND REGULATIONS", "Building Rules & Regulations", "Signature Page to Lease",
-            "SIGNATURES", "Exhibit C", 'EXHIBIT "C-1" - House Rules', "Schedule 2", "Annex IV", "Appendix A", "Rider 1", "Attachment B: Rules",
+            "SIGNATURES", "Exhibit C", 'EXHIBIT "C-1" - House Rules', "WORK LETTER", "Guaranty of Lease", "Schedule 2", "Annex IV", "Appendix A", "Rider 1", "Attachment B: Rules",
         ):  # fmt: skip
             with self.subTest(heading=heading):
                 self.only_the_lease([*body(range(1, 23)), heading, *body(range(1, 41), HOUSE)])
+
+    def test_signatures_without_any_words_in_front(self) -> None:
+        self.only_the_lease([*body(range(1, 23)), "LANDLORD:", "SAMPLE HOLDINGS", "By: ____", "Name:", *body(range(1, 9), HOUSE)])
+        notices = [*body(range(1, 22)), f"22. {topic(22)}. To these addresses:", "Landlord:", "1 Main Street", "Tenant:", "2 Main Street"]
+        self.assertTrue(split(notices)[-1].text.endswith("2 Main Street"), "an address is no signature")
 
     def test_a_short_lease_is_not_replaced_by_its_rules(self) -> None:
         self.only_the_lease([*body(range(1, 15)), SIGNED, "Exhibit C", *body(range(1, 41), HOUSE)], last=14)
@@ -193,6 +198,47 @@ class Lists(unittest.TestCase):
         began = time.monotonic()
         split([f"{n % 40 + 1}. Item." for n in range(20_000)])
         self.assertLess(time.monotonic() - began, 15)
+
+
+class NothingGoesMissing(unittest.TestCase):
+    def test_a_number_that_was_lost_leaves_a_doubt(self) -> None:
+        for seventh in ("7.Repairs. ", "7 . Repairs. ", "Repairs. "):
+            got = splitting.split([*body(range(1, 7)), seventh + LONG, *body(range(8, 23))])
+            self.assertIn("a number is missing between 6 and 8", got.doubts, seventh)
+        for lines, gap in ((["1.1", "1.2", "1.4"], "1.2 and 1.4"), (["1.1", "3.1"], "1.1 and 3.1"), (["1", "1.2"], "1 and 1.2")):
+            got = splitting.split([f"{number} Use. {LONG}" if "." in number else f"{number}. Use. {LONG}" for number in lines])
+            self.assertIn(f"a number is missing between {gap}", got.doubts)
+        self.assertEqual(splitting.split(sections([(1, 1), (1, 2), (2, 1), (3, 1)])).doubts, [])
+
+    def test_a_number_that_cannot_be_read_leaves_a_doubt(self) -> None:
+        for lines, words in (
+            ([*body(range(1, 9)), f"9.Miscellaneous. {LONG}"], "9.Miscellaneous"), ([*body(range(1, 8)), f"7A. Storage. {LONG}", *body(range(8, 23))], "7A. Storage"),
+            ([*sections([(3, 1), (3, 2), (3, 3)]), f"3.4Repairs. {LONG}", *sections([(4, 1)])], "3.4Repairs"),
+        ):  # fmt: skip
+            lines = [f"1. {topic(1)}. {LONG}", f"2. {topic(2)}. {LONG}", *lines] if words[0] == "3" else lines
+            self.assertIn(words, "; ".join(splitting.split(lines).doubts))
+        self.assertEqual(splitting.split([*body(range(1, 9)), SIGNED, "9A. Hall. No carts."]).doubts, [], "behind the end of the lease it means nothing")
+
+    def test_signatures_between_the_clauses_leave_a_doubt(self) -> None:
+        for signed in ([SIGNED], ["LANDLORD", "ACME LLC", "By: ____"]):
+            got = splitting.split([*body(range(1, 10)), *signed, "By: ____", "RIDER TO LEASE", *body(range(10, 13))])
+            self.assertIn("signatures stand between the clauses", got.doubts)
+        self.assertEqual(splitting.split([*body(range(1, 10)), "RIDER TO LEASE", *body(range(10, 13)), SIGNED]).doubts, [])
+
+    def test_a_line_that_leads_in_the_parts_stays(self) -> None:
+        got = split([f"1. Use. {LONG}", "2. RENT", "Tenant shall pay the following, without set-off:", f"2.1 Base. {LONG}", "3. TERM", f"3.1 Years. {LONG}"])
+        self.assertEqual([c.number for c in got], ["1", "2", "2.1", "3.1"])
+        self.assertIn("without set-off", got[1].text)
+
+    def test_signatures_without_a_colon(self) -> None:
+        for party in ("LANDLORD", "ACME LLC, Landlord", "Acme LLC, as Tenant:"):
+            got = split([*body(range(1, 23)), party, "ACME LLC", "By: ____", "Note: bicycle"])
+            self.assertTrue(got[-1].text.endswith(LONG), party)
+
+    def test_a_list_in_the_last_section_of_an_article(self) -> None:
+        points = [f"{n}. {HOUSE}" for n in (1, 2, 3)]
+        lines = [*sections([(1, 1), (2, 1), (3, 1), (3, 2)]), *points, *sections([(4, 1), (5, 1)])]
+        self.assertEqual(splitting.split(lines).doubts, [])
 
 
 class CrossReferences(unittest.TestCase):
@@ -322,7 +368,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
     def test_other_signs_that_something_is_wrong(self) -> None:
         rules = [f"{n}. {topic(n)}. {HOUSE}" for n in range(1, 26)]
         for lines, doubt in (
-            ([*body(range(1, 21)), "LANDLORD:", "WORK LETTER", *rules], "clause 20 holds 20 numbers, perhaps an exhibit"),
+            ([*body(range(1, 21)), "LANDLORD:", "MOVE-IN SHEET", *rules], "clause 20 holds 20 numbers, perhaps an exhibit"),
             ([*body(range(1, 14)), "14-18. Intentionally omitted.", *body(range(19, 23))], "19 in clause 13 belongs to no list"),
             ([f"1.1 Use. {LONG}", f"1.4 Rent. {LONG}", f"1.9 Term. {LONG}"], "1.9 opens no clause"),
             (["I. Use", LONG, "II. Term", LONG], "no numbers"),
@@ -333,6 +379,27 @@ class WhatDoesNotAddUp(unittest.TestCase):
         ):  # fmt: skip
             with self.subTest(doubt=doubt):
                 self.assertIn(doubt, splitting.split(lines).doubts)
+        summary = [f"{n}. Item. {HOUSE}" for n in range(1, 7)]
+        for lines, doubt in (
+            ([*(f"{n}. {topic(n)}" for n in range(1, 8)), "1. in writing,", f"2. with a plan. {LONG}", *body(range(1, 22))], "numbered text stands in front of the first clause"),
+            ([*(f"{n}. {topic(n)}" for n in range(1, 8)), "1. in writing,", "2.", f"with a plan. {LONG}", *body(range(1, 22))], "numbered text stands in front of the first clause"),
+            ([*summary, *body(range(1, 23))], "the numbers in clause 6 start again and go on as the lease does"),
+            ([*(line.replace(".", ")", 1) for line in summary), *body(range(7, 23))], "the clauses are numbered in two ways"),
+            ([*body(range(1, 4)), *(f"{n}. item;" for n in range(1, 7)), *body(range(8, 23))], "clause 4 may belong to the list in front of it"),
+            ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", f"4. Added. {LONG}", *body(range(4, 23))], "4 stands twice in a row"),
+            ([*summary, "MOVE-IN SHEET", *body(range(1, 5)), *body(range(1, 9)), *body(range(7, 23))], "numbered texts, perhaps the lease itself"),
+        ):  # fmt: skip
+            with self.subTest(doubt=doubt):
+                self.assertIn(doubt, "; ".join(splitting.split(lines).doubts))
+        untitled = [*body(range(1, 3)), f"3. {LONG.lower()}", *body(range(4, 6)), *(f"{n}. Point. {HOUSE}" for n in (1, 2, 3)), *body(range(6, 23))]
+        self.assertIn("another line in clause 5 looks more like the heading of 3", splitting.split(untitled).doubts)
+        seven = [*body(range(1, 10)), *(f"{n}. {HOUSE}" for n in range(1, 8)), *body(range(10, 23))]
+        self.assertEqual(splitting.split(seven).doubts, [])
+        eight = [*body(range(1, 11)), *(f"{n}. {HOUSE}" for n in range(1, 9)), *body(range(11, 23))]
+        self.assertIn("clause 10 holds 8 numbered texts, perhaps the lease itself", splitting.split(eight).doubts)
+        points = [f"{n}. Point. {LONG}" for n in range(1, 6)]
+        for lines in ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", *body(range(4, 23))], [*body(range(1, 10)), *points, *body(range(10, 23))]):
+            self.assertEqual(splitting.split(lines).doubts, [], "an ordinary list is no reason to doubt")
         many = splitting.split([*body(range(1, 6)), *(f"{n % 3 + 1}. x" for n in range(4000))])
         self.assertIn("only the first 3000 numbers were read", many.doubts)
         self.assertEqual(splitting.split([*body(range(1, 4)), f"Section 9 of this Lease applies. {LONG}", *body(range(4, 8))]).doubts, [])

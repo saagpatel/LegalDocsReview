@@ -13,6 +13,8 @@ those in than lose an amount, but it has limits:
 - An empty table cell leaves no trace, so a row can look as if it had one column less.
 - Text that a style hides or strikes out is kept like any other. List numbers that a style
   sheet changes are not seen.
+- An amount typed in two pieces is read as one when both look the same on paper, whatever units
+  their styles use. A size or height that only a style sheet sets is not seen.
 - Files that are neither UTF-8 nor Windows-1252 come out garbled.
 
 `lease_pile/split.py` cuts the paragraphs of a lease at its own clause numbers, with plain
@@ -24,7 +26,45 @@ with long items, and anything behind a closing that it does not know, such as a 
 
 So it checks its result against the numbers that it did not use. `Split.doubts` names what
 does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that
-the clauses are right.
+the clauses are right. One known case: a signed, numbered amendment in front of the lease in the
+same file is taken for the lease. A line that begins with "3D" or "100A Main Street" raises a
+doubt without need. Say how many leases were left out: those without doubts lean towards simple
+layouts.
+
+## Collecting a pile
+
+```bash
+uv run python -m lease_pile store data
+```
+
+`data/` holds the saved pages and `links.tsv`, with one line for each page: its file name, a tab,
+and the link of the filing. Nothing is fetched: the pages have to be there already. Everything in
+`data/` stays out of git. The result is one file, `data/pile.sqlite`, with the text, the clauses,
+the doubts and the link of each candidate. A candidate ends up in one of three groups:
+
+- **kept**: an office lease whose clauses add up. Only these are counted.
+- **doubtful**: an office lease with a doubt. The splitter has one, or the title, the premises or
+  the use also name a warehouse, a shop, land, equipment and the like, or an office is only
+  mentioned in passing. It is stored with its doubts and set apart, and the command says how many
+  there are.
+- **refused**: with the reason. An amendment, a sublease, a guaranty, a summary, a set of building
+  rules, the lease of something else than an office, a title that is not known, or a copy.
+
+`lease_pile/judge.py` goes by the title, the opening, and the clauses on premises and use. It
+refuses titles it does not know, so a good lease under a strange title is lost. It knows only the
+words on its lists: a lease of another kind of space that also says "general office use" is kept.
+
+A paper is a copy when more than 80 percent of the five-word runs of the shorter one are in the
+other. With one word in twenty changed at random, about three copies in four are still seen. With
+one in fourteen hardly any is, and the lease counts twice. Two different leases that share four fifths of
+their clauses word for word count as one.
+
+A link has to lead into the SEC's archive. Made-up leases use a name that ends in `.test`, which
+can never be a real site, and never go into one pile with real ones.
+
+The command ends with 0 when there are 20 clean leases, with 1 when more candidates are needed,
+and with 3 when the first 200 candidates gave fewer than 20. Then stop: this way of finding leases
+does not work. Good leases added afterwards do not change that.
 
 ## Tests
 
@@ -34,3 +74,13 @@ uv run python -m unittest
 
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
+
+Three longer counts run by hand. They make odd but plausible leases, amounts and papers, know the truth
+about each, and print how many came out wrong. For leases, the number that matters is "wrong
+without a doubt".
+
+```bash
+uv run python -m tests.odd --count 2000 --seed 1
+uv run python -m tests.odd_styles --count 2000 --seed 1
+uv run python -m tests.odd_papers --count 2000 --seed 1
+```
