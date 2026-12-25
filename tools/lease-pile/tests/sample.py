@@ -11,6 +11,11 @@ from lease_pile import __main__ as tool
 from tests import planted
 
 
+def _key(truth: dict[str, str], says: str) -> str:
+    """Which demand a quote holds. Behind a list of exhibits, whose lines have no full stop, it begins with that list."""
+    return truth.get(says) or next(key for sentence, key in truth.items() if key and says.endswith(f"\n{sentence}"))
+
+
 def make(folder: Path, seed: int = 12) -> int:
     folder.mkdir(parents=True, exist_ok=True)
     truth = planted.prepare(folder, seed, size=12, hidden=12)
@@ -18,8 +23,11 @@ def make(folder: Path, seed: int = 12) -> int:
     tool.booklet(folder)
     asked = json.loads((folder / "to-search.json").read_text(encoding="utf-8"))
     with (folder / "labels.jsonl").open("a", encoding="utf-8") as labels:
+        # A "not" in a clause above the quote makes the tool ask. The labels are those of the made-up sentences, so they fit.
+        labels.writelines(json.dumps({"right": one["right"], "words": one["words"]}) + "\n" for one in asked["look"])
+        meant = [_key(truth, demand["says"]) for demand in asked["demands"]]
         for one in asked["search"]:
-            if [truth[one["says"]]] == [truth[demand["says"]] for demand in asked["demands"] if truth[demand["says"]] == truth[one["says"]]]:
+            if meant.count(_key(truth, one["says"])) == 1:
                 labels.write(json.dumps({"alone": one["alone"], "list": one["list"]}) + "\n")
     return tool.booklet(folder)
 

@@ -13,6 +13,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
+from .split import DUTY_WORDS, NUMBER
 from .store import Pile
 
 FIELDS = ("lease", "clause", "quote", "who", "duty", "what", "limit", "trigger")
@@ -26,7 +27,6 @@ ABBREVIATION = re.compile(r"\b(Nos?|Mr|Mrs|Ms|Dr|St|Secs?|Arts?|vs|approx|sq|ft)
 """Words that a full stop follows and that never end a sentence. Cutting once too often is the safe side: a label may
 quote no more than one sentence, so two that were taken for one could hide a demand."""
 FEW_WORDS = 3
-DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|covenants?(?= (?:to|that|and agrees?)\b)|(is|are)( not)? (required|entitled|obligated|obliged|prohibited|forbidden|permitted|allowed))\b", re.IGNORECASE)
 LONGEST_TITLE = 6
 
 
@@ -89,11 +89,11 @@ def body(clause: str, heading: str) -> int:
 
 
 def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
-    """The start and end of each sentence, without the number and title of the clause and without single words."""
+    """The start and end of each sentence, without the number and title of the clause, without single words and without "ARTICLE 7" on a line of its own."""
     first = body(clause, heading)
     cuts = [m for m in ENDS.finditer(clause, first) if not ABBREVIATION.search(clause[: m.start()])]
     spans = zip([first, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(clause)], strict=True)
-    return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1]
+    return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1 and not NUMBER.fullmatch(clause[a:b].strip())]
 
 
 def _places(words: str, text: str) -> list[int]:
@@ -140,7 +140,11 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
     touched = [(a, b) for a, b in cut if a < at + len(quote) and at < b]
     if len(touched) > 1:
         raise ValueError("the quote runs over more than one sentence: each needs a label of its own")
-    if len(quote.split()) <= FEW_WORDS and not any(clause.text[a:b].strip(" .;") == quote.strip(" .;") for a, b in touched):
+    # "7. No smoking." has no title, so its number belongs to the sentence. A label may leave it out.
+    spans = [clause.text[a:b] for a, b in touched]
+    # Only at the beginning of the clause. Further on "10.5 percent a year" begins with an amount.
+    spans += [clause.text[number.end() : b] for a, b in touched if a == 0 and (number := NUMBER.match(clause.text))]
+    if len(quote.split()) <= FEW_WORDS and quote.strip(" .;") not in {one.strip(" .;") for one in spans}:
         raise ValueError("the quote is too short to show anything")
     for name in ("limit", "trigger"):
         if line[name] and _find(line[name], quote) < 0:

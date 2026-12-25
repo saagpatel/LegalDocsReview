@@ -20,6 +20,7 @@ from lease_pile.labels import Demand, read
 from lease_pile.split import split
 from lease_pile.store import Pile
 from tests import planted, sample
+from tests.varied import LEAD_IN
 
 TODAY = date(2026, 12, 25)
 PLAIN = ("paint the <b>door</b>", "pay $1,000 & no more", 'say "good day" to guests', "keep the clerk’s cat", "water a plant (softly)", "hold 1 < 2 lamps", "walk at 5% of speed")
@@ -138,10 +139,14 @@ class Booklet(unittest.TestCase):
                     db.execute("INSERT INTO leases (url, title, text, status, reason) VALUES (?, '', '', ?, ?)", (f"https://more.test/{dice.random()}", status, reason))
             self.assertEqual(tool.booklet(folder), 0)
             more = (folder / "booklet.html").read_text(encoding="utf-8")
-        self.assertIn("2 set apart because something did not add up, 1 dropped by hand, 1 nearly the same as another.", more)
+        # Two of these, and the made-up lease with a cut end.
+        self.assertIn("3 set apart because something did not add up, 1 dropped by hand, 1 nearly the same as another.", more)
         seen = Page(text)
         self.assertEqual((len(seen.quotes), len(set(seen.links))), (12, 12))
-        self.assertEqual(set(seen.quotes), {sentence for _, sentence in planted.ODD.values()})
+        # The first sentence behind a list of exhibits takes the list with it, because its lines have no full stop.
+        whole = [quote for quote in seen.quotes if not any(lead in quote for lead in LEAD_IN)]
+        self.assertGreaterEqual(len(whole), 10)
+        self.assertEqual({quote if quote in whole else quote.split("\n")[-1] for quote in seen.quotes}, {sentence for _, sentence in planted.ODD.values()})
         self.assertTrue(all(quote in leases[link] for quote, link in zip(seen.quotes, seen.links, strict=True)))
         self.assertEqual(text.count("Made-up lease for number"), 12)
         for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "can be wrong. It is not part of the lease.", "(made up)</title>"):
