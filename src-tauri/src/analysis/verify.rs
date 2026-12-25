@@ -2,38 +2,24 @@
 
 use crate::ai::{ExtractedClause, ExtractionResponse};
 use crate::analysis::reading::ReadPage;
-use crate::quote_match::{Contract, PageText, Span};
+use crate::quote_match::{Contract, Lookup, PageText};
 
-/// One clause: its quote stands in the contract word for word, or it is not confirmed. This says
-/// nothing about whether the clause is of the type the model gave it.
-pub struct ClauseCheck {
-    pub confirmed: bool,
-    pub spans: Vec<Span>,
+pub fn is_confirmed(check: &Lookup) -> bool {
+    matches!(check, Lookup::Found(_))
 }
 
-impl ClauseCheck {
-    /// Pages the quote is on, in order. Empty for text without pages.
-    pub fn pages(&self) -> Vec<i32> {
-        self.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect()
-    }
-}
-
-pub fn check_clauses(pages: &[ReadPage], clauses: &[ExtractedClause]) -> Vec<ClauseCheck> {
+/// One answer per clause, in the same order. It is about words only: a true sentence under the
+/// wrong clause type is found.
+pub fn check_clauses(pages: &[ReadPage], clauses: &[ExtractedClause]) -> Vec<Lookup> {
     let contract = Contract::new(pages.iter().map(|p| PageText { page: p.number, text: &p.text }).collect());
-    clauses
-        .iter()
-        .map(|c| {
-            let spans = contract.find(&c.text);
-            ClauseCheck { confirmed: spans.is_some(), spans: spans.unwrap_or_default() }
-        })
-        .collect()
+    clauses.iter().map(|c| contract.find(&c.text)).collect()
 }
 
-/// The extraction as scoring and the summary may see it: confirmed clauses only, with the types
-/// that have no confirmed clause named as present but unconfirmed.
-pub fn confirmed_only(extraction: &ExtractionResponse, checks: &[ClauseCheck]) -> ExtractionResponse {
+/// The extraction as a model may see it: confirmed clauses only, with the types that have no
+/// confirmed clause named as present but unconfirmed.
+pub fn confirmed_only(extraction: &ExtractionResponse, checks: &[Lookup]) -> ExtractionResponse {
     let mut seen = extraction.clone();
-    let mut keep = checks.iter().map(|k| k.confirmed);
+    let mut keep = checks.iter().map(is_confirmed);
     seen.clauses.retain(|_| keep.next().unwrap_or(false));
     seen.unconfirmed_types.clear();
     for c in &extraction.clauses {
@@ -43,4 +29,36 @@ pub fn confirmed_only(extraction: &ExtractionResponse, checks: &[ClauseCheck]) -
         }
     }
     seen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_type_counts_as_unconfirmed_only_when_none_of_its_clauses_is_confirmed() {
+        let clause = |kind: &str, text: &str| ExtractedClause { clause_type: kind.into(), title: kind.into(), text: text.into(), section_reference: None, importance: "low".into() };
+        let extraction = ExtractionResponse {
+            parties: vec![],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![
+                clause("use", "The Tenant shall whistle."),
+                clause("law", "The law of the moon governs."),
+                clause("use", "No pets are allowed."),
+                clause("law", "The law of Mars governs."),
+                clause("term", "Net 30"),
+            ],
+            contract_type: "lease".into(),
+            raw_json: String::new(),
+            coverage: None,
+            unconfirmed_types: vec!["left over".into()],
+        };
+        let checks = check_clauses(&[ReadPage { number: 1, text: "No pets are allowed. Net 30.".into() }], &extraction.clauses);
+        assert_eq!(checks.iter().map(is_confirmed).collect::<Vec<_>>(), vec![false, false, true, false, false]);
+        assert_eq!(checks[4], Lookup::TooShort);
+        let seen = confirmed_only(&extraction, &checks);
+        assert_eq!(seen.clauses.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), vec!["No pets are allowed."]);
+        assert_eq!(seen.unconfirmed_types, vec!["law", "term"]);
+    }
 }

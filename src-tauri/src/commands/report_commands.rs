@@ -2,10 +2,11 @@ use std::sync::Arc;
 use tauri::{Manager, State};
 
 use crate::ai::{page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse, OllamaProvider, ClaudeProvider, OpenAiProvider};
-use crate::analysis::{self, verify::{self, ClauseCheck}};
+use crate::analysis::{self, verify};
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments, settings};
 use crate::error::{AppError, AppResult};
+use crate::quote_match::Lookup;
 
 fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
     let conn = db.conn.lock().expect("db lock poisoned");
@@ -95,16 +96,27 @@ async fn compose_report(db: &Database, provider: Arc<dyn AiProvider>, document_i
     Ok(build_report_content(&extraction, &checks, &risk, &left_out, &summary))
 }
 
-/// "In the contract" with its pages, or that the quote is not confirmed.
-fn quote_line(check: Option<&ClauseCheck>) -> String {
-    let Some(check) = check.filter(|c| c.confirmed) else {
-        return "Not confirmed. This quote was not found in the contract.".to_string();
+/// Whether the quote is in the contract, where, and what the quote leaves out of its sentence.
+fn quote_lines(check: Option<&Lookup>) -> String {
+    let place = match check {
+        Some(Lookup::Found(place)) => place,
+        Some(Lookup::TooShort) => return "Not checked: too short to confirm.".to_string(),
+        Some(Lookup::Missing) | None => return "Not confirmed. These words were not found in the contract.".to_string(),
     };
-    match check.pages().as_slice() {
+    let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
+    let first = if place.several { "first found on " } else { "" };
+    let mut lines = match pages.as_slice() {
         [] => "In the contract (page not known)".to_string(),
-        [p] => format!("In the contract, page {p}"),
-        many => format!("In the contract, pages {}", page_ranges(many)),
+        [p] => format!("In the contract, {first}page {p}"),
+        many => format!("In the contract, {first}pages {}", page_ranges(many)),
+    };
+    if let Some(before) = &place.before {
+        lines.push_str(&format!("\n  The sentence starts before the quote: \"{before}\""));
     }
+    if let Some(after) = &place.after {
+        lines.push_str(&format!("\n  The sentence goes on after the quote: \"{after}\""));
+    }
+    lines
 }
 
 /// The newest risk result and the extraction it was made from, so a report always describes one
@@ -128,7 +140,7 @@ fn load_reading(
 
 fn build_report_content(
     extraction: &ExtractionResponse,
-    checks: &[ClauseCheck],
+    checks: &[Lookup],
     risk: &RiskAssessmentResponse,
     left_out: &[crate::ai::RiskFlag],
     summary: &str,
@@ -144,12 +156,23 @@ fn build_report_content(
         None => "Coverage unknown".to_string(),
     };
     content.push_str(&format!("{coverage}\n"));
-    let confirmed = checks.iter().filter(|c| c.confirmed).count();
+    let confirmed = checks.iter().filter(|c| verify::is_confirmed(c)).count();
+    let left_out_clauses = checks.len() - confirmed;
     if !checks.is_empty() {
         content.push_str(&format!(
-            "Quotes found in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right. Parties and dates are not checked.\n",
+            "Quotes found in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right, and it does not check parties and dates.\n\
+             A quote may leave out words before or after it, such as \"not\" or an exception. Read the page.\n",
             checks.len()
         ));
+    }
+    if left_out_clauses > 0 {
+        content.push_str(&format!(
+            "Not confirmed does not mean false; look for it in the contract. The summary leaves out {left_out_clauses} clause(s) that are not confirmed. The score and the flags may still count them.\n"
+        ));
+    }
+    let has_pages = checks.iter().any(|c| matches!(c, Lookup::Found(p) if p.spans.iter().any(|s| s.page > 0)));
+    if has_pages && extraction.coverage.as_ref().is_some_and(|c| !c.paged) {
+        content.push_str("The pages were stored after this reading, so page numbers are known now.\n");
     }
     content.push('\n');
 
@@ -183,7 +206,7 @@ fn build_report_content(
             clause.title,
             ref_str,
             clause.importance,
-            quote_line(checks.get(i)),
+            quote_lines(checks.get(i)),
             clause.text
         ));
     }
@@ -196,10 +219,6 @@ fn build_report_content(
         risk.overall_score,
         risk.risk_level.to_uppercase()
     ));
-
-    if confirmed < checks.len() {
-        content.push_str("The score and the flags may count clauses that are not confirmed.\n\n");
-    }
 
     if !risk.flags.is_empty() {
         content.push_str("Risk Flags:\n");
@@ -403,14 +422,20 @@ mod tests {
 
     #[tokio::test]
     async fn the_report_prints_pages_for_confirmed_quotes_and_marks_the_others() {
-        let quotes = [("Rent", "Rent is due on the first day of each month."), ("Pets", "No pets are allowed."), ("Moon", "The Tenant shall insure the moon.")];
+        let quotes = [
+            ("Rent", "Rent is due on the first day of each month."),
+            ("Pets", "pets are allowed"),
+            ("Moon", "The Tenant shall insure the moon."),
+            ("Terms", "Net 30"),
+        ];
         let report = report_with(&quotes).await;
-        assert!(report.contains("Quotes found in the contract: 2 of 3."), "{report}");
+        assert!(report.contains("Quotes found in the contract: 2 of 4."), "{report}");
         assert!(report.contains("Quote: In the contract, pages 1-2\n"), "{report}");
-        assert!(report.contains("Quote: In the contract, page 2\n"), "{report}");
+        assert!(report.contains("Quote: In the contract, page 2\n  The sentence starts before the quote: \"No\"\n"), "{report}");
         assert_eq!(report.matches("Quote: Not confirmed.").count(), 1, "{report}");
+        assert_eq!(report.matches("Quote: Not checked: too short to confirm.").count(), 1, "{report}");
         assert!(report.contains("Shown: Rent, Pets."), "the summary is written without the invented clause: {report}");
-        assert!(report.contains("may count clauses that are not confirmed"));
+        assert!(report.contains("The summary leaves out 2 clause(s)"), "{report}");
     }
 
     #[tokio::test]
@@ -419,6 +444,6 @@ mod tests {
         assert!(report.contains("No summary was written"), "{report}");
         assert!(!report.contains("Shown:"));
         let clean = report_with(&[("Pets", "No pets are allowed.")]).await;
-        assert!(!clean.contains("may count clauses"), "{clean}");
+        assert!(!clean.contains("Not confirmed"), "{clean}");
     }
 }
