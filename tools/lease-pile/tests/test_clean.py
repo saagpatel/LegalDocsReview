@@ -149,6 +149,11 @@ class NothingIsLost(unittest.TestCase):
             "<ol style='list-style:disc'><li>x</li></ol>": ["x"],
             "<ol><li style='list-style:none'>7.1 Own</li><li>y</li></ol>": ["7.1 Own", "2. y"],
             "<ol><li type=disc>x</li></ol><li>alone</li>": ["x", "alone"],
+            "<ol start=4 reversed><li>x</li><li>y</li></ol>": ["4. x", "3. y"],
+            "<ol reversed><li>x</li><li value=2>y</li></ol>": ["x", "y"],
+            "<ol start='4.'><li>x</li></ol>": ["4. x"],
+            "<ol style='list-style:lower-greek inside'><li>x</li></ol>": ["x"],
+            "<ol style='list-style:inside url(a.gif)'><li>x</li></ol>": ["1. x"],
             "<ul style='list-style-type:decimal'><li>x</li><li>y</li></ul>": ["1. x", "2. y"],
             "<ol><li><p>One</p><p>More</p><ol type=a><li>Inner</li></ol></li><li>Two</li></ol>": ["1. One", "More", "a. Inner", "2. Two"],
             "<ul><li>Dot</li></ul><ol style='list-style:none'><li>7.1 Own</li></ol>": ["Dot", "7.1 Own"],
@@ -172,13 +177,31 @@ class NothingIsLost(unittest.TestCase):
 
     def test_space_that_only_a_style_makes_is_space(self) -> None:
         self.assertEqual(paragraphs('<p>1.1<span style="margin-left:36pt">Grant</span></p>'), ["1.1 Grant"])
-        self.assertEqual(paragraphs('<p>Gr<span style="margin-left:0.0pt">ant</span></p>'), ["Grant"])
+        for style in ("margin-left:0.0pt", "margin: 0pt 0in", "padding:0", "font: 10pt x", "display:inline", "width:36pt"):
+            self.assertEqual(paragraphs(f'<p>Gr<span style="{style}">ant</span>s</p>'), ["Grants"], style)
+        for style in ("display:inline-block;width:36pt", "padding-right:9pt", "float:left", "margin:0 0 0 36pt", "margin:0 .5in"):
+            self.assertEqual(paragraphs(f'<p><span style="{style}">3.1</span>10 days</p>'), ["3.1 10 days"], style)
+        self.assertEqual(paragraphs('<span style="display:block">10</span><span style="display: block">20 days</span>'), ["10", "20 days"])
+        self.assertEqual(paragraphs('<p><b>3.1<span style="float:left">4</b>10</p>5'), ["3.1 410", "5"])
+
+    def test_raised_digits_do_not_join_a_number(self) -> None:
+        for page, wanted in {
+            "8<sup>1</sup>/<sub>2</sub>%": "8 1/2%",
+            "$500<sup>1</sup>": "$500 1",
+            "$500<sup><a>1</a></sup> a month": "$500 1 a month",
+            "the 1<sup>st</sup> day<sup>2</sup>": "the 1st day2",
+            "H<sub>2</sub>O": "H2O",
+        }.items():
+            self.assertEqual(paragraphs(f"<p>{page}</p>"), [wanted])
 
     def test_a_page_without_text_is_an_error(self) -> None:
         for page in ("<title>Lease", "<style>p {}<p>Lease</p>", "<img src=scan.gif>"):
             with self.assertRaises(ValueError):
                 paragraphs(page)
         self.assertEqual(paragraphs(" "), [])
+        with self.assertRaises(ValueError):
+            paragraphs("<p>Lease</p><!-- a --><!-- <p>Tenant pays.</p>")
+        self.assertEqual(paragraphs("<!-- a --><p>Lease</p><!-- b -->"), ["Lease"])
 
     def test_what_follows_a_table_is_outside_it(self) -> None:
         self.assertEqual(paragraphs("<table><tr><td>Lease</td></tr></table>3<hr><p>Tenant pays.</p>"), ["Lease", "Tenant pays."])

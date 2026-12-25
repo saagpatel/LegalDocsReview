@@ -8,7 +8,8 @@ can tell without page numbers and running headers and footers. It would rather l
 those in than lose an amount, but it has limits:
 
 - A short line that is repeated at many page breaks stays only once, even if it is part of
-  the contract. A small number alone right beside a page break is taken for a page number.
+  the contract. A small number alone right beside a page break is taken for a page number,
+  also one like "iv" or "B-1".
 - An empty table cell leaves no trace, so a row can look as if it had one column less.
 - Text that a style hides or strikes out is kept like any other. List numbers that a style
   sheet changes are not seen.
