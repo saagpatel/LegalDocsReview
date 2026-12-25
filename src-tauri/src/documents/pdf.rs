@@ -5,8 +5,26 @@ use crate::error::{AppError, AppResult};
 pub struct PdfExtractionResult {
     pub text: String,
     pub page_count: i32,
-    /// Cleaned text of each page, in order. Page 1 is `pages[0]`.
+    /// Cleaned text of each page, in order. Page 1 is `pages[0]`. A page with no text (a scan inside
+    /// a normal PDF) is an empty string, so page numbers still match the PDF.
     pub pages: Vec<String>,
+}
+
+/// Read a PDF on a thread of its own. The PDF library asserts on some files (a font with an
+/// unusual encoding, odd colour spaces, a page with no MediaBox); the panic ends that thread, not
+/// the app, and comes back as an ordinary error.
+pub fn extract_text_guarded(path: &Path) -> AppResult<PdfExtractionResult> {
+    let owned = path.to_path_buf();
+    let handle = std::thread::Builder::new()
+        .name("pdf-extract".to_string())
+        .spawn(move || extract_text(&owned))
+        .map_err(|e| AppError::PdfExtraction(format!("Could not start the PDF reader: {e}")))?;
+    match handle.join() {
+        Ok(result) => result,
+        Err(_) => Err(AppError::PdfExtraction(
+            "The PDF reader crashed on this file. It may use features the reader does not support.".into(),
+        )),
+    }
 }
 
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
@@ -86,6 +104,29 @@ mod tests {
         let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
         assert_eq!(got.page_count, 3);
         assert_eq!(got.pages[1], "");
+    }
+
+    #[test]
+    fn the_joined_text_skips_a_blank_page_in_the_middle_and_keeps_the_page_count() {
+        let pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), vec![], lines("Three", 2)]);
+        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        assert_eq!(got.text, "One line 0\nOne line 1\nThree line 0\nThree line 1");
+        assert_eq!(got.pages.len(), 3);
+    }
+
+    #[test]
+    fn a_pdf_that_makes_the_library_panic_is_an_error_not_a_crash() {
+        let mut pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2)]);
+        // A simple font with an encoding the library does not know: today it asserts.
+        let at = pdf.windows(15).position(|w| w == b"WinAnsiEncoding").unwrap();
+        pdf[at..at + 15].copy_from_slice(b"FooBarBazEncodi");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.pdf");
+        std::fs::write(&path, &pdf).unwrap();
+        let err = extract_text_guarded(&path).err().expect("must fail, not panic");
+        assert!(err.to_string().contains("crashed"), "{err}");
+        // Whatever happens inside the reader, this thread and its locks are fine.
+        assert!(extract_text_guarded(&path).is_err());
     }
 
     #[test]

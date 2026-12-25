@@ -17,6 +17,15 @@ fn escape(line: &str) -> String {
 
 /// Build a PDF whose page `i` shows `pages[i]` line by line, top to bottom.
 pub fn build_pdf(pages: &[Vec<String>]) -> Vec<u8> {
+    build(pages, false)
+}
+
+/// The same, written as `/Type/Page` with no space, as many PDF writers do.
+pub fn build_pdf_compact(pages: &[Vec<String>]) -> Vec<u8> {
+    build(pages, true)
+}
+
+fn build(pages: &[Vec<String>], compact: bool) -> Vec<u8> {
     let n = pages.len();
     // Object numbering: 1 catalog, 2 pages, 3 font, then (page, content) pairs.
     let mut objects: Vec<String> = Vec::new();
@@ -39,6 +48,7 @@ pub fn build_pdf(pages: &[Vec<String>]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
+        let body = if compact { body.replace("/Type /", "/Type/") } else { body.clone() };
         offsets.push(out.len());
         out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, body).as_bytes());
     }
