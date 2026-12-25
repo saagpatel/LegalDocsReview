@@ -7,6 +7,26 @@ import ChangeCard from "@/components/comparison/ChangeCard";
 import type { ComparisonResult, Document } from "@/types";
 import { CONTRACT_TYPE_LABELS } from "@/types";
 
+/** The contracts to choose from, baselines first in a group of their own. */
+function DocumentOptions({ documents }: { documents: Document[] }) {
+  const options = (wanted: boolean) =>
+    documents
+      .filter((doc) => !!doc.is_baseline === wanted)
+      .map((doc) => (
+        <option key={doc.id} value={doc.id}>
+          {doc.filename} ({CONTRACT_TYPE_LABELS[doc.contract_type]})
+        </option>
+      ));
+  const baselines = options(true);
+  if (baselines.length === 0) return options(false);
+  return (
+    <>
+      <optgroup label="Baselines">{baselines}</optgroup>
+      <optgroup label="Other contracts">{options(false)}</optgroup>
+    </>
+  );
+}
+
 function Comparison() {
   const [documents, setDocuments] = useState<Document[]>([]);
   const [docAId, setDocAId] = useState("");
@@ -87,11 +107,7 @@ function Comparison() {
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
             >
               <option value="">Select document...</option>
-              {documents.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {doc.filename} ({CONTRACT_TYPE_LABELS[doc.contract_type]})
-                </option>
-              ))}
+              <DocumentOptions documents={documents} />
             </select>
           </div>
           <ArrowRight
@@ -116,11 +132,7 @@ function Comparison() {
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
             >
               <option value="">Select document...</option>
-              {documents.map((doc) => (
-                <option key={doc.id} value={doc.id}>
-                  {doc.filename} ({CONTRACT_TYPE_LABELS[doc.contract_type]})
-                </option>
-              ))}
+              <DocumentOptions documents={documents} />
             </select>
           </div>
           <button

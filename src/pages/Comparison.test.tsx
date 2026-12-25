@@ -31,6 +31,7 @@ beforeEach(() => {
       id,
       filename: id === "a" ? "first.pdf" : "second.pdf",
       contract_type: "lease",
+      is_baseline: id === "b",
       raw_text: "text",
     })) as Document[],
   );
@@ -53,6 +54,13 @@ it("shows a dropped word in place, in words as well as in colour", async () => {
     notes: [],
   });
   await compare();
+  for (const label of ["First contract", "Second contract"]) {
+    const groups = screen.getByLabelText(label).querySelectorAll("optgroup");
+    expect([...groups].map((g) => `${g.label}: ${g.textContent}`)).toEqual([
+      expect.stringMatching(/^Baselines: second\.pdf/),
+      expect.stringMatching(/^Other contracts: first\.pdf/),
+    ]);
+  }
   const change = await screen.findByRole("listitem");
   expect(change.querySelector("del")).toHaveTextContent("not");
   expect(change).toHaveTextContent("The Tenant shall Removed: not. sublease");

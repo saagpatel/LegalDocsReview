@@ -1,3 +1,4 @@
+pub(crate) mod baseline_commands;
 pub(crate) mod document_commands;
 pub(crate) mod settings_commands;
 pub(crate) mod analysis_commands;

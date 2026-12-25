@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import toast from "react-hot-toast";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
@@ -82,4 +83,140 @@ it("takes the open contract and the clauses away with their document", async () 
   await goToSecond();
   expect(screen.queryByText("Contract text")).not.toBeInTheDocument();
   expect(screen.queryByText("Stored")).not.toBeInTheDocument();
+});
+
+/** The word "Baseline" under the name keeps its room when it is hidden. */
+const mark = () =>
+  screen.getByText(/· Baseline$/).getAttribute("aria-hidden") === "true"
+    ? "hidden"
+    : "shown";
+
+it("marks a document as a baseline and takes the mark away again", async () => {
+  open({});
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  button.focus();
+  fireEvent.click(button);
+  // A second press before the answer asks for nothing.
+  fireEvent.click(button);
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
+  const asked = () =>
+    invoke.mock.calls.filter(([command]) => /baseline/.test(String(command)));
+  expect(asked()).toEqual([["mark_baseline", { documentId: "one" }]]);
+  expect(button).toHaveAccessibleName("Remove baseline mark");
+  fireEvent.click(button, { detail: 2 });
+  expect(asked()).toHaveLength(1);
+  // Neither does Enter held down. Its first press does, and a held Tab goes on.
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
+  expect(fireEvent.keyDown(button, { key: "Tab", repeat: true })).toBe(true);
+
+  fireEvent.click(button);
+  await vi.waitFor(() =>
+    expect(button).toHaveAccessibleName("Use as baseline"),
+  );
+  expect(asked()[1]).toEqual(["unmark_baseline", { documentId: "one" }]);
+  expect(mark()).toBe("hidden");
+  // The same button all along, so the keyboard keeps its place.
+  expect(button).toHaveFocus();
+});
+
+it("keeps the button and says so when the mark is refused", async () => {
+  const refused = Promise.reject(new Error("disk full"));
+  refused.catch(() => {});
+  open({ mark_baseline: refused });
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  fireEvent.click(button);
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "one.pdf could not be marked: disk full",
+    ),
+  );
+  expect(button).toHaveAccessibleName("Use as baseline");
+  expect(mark()).toBe("hidden");
+});
+
+it("keeps a new mark when an older read of the document arrives after it", async () => {
+  const slow: Record<string, Promise<unknown>> = {
+    analyze_document: Promise.resolve({
+      extraction_id: "e2",
+      extraction_data: clauses("New"),
+      overall_score: 10,
+      risk_level: "low",
+      risk_flags: [],
+      summary: "",
+    }),
+  };
+  open(slow);
+  const analyze = await screen.findByRole("button", { name: /^Run AI/ });
+  let answer: (value: unknown) => void = () => {};
+  slow.get_document = new Promise((done) => (answer = done));
+  fireEvent.click(analyze);
+  await screen.findByText("New");
+  fireEvent.click(screen.getByRole("button", { name: "Use as baseline" }));
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
+  await act(async () =>
+    answer({
+      id: "one",
+      filename: "one.pdf",
+      file_size: 1,
+      contract_type: "lease",
+      raw_text: "text",
+      processing_status: "analyzed",
+      is_baseline: false,
+    }),
+  );
+  // The rest of the answer counts, only its mark is out of date.
+  expect(screen.getByText(/· Analyzed/)).toBeInTheDocument();
+  expect(mark()).toBe("shown");
+});
+
+it("still shows the mark when taking it away is refused", async () => {
+  const refused = Promise.reject(new Error("disk full"));
+  refused.catch(() => {});
+  open({ unmark_baseline: refused });
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  fireEvent.click(button);
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
+  fireEvent.click(button);
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "The baseline mark of one.pdf could not be removed: disk full",
+    ),
+  );
+  expect(button).toHaveAccessibleName("Remove baseline mark");
+});
+
+// A label that gets shorter lets the next button slide under the pointer, and the second click of a
+// double click then hits it. Once that was Delete. So both labels are always there and give the width.
+it("keeps both labels in each button that changes, the unused one unseen", async () => {
+  const never = new Promise(() => {});
+  open({
+    get_risk_assessments: Promise.resolve([
+      { extraction_id: "e1", overall_score: 1, risk_level: "low", flags: "[]" },
+    ]),
+    analyze_document: never,
+    generate_report: never,
+  });
+  for (const [before, after] of [
+    ["Use as baseline", "Remove baseline mark"],
+    ["Generate Report", "Generating..."],
+    ["Run AI Analysis", "Analyzing..."],
+  ] as const) {
+    const button = await screen.findByRole("button", { name: before });
+    const label = (text: string) => within(button).getByText(text);
+    const unseen = (text: string) => {
+      expect(label(text)).toHaveAttribute("aria-hidden", "true");
+      expect(label(text)).toHaveClass("invisible");
+    };
+    const seen = (text: string) => {
+      expect(label(text)).toHaveAttribute("aria-hidden", "false");
+      expect(label(text)).not.toHaveClass("invisible");
+    };
+    seen(before);
+    unseen(after);
+    fireEvent.click(button);
+    await vi.waitFor(() => expect(button).toHaveAccessibleName(after));
+    seen(after);
+    unseen(before);
+  }
 });
