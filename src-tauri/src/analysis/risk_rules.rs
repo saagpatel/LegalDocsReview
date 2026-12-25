@@ -3,8 +3,9 @@ use crate::ai::{ContractType, ExtractionResponse, RiskFlag};
 /// Put in front of a model flag that sounds like a missing clause, on a part reading.
 pub const PART_PREFIX: &str = "On the part that was read: ";
 
-/// On a part reading nothing is deleted: a flag whose wording sounds like a missing clause is kept
-/// with a prefix, because absence proves nothing about the unread rest and the wording is a guess.
+/// On a part reading nothing is deleted. A flag whose wording says something is missing is kept,
+/// with a prefix that says it only holds for the part that was read, because absence proves nothing
+/// about the rest. The wording check is a guess, so it only labels.
 pub fn label_missing_claims(flags: &mut [RiskFlag]) {
     for f in flags.iter_mut() {
         if claims_missing(&f.description) && !f.description.starts_with(PART_PREFIX) {

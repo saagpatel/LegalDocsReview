@@ -90,7 +90,9 @@ pub async fn run_extraction_with(
         }
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-                documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
+            // The text is still there, so the document goes back to "extracted" (Analyze stays
+            // available, for example after choosing a larger model) and keeps the message.
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
             Err(e)
         }
     }
@@ -181,31 +183,27 @@ mod tests {
     use crate::ai::OllamaProvider;
     use crate::testsupport::mock_ollama::MockOllama;
 
-    fn insert_doc(conn: &rusqlite::Connection) -> String {
-        documents::insert(
-            conn,
-            &documents::CreateDocument {
-                filename: "lease.pdf".into(),
-                original_path: "lease.pdf".into(),
-                stored_path: "lease.pdf".into(),
-                file_hash: "h".into(),
-                file_size: 1,
-                contract_type: "lease".into(),
-            },
-        )
-        .unwrap()
-        .id
-    }
-
     #[tokio::test]
     async fn a_refused_analysis_leaves_the_document_ready_to_analyze_again() {
         let db = Database::in_memory().unwrap();
         let id = {
             let conn = db.conn.lock().unwrap();
-            let id = insert_doc(&conn);
-            documents::update_text(&conn, &id, "A short lease.", 1).unwrap();
-            id
+            let doc = documents::insert(
+                &conn,
+                &documents::CreateDocument {
+                    filename: "lease.pdf".into(),
+                    original_path: "lease.pdf".into(),
+                    stored_path: "lease.pdf".into(),
+                    file_hash: "h".into(),
+                    file_size: 1,
+                    contract_type: "lease".into(),
+                },
+            )
+            .unwrap();
+            documents::update_text(&conn, &doc.id, "A short lease.", 1).unwrap();
+            doc.id
         };
+        // A model whose context is smaller than the reply allowance refuses every call.
         let tiny = MockOllama::start(Some(2048), Arc::new(|_| String::new()));
         let provider: Arc<dyn AiProvider> = Arc::new(OllamaProvider::new(tiny.url.clone(), "m".into()));
         let err = run_extraction(&db, provider, &id).await.unwrap_err();
@@ -214,6 +212,8 @@ mod tests {
         assert_eq!(doc.processing_status, "extracted", "Analyze must stay available");
         assert_eq!(doc.error_message.as_deref(), Some(err.to_string().as_str()));
     }
+
+    // ---- the risk step on a part reading ----
 
     use crate::ai::{ComparisonResponse, Coverage, RiskAssessmentResponse, RiskFlag};
 
@@ -224,7 +224,13 @@ mod tests {
         fn name(&self) -> &str { "fake" }
         async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
-            let flag = |d: &str| RiskFlag { category: "other".into(), severity: "medium".into(), description: d.into(), clause_reference: None, suggestion: None };
+            let flag = |d: &str| RiskFlag {
+                category: "other".into(),
+                severity: "medium".into(),
+                description: d.into(),
+                clause_reference: None,
+                suggestion: None,
+            };
             Ok(RiskAssessmentResponse {
                 overall_score: 40,
                 risk_level: "medium".into(),
@@ -242,30 +248,55 @@ mod tests {
 
     fn stored_extraction(db: &Database, coverage: Option<Coverage>) -> (String, String) {
         let conn = db.conn.lock().unwrap();
-        let doc = insert_doc(&conn);
-        let data = serde_json::json!({
-            "parties": [], "effective_date": null, "termination_date": null, "clauses": [],
-            "contract_type": "lease", "raw_json": "", "coverage": coverage,
-        });
+        let doc = documents::insert(
+            &conn,
+            &documents::CreateDocument {
+                filename: "lease.pdf".into(),
+                original_path: "lease.pdf".into(),
+                stored_path: "lease.pdf".into(),
+                file_hash: "h".into(),
+                file_size: 1,
+                contract_type: "lease".into(),
+            },
+        )
+        .unwrap();
+        let data = ExtractionResponse {
+            parties: vec![],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![],
+            contract_type: "lease".into(),
+            raw_json: String::new(),
+            coverage,
+            unconfirmed_types: vec![],
+        };
         let ext = extractions::insert(
             &conn,
             &extractions::CreateExtraction {
-                document_id: doc.clone(),
+                document_id: doc.id.clone(),
                 ai_provider: "fake".into(),
                 ai_model: None,
                 contract_type: "lease".into(),
-                extracted_data: data.to_string(),
+                extracted_data: serde_json::to_string(&data).unwrap(),
                 confidence_score: None,
                 processing_time_ms: None,
             },
         )
         .unwrap();
-        (doc, ext.id)
+        (doc.id, ext.id)
     }
 
     fn coverage(complete: bool) -> Coverage {
-        let read_pages = if complete { (1..=10).collect() } else { vec![1, 2, 3] };
-        Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![] }
+        Coverage {
+            page_count: 10,
+            read_pages: if complete { (1..=10).collect() } else { vec![1, 2, 3] },
+            windows_total: 2,
+            windows_ok: if complete { 2 } else { 1 },
+            paged: true,
+            complete,
+            empty_pages: vec![],
+            split_edges: vec![],
+        }
     }
 
     #[tokio::test]
@@ -282,6 +313,16 @@ mod tests {
         let summary = ra.summary.unwrap();
         assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
         assert!(summary.contains("cover only what was read"));
+    }
+
+    #[tokio::test]
+    async fn a_result_without_coverage_counts_as_a_part_reading() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, None);
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert_eq!(flags.len(), 3);
+        assert!(ra.summary.unwrap().starts_with("How much was read is not recorded."));
     }
 
     #[tokio::test]
