@@ -40,7 +40,15 @@ pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: Stri
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
 fn copy_into(source: &Path, dest: &Path) -> AppResult<()> {
-    let mut from = File::open(source)?;
+    let mut options = File::options();
+    options.read(true);
+    // Opening a pipe would wait for somebody who writes, and a device may never end.
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    let mut from = options.open(source)?;
+    if !from.metadata()?.is_file() {
+        return Err(AppError::Validation("This is not a file that can be uploaded.".into()));
+    }
     let mut to = private_file::create_new(dest)?;
     if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.sync_all()) {
         drop(to);
@@ -65,8 +73,7 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
 }
 
 /// Deletes a document and its stored file. Earlier versions kept one file for a contract that was
-/// uploaded twice: it stays until the last of its documents goes. Paths and their canonical forms
-/// count as one file; two hard links are two names and each belongs to its row.
+/// uploaded twice: it stays until the last of its documents goes.
 /// Returns the stored path when that file was not there. The document is still deleted. If it cannot
 /// be told whether another document has the same file, nothing is deleted.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
@@ -76,7 +83,7 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
     if !stored_path.is_empty() {
         let mut shared = false;
         for other in documents::stored_paths_like(conn, id)? {
-            shared = shared || same_file(Path::new(&other), &stored)?;
+            shared = shared || same_entry(&stored, Path::new(&other))?;
         }
         let there = if shared { fs::symlink_metadata(&stored).map(drop) } else { remove_file(&stored) };
         match there {
@@ -91,17 +98,53 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
     Ok(missing)
 }
 
-fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+/// Whether both paths lead to the same entry of the same folder, so that removing one removes the
+/// other. Two hard links are two entries, and each belongs to its document.
+fn same_entry(stored: &Path, other: &Path) -> AppResult<bool> {
+    if stored == other {
+        return Ok(true);
+    }
     // A path that leads nowhere is not the file. One that cannot be followed might be.
     let real = |path: &Path| match fs::canonicalize(path) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         found => found.map(Some),
     };
-    if a == b {
-        return Ok(true);
+    let (Some(a), Some(b)) = (real(stored)?, real(other)?) else { return Ok(false) };
+    same_entry_of(stored, other, &a, &b)
+}
+
+/// `a` and `b` are where the paths lead in the end.
+#[cfg(unix)]
+fn same_entry_of(stored: &Path, other: &Path, a: &Path, b: &Path) -> AppResult<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let same_file = |a: &Path, b: &Path| -> io::Result<bool> {
+        let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+        Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+    };
+    let same_name = |a: &Path, b: &Path| -> io::Result<bool> {
+        let (Some(folder_a), Some(folder_b)) = (a.parent(), b.parent()) else { return Ok(false) };
+        Ok(a.file_name() == b.file_name() && same_file(folder_a, folder_b)?)
+    };
+    let is_link = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.is_symlink());
+    if !same_file(a, b)? {
+        return Ok(false);
     }
-    let (a, b) = (real(a)?, real(b)?);
-    Ok(a.is_some() && a == b)
+    // Only the link itself is removed.
+    if is_link(stored)? {
+        return Ok(same_name(stored, other)?);
+    }
+    if is_link(other)? {
+        return Err(AppError::Validation(
+            "Another document reaches this file through a link. Delete that document first. Nothing was deleted.".into(),
+        ));
+    }
+    // A file with one name has one entry, however different the paths to it look.
+    Ok(fs::metadata(a)?.nlink() == 1 || same_name(a, b)?)
+}
+
+#[cfg(not(unix))]
+fn same_entry_of(_stored: &Path, _other: &Path, a: &Path, b: &Path) -> AppResult<bool> {
+    Ok(a == b)
 }
 
 /// Removes a stored file. If that is refused, Finder's lock may be on it, because earlier versions
@@ -109,8 +152,12 @@ fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
 fn remove_file(stored: &Path) -> io::Result<()> {
     match fs::remove_file(stored) {
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
-            take_lock_off(stored);
-            fs::remove_file(stored)
+            let put_back = take_lock_off(stored);
+            fs::remove_file(stored).inspect_err(|_| {
+                if let Some(put_back) = put_back {
+                    put_back();
+                }
+            })
         }
         other => other,
     }
@@ -118,23 +165,31 @@ fn remove_file(stored: &Path) -> io::Result<()> {
 
 /// Takes off only the lock a person can set in Finder, and leaves every other flag as it is. It works
 /// on the opened file and never through a link: a file behind one is not the app's own. All names of
-/// a file share its lock, so a file that has another name keeps it.
+/// a file share its lock, so a file that has another name keeps it. Gives what puts the lock back.
 #[cfg(target_os = "macos")]
-fn take_lock_off(stored: &Path) {
+fn take_lock_off(stored: &Path) -> Option<impl FnOnce()> {
     use std::os::fd::AsRawFd;
     use std::os::macos::fs::MetadataExt;
     use std::os::unix::fs::OpenOptionsExt;
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let Ok(file) = File::options().read(true).custom_flags(flags).open(stored) else { return };
-    let Ok(meta) = file.metadata() else { return };
-    if meta.is_file() && meta.st_nlink() == 1 && meta.st_flags() & libc::UF_IMMUTABLE != 0 {
+    let Ok(file) = File::options().read(true).custom_flags(flags).open(stored) else { return None };
+    let Ok(meta) = file.metadata() else { return None };
+    let locked = meta.is_file() && meta.st_nlink() == 1 && meta.st_flags() & libc::UF_IMMUTABLE != 0;
+    let set = move |file: &File, flags: u32| {
         // SAFETY: `file` stays open through the call, so its number stands for this file.
-        unsafe { libc::fchflags(file.as_raw_fd(), meta.st_flags() & !libc::UF_IMMUTABLE) };
+        unsafe { libc::fchflags(file.as_raw_fd(), flags) };
+    };
+    if !locked {
+        return None;
     }
+    set(&file, meta.st_flags() & !libc::UF_IMMUTABLE);
+    Some(move || set(&file, meta.st_flags()))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn take_lock_off(_stored: &Path) {}
+fn take_lock_off(_stored: &Path) -> Option<fn()> {
+    None
+}
 
 #[cfg(test)]
 mod tests {
@@ -316,6 +371,21 @@ mod tests {
         assert_eq!(text(&doc), "a contract");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_locked_file_that_cannot_be_removed_stays_locked() {
+        use std::os::macos::fs::MetadataExt;
+        use std::os::unix::fs::PermissionsExt;
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let _lock = Locked::new(Path::new(&doc.stored_path));
+        fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
+        let deleted = delete(&app.db.conn.lock().unwrap(), &doc.id);
+        fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(deleted.is_err());
+        assert_ne!(fs::metadata(&doc.stored_path).unwrap().st_flags() & libc::UF_IMMUTABLE, 0);
+    }
+
     /// The other document's path cannot be followed now, but it is the same file.
     #[cfg(unix)]
     #[test]
@@ -355,11 +425,69 @@ mod tests {
     fn the_hash_and_size_are_those_of_the_copy() {
         let app = app();
         let source = app.source("first");
-        let doc = upload(&app.db, &source, &app.docs, "lease".into()).unwrap();
+        fs::create_dir_all(&app.docs).unwrap();
+        let stored = stored_path(&app.docs, "one");
+        copy_into(&source, &stored).unwrap();
         fs::write(&source, "changed since").unwrap();
+        let doc = add(&app.db, "one", &source, &stored, "lease".into()).unwrap();
         assert_eq!(text(&doc), "first");
-        assert_eq!(doc.file_hash, compute_file_hash(Path::new(&doc.stored_path)).unwrap());
+        assert_eq!(doc.file_hash, compute_file_hash(&stored).unwrap());
         assert_eq!(doc.file_size, 5);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_a_device_is_refused_at_once() {
+        let app = app();
+        let pipe = app.dir.path().join("pipe.pdf");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for source in [pipe.as_path(), Path::new("/dev/zero")] {
+            let refused = upload(&app.db, source, &app.docs, "lease".into());
+            assert!(matches!(refused, Err(AppError::Validation(_))), "{refused:?}");
+        }
+        assert!(app.files().is_empty());
+    }
+
+    /// The other name of the same folder, and a second name of the file beside it.
+    #[cfg(unix)]
+    #[test]
+    fn another_path_to_the_same_entry_keeps_the_file_also_when_it_has_two_names() {
+        let app = app();
+        fs::create_dir_all(&app.docs).unwrap();
+        let alias = app.dir.path().join("alias");
+        std::os::unix::fs::symlink(&app.docs, &alias).unwrap();
+        let stored = app.docs.join("3f1c9ab0_Lease.pdf");
+        fs::write(&stored, "a contract").unwrap();
+        fs::hard_link(&stored, app.docs.join("second name.pdf")).unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        let first = old_row(&conn, &stored.to_string_lossy());
+        let second = old_row(&conn, &alias.join("3f1c9ab0_Lease.pdf").to_string_lossy());
+        delete(&conn, &first.id).unwrap();
+        assert_eq!(text(&second), "a contract");
+        delete(&conn, &second.id).unwrap();
+        assert_eq!(app.files(), ["second name.pdf"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_document_behind_a_link_goes_first_and_then_nothing_is_left() {
+        let app = app();
+        fs::create_dir_all(&app.docs).unwrap();
+        let stored = app.docs.join("3f1c9ab0_Lease.pdf");
+        let link = app.docs.join("link.pdf");
+        fs::write(&stored, "a contract").unwrap();
+        std::os::unix::fs::symlink(&stored, &link).unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        let direct = old_row(&conn, &stored.to_string_lossy());
+        let linked = old_row(&conn, &link.to_string_lossy());
+        assert!(delete(&conn, &direct.id).is_err());
+        assert_eq!(text(&direct), "a contract");
+        assert_eq!(delete(&conn, &linked.id).unwrap(), None);
+        assert_eq!(text(&direct), "a contract");
+        delete(&conn, &direct.id).unwrap();
+        assert!(app.files().is_empty());
     }
 
     #[test]
