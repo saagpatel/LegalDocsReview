@@ -62,15 +62,17 @@ function Settings() {
       );
       return;
     }
-    try {
-      await Promise.all([
-        setSetting("ai_provider", aiProvider),
-        setSetting("ollama_url", ollamaUrl),
-        setSetting("ollama_model", ollamaModel),
-      ]);
+    // Wait for all three, also when one fails, so that what is read below is what stays.
+    const results = await Promise.allSettled([
+      setSetting("ai_provider", aiProvider),
+      setSetting("ollama_url", ollamaUrl),
+      setSetting("ollama_model", ollamaModel),
+    ]);
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) {
+      toast.error(`Failed to save: ${reason(failed.reason)}`);
+    } else {
       toast.success("Settings saved");
-    } catch (err) {
-      toast.error(`Failed to save: ${reason(err)}`);
     }
     // Read again, because a save that failed can have stored a part.
     setSaved(await readSaved().catch(() => null));
