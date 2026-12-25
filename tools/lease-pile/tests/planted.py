@@ -1,10 +1,13 @@
-"""Hides ten odd clauses in ten plain made-up leases and looks for them, through the real commands.
+"""Hides ten odd clauses in ten made-up leases and looks for them, through the real commands.
 
     uv run python -m tests.planted --count 200 --seed 1
 
 The labels are written by hand, by whoever wrote the leases, and not by a model. So this shows that storing,
 counting and finding work. It does not show that a model would label a clause well. `--slips` gives some labels
 other words than the rest, as a labeller would now and then, and leaves it unsaid that they mean the same.
+
+An eleventh lease breaks off before its signatures and has to be set apart. And every sentence of the ten, not only the
+odd one, has to be offered for a label.
 """
 
 import argparse
@@ -20,8 +23,9 @@ from pathlib import Path
 
 from lease_pile import __main__ as tool
 from lease_pile.count import NEIGHBORS, Group, count
-from lease_pile.labels import NO_DEMAND, Demand, Labels
-from tests.varied import LABELS, ODD, ORDINARY, pile
+from lease_pile.labels import NO_DEMAND, Demand, Labels, sentences
+from lease_pile.split import NUMBER
+from tests.varied import LABELS, ODD, ORDINARY, MadeUp, cut_off, pile
 
 ENOUGH, MOST_FALSE = 9, 5
 
@@ -37,6 +41,14 @@ class Result:
     rounds: int
 
 
+@dataclass
+class Loss:
+    sentences: list[str]
+    """What stands in a lease and is offered to nobody for a label, because its lease was set apart or it is in no clause."""
+    cut_off: str
+    """What became of the lease that breaks off: "doubtful" is right."""
+
+
 def label(url: str, number: str, sentence: str, key: str, other_words: bool = False) -> dict[str, object]:
     who, duty, what = LABELS[key] if key else ("nobody", "states", NO_DEMAND)
     # Another labeller would say it in the first words of the sentence itself.
@@ -45,20 +57,43 @@ def label(url: str, number: str, sentence: str, key: str, other_words: bool = Fa
     return {"lease": url, "clause": number, "quote": sentence, **fixed, "odd": 9 if key in ODD else 1}
 
 
+def _links(number: int) -> list[str]:
+    return [f"https://made-up-lease-{at}.test/filing.htm" for at in range(1, number + 1)]
+
+
+def missing(lease: MadeUp, clauses: list[tuple[str, str]]) -> list[str]:
+    """The sentences of a lease that are not offered for a label, given the text and heading of each clause."""
+    offered = {text[a:b] for text, heading in clauses for a, b in sentences(text, heading)}
+    # Without a title the number of the clause is offered with its first sentence.
+    offered |= {one[number.end() :] for one in offered if (number := NUMBER.match(one))}
+    return [sentence for sentence in lease.truth if sentence not in offered]
+
+
+def loss(folder: Path, seed: int, size: int = 10, hidden: int = 10) -> Loss:
+    """What the stored pile that `prepare` made no longer holds."""
+    *links, last = _links(size + 1)
+    with contextlib.closing(sqlite3.connect(folder / "pile.sqlite")) as db:
+        rows = "SELECT clauses.text, heading FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept' AND url = ?"
+        lost = [one for url, lease in zip(links, pile(size, seed, hidden), strict=True) for one in missing(lease, db.execute(rows, (url,)).fetchall())]
+        status = db.execute("SELECT status FROM leases WHERE url = ?", (last,)).fetchone()
+    return Loss(lost, status[0] if status else "nowhere")
+
+
 def prepare(folder: Path, seed: int, size: int = 10, hidden: int = 10, slips: float = 0.0) -> dict[str, str]:
     """Stores a made-up pile, labels it, and answers what the count asks. Returns the sentences and their true demands."""
     dice = random.Random(f"slips {seed}")
     leases = pile(size, seed, hidden)
-    links = [f"https://made-up-lease-{at}.test/filing.htm" for at in range(1, size + 1)]
-    for at, lease in enumerate(leases):
-        (folder / f"{at}.htm").write_text(lease.page, encoding="utf-8")
+    links = _links(size + 1)
+    for at, page in enumerate([*(lease.page for lease in leases), cut_off(seed)]):
+        (folder / f"{at}.htm").write_text(page, encoding="utf-8")
     (folder / "links.tsv").write_text("".join(f"{at}.htm\t{url}\n" for at, url in enumerate(links)), encoding="utf-8")
     tool.store(folder)
     with contextlib.closing(sqlite3.connect(folder / "pile.sqlite")) as db:
         clauses = db.execute("SELECT url, number, clauses.text FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept'").fetchall()
     lines: list[dict[str, object]] = []
+    truths = dict(zip(links, (lease.truth for lease in leases), strict=False))
     for url, number, text in clauses:
-        for sentence, key in leases[links.index(url)].truth.items():
+        for sentence, key in truths.get(url, {}).items():
             if sentence in text:
                 lines.append(label(url, number, sentence, key, key in ORDINARY_KEYS and dice.random() < slips))
     (folder / "labels.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
@@ -100,10 +135,10 @@ def twins_proposed(seed: int, size: int = 10) -> tuple[int, int]:
     return sum(by_name[group.keys[0]] in {by_name[other] for other in group.compare} for group in ordinary), len(ordinary)
 
 
-def run(seed: int, slips: float = 0.0, compare: bool = True) -> Result:
+def run(seed: int, slips: float = 0.0, compare: bool = True) -> tuple[Result, Loss]:
     with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
         truth = prepare(Path(name), seed, slips=slips)
-        return hunt(Path(name), truth, compare)
+        return hunt(Path(name), truth, compare), loss(Path(name), seed)
 
 
 def main() -> None:
@@ -114,11 +149,16 @@ def main() -> None:
     print(f"seed {options.seed}, {options.count} piles of ten leases with ten odd clauses each")
     print(" slips  pairs compared  least found  most false  piles that pass  no open question")
     for slips, compare in ((0.0, True), (0.05, True), (0.05, False), (0.2, True), (0.2, False)):
-        results = [run(at, slips, compare) for at in range(options.seed * 1_000_000, options.seed * 1_000_000 + options.count)]
+        both = [run(at, slips, compare) for at in range(options.seed * 1_000_000, options.seed * 1_000_000 + options.count)]
+        results = [result for result, _ in both]
+        if not slips:
+            lost = sum(len(one.sentences) for _, one in both)
+            unseen = sum(one.cut_off != "doubtful" for _, one in both)
         good = Counter(len(one.found) >= ENOUGH and len(one.false) <= MOST_FALSE for one in results)
         least, most = min(len(one.found) for one in results), max(len(one.false) for one in results)
         settled = sum(one.settled for one in results)
         print(f"{slips:6.0%}  {'truly' if compare else 'all different':14}  {least:11}  {most:10}  {good[True]:15}  {settled:16}")
+    print(f"Sentences that no label was asked for: {lost}. Leases with a cut end that were not set apart: {unseen}.")
     proposed, wordings = twins_proposed(options.seed)
     print(f"With a label of its own for each wording, {proposed} of {wordings} find a true twin among their {NEIGHBORS} neighbors.")
 

@@ -338,6 +338,21 @@ LABELS = {
 """What a careful person writes for each demand. Written by hand, by whoever wrote the sentences: no model labelled these."""
 
 
+LEAD_IN = (
+    "These papers are attached to this Lease and belong to it:",
+    "The exhibits named here are a part of this Lease.",
+    "Attached to this Lease are the following:",
+)
+PAPERS = ("Floor Plan", "Building Rules", "Parking Map", "Form of Estoppel Certificate", "Work Letter", "")
+ENDINGS = (
+    "<p>IN WITNESS WHEREOF, the parties have signed.</p>",
+    "<p>EXECUTED as of the day named above.</p><p>By: ____</p>",
+    "<p>LANDLORD:</p><p>By: ____</p><p>TENANT:</p><p>By: ____</p>",
+)
+TITLED = ("Premises", "Use")
+"""Clauses that keep their title in every lease, because the judge goes by them."""
+
+
 @dataclass(frozen=True)
 class MadeUp:
     page: str
@@ -345,11 +360,23 @@ class MadeUp:
     """Sentence -> demand key, for every sentence of this lease. No key: it demands nothing."""
 
 
-def pile(size: int = 10, seed: int = 11, hidden: int = 10) -> list[MadeUp]:
-    """`size` leases. Each has about 72 percent of the ordinary demands; each of the hidden odd ones is in one lease."""
+def _papers(dice: random.Random) -> list[str]:
+    """One to four lines that each name a paper behind the lease."""
+    kind = dice.choice(("Exhibit", "Schedule", "Annex", "Attachment"))
+    names = dice.sample(PAPERS, dice.randint(1, 4))
+    return [f"{kind} {'ABCD'[at] if kind == 'Exhibit' else at + 1}{dice.choice((' - ', ': ')) + name if name else ''}" for at, name in enumerate(names)]
+
+
+def pile(size: int = 10, seed: int | str = 11, hidden: int = 10) -> list[MadeUp]:
+    """`size` leases. Each has about 72 percent of the ordinary demands; each of the hidden odd ones is in one lease.
+
+    About a quarter are laid out in articles. Some clauses have a short sentence where others have a title, right above numbered parts. In half of the leases the
+    last clause lists the exhibits and then goes on. About half begin with their contents.
+    """
     dice = random.Random(f"varied {seed}")
     odd = dice.sample(list(ODD), hidden)
     homes = {key: at % size for at, key in enumerate(odd)}
+    with_papers = dice.sample(range(size), (size + 1) // 2)
     leases = []
     for at in range(size):
         truth: dict[str, str] = {}
@@ -357,7 +384,11 @@ def pile(size: int = 10, seed: int = 11, hidden: int = 10) -> list[MadeUp]:
         topics = list(ORDINARY.items())
         middle = topics[2:]
         dice.shuffle(middle)
-        for number, (topic, demands) in enumerate(topics[:2] + middle, 1):
+        topics = topics[:2] + middle
+        articles = dice.random() < 0.25
+        if dice.random() < 0.5:
+            page += [f"<p>{number}. {topic} . . . . {number + 2}</p>" for number, (topic, _) in enumerate(topics, 1)]
+        for number, (topic, demands) in enumerate(topics, 1):
             keys = [key for key in demands if dice.random() < 0.72] or [dice.choice(list(demands))]
             sentences = {demands[key][dice.randrange(3)]: key for key in keys}
             sentences |= {ODD[key][1]: key for key, home in homes.items() if home == at and ODD[key][0] == topic}
@@ -369,7 +400,35 @@ def pile(size: int = 10, seed: int = 11, hidden: int = 10) -> list[MadeUp]:
             order = list(sentences)
             dice.shuffle(order)
             truth |= sentences
-            page.append(f"<p><b>{number}. {topic}</b>. {' '.join(order)}</p>")
-        page.append("<p>IN WITNESS WHEREOF, the parties have signed.</p></body></html>")
+            short = [sentence for sentence in order if len(sentence) < 88 and topic not in TITLED]
+            if short and dice.random() < 0.4:
+                above = dice.choice(short)
+                order.remove(above)
+                ways = ("<p>ARTICLE {}</p><p>{}</p>",) if articles else ("<p>{}. {}</p>", "<p><b>{}.</b></p><p>{}</p>")
+                page.append(dice.choice(ways).format(number, above))
+                cut = dice.randint(1, len(order) - 2)
+                page.append(f"<p>{number}.1 {' '.join(order[:cut])}</p>")
+                start, order = f"{number}.2 ", order[cut:]
+            elif articles:
+                page.append(f"<p>ARTICLE {number}</p><p>{topic.upper()}</p>")
+                start = f"{number}.1 {topic}. "
+            else:
+                start = f"<b>{number}. {topic}</b>. "
+            behind = ""
+            if number == len(topics) and at in with_papers:
+                listed = [dice.choice(LEAD_IN), *_papers(dice)]
+                truth |= dict.fromkeys(listed, "")
+                cut = dice.randint(1, len(order) - 1)
+                behind = "".join(f"<p>{line}</p>" for line in (*listed, " ".join(order[cut:])))
+                order = order[:cut]
+            page.append(f"<p>{start}{' '.join(order)}</p>{behind}")
+        page.append(f"{dice.choice(ENDINGS)}</body></html>")
         leases.append(MadeUp("\n".join(page), truth))
     return leases
+
+
+def cut_off(seed: int) -> str:
+    """The page of one more lease that breaks off somewhere in its last fifth, before anybody has signed."""
+    page = pile(1, f"cut off {seed}", 0)[0].page
+    signed = max(page.index(ending) for ending in ENDINGS if ending in page)
+    return page[: int(signed * random.Random(f"cut off {seed}").uniform(0.8, 0.98))]
