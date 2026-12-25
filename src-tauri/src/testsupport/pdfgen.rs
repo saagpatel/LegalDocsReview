@@ -50,6 +50,16 @@ pub fn put_on_top(objects: &mut [String], page: usize, entries: &str) {
     objects[3 + 2 * page] = objects[3 + 2 * page].replace(" /Contents ", &with);
 }
 
+/// Write something more on a page, counted from 0. `resources` that name /Font replace the page's own.
+pub fn add_to_page(objects: &mut [String], page: usize, resources: &str, content: &str) {
+    let own = "/Font << /F1 3 0 R >>";
+    let all = if resources.contains("/Font <<") && resources.contains("/F1 ") { resources.to_string() } else { format!("{resources} {own}") };
+    objects[3 + 2 * page] = objects[3 + 2 * page].replace(own, &all);
+    let before = objects[4 + 2 * page].split_once("stream\n").unwrap().1.trim_end_matches("endstream");
+    let content = format!("{before}{content}\n");
+    objects[4 + 2 * page] = format!("<< /Length {} >>\nstream\n{content}endstream", content.len());
+}
+
 /// The same, locked with a password nobody knows.
 pub fn build_pdf_locked(pages: &[Vec<String>]) -> Vec<u8> {
     let mut objects = page_objects(pages, false, false);

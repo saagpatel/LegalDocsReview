@@ -1,5 +1,6 @@
 //! What a page of a PDF shows and its text does not hold, as far as the file tells.
 
+use super::content;
 use pdf_extract::{Document, ObjectId};
 use serde::{Deserialize, Serialize};
 
@@ -9,7 +10,7 @@ use serde::{Deserialize, Serialize};
 pub struct Unseen {
     /// Form fields, stamps, comments, signatures: everything that lies on top of a page but links.
     pub on_top: Vec<i32>,
-    /// Pages that cannot be vouched for.
+    /// Pages that cannot be vouched for: text may be missing, read wrongly, or not shown.
     pub unsure: Vec<i32>,
 }
 
@@ -21,7 +22,7 @@ pub(super) fn look(doc: &Document) -> Unseen {
         if on_top == Some(true) {
             unseen.on_top.push(number as i32);
         }
-        if on_top.is_none() {
+        if on_top.is_none() || content::page(doc, page).is_none() {
             unseen.unsure.push(number as i32);
         }
     }
