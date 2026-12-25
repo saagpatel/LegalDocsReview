@@ -109,7 +109,7 @@ fn remove_unless_used(path: &str, others: &[String]) -> io::Result<Option<String
         match which_file(Path::new(other)) {
             Ok(Some(same)) if same == file => return Ok(Some("Its file was kept, because another document uses it.".into())),
             Ok(Some(_)) => {}
-            _ if is_gone(Path::new(other)) => {}
+            _ if is_gone(Path::new(other), stored) => {}
             _ => unsure = Some(other),
         }
     }
@@ -122,11 +122,13 @@ fn remove_unless_used(path: &str, others: &[String]) -> io::Result<Option<String
     Ok(has_another_name.then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
 }
 
-/// Whether nothing is at this path, not even a link that leads nowhere, although its folder is there.
-/// Then it needs no file.
-fn is_gone(path: &Path) -> bool {
-    let nothing = fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
-    nothing && path.parent().is_some_and(Path::is_dir)
+/// Whether another document plainly has no file: nothing is at its path, not even a link that leads
+/// nowhere, and it would be in the very folder of the file that is deleted. Of any other folder nobody
+/// knows whether it is the right one: a disk that is away can leave an empty one in its place.
+fn is_gone(other: &Path, stored: &Path) -> bool {
+    let nothing = fs::symlink_metadata(other).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    let folder = |path: &Path| path.parent().and_then(|folder| which_file(folder).ok().flatten());
+    nothing && folder(other).is_some_and(|other| Some(other) == folder(stored))
 }
 
 /// What stands for a file, whatever path leads to it.
@@ -555,29 +557,38 @@ mod tests {
     #[test]
     fn a_file_is_kept_while_nobody_can_tell_where_another_document_leads() {
         use std::os::unix::fs::{symlink, PermissionsExt};
-        for away in [true, false] {
+        for way in ["away", "away, with an empty folder in its place", "closed"] {
             let app = app();
             let disk = app.dir.path().join("disk");
             fs::create_dir_all(&app.docs).unwrap();
             fs::create_dir(&disk).unwrap();
-            symlink(&app.docs, disk.join("link")).unwrap();
             let stored = app.docs.join("3f1c9ab0_Lease.pdf");
             fs::write(&stored, "a contract").unwrap();
+            symlink(&stored, disk.join("link.pdf")).unwrap();
             let conn = app.db.conn.lock().unwrap();
             let first = old_row(&conn, &stored.to_string_lossy());
-            let second = old_row(&conn, &disk.join("link/3f1c9ab0_Lease.pdf").to_string_lossy());
+            let second = old_row(&conn, &disk.join("link.pdf").to_string_lossy());
             // Uploaded as another contract, and replaced by a link since.
             conn.execute("UPDATE documents SET file_hash = 'other' WHERE id = ?1", [&second.id]).unwrap();
             let elsewhere = app.dir.path().join("elsewhere");
             let set = |mode| fs::set_permissions(&disk, fs::Permissions::from_mode(mode)).unwrap();
-            if away { fs::rename(&disk, &elsewhere).unwrap() } else { set(0o000) }
+            match way {
+                "closed" => set(0o000),
+                _ => fs::rename(&disk, &elsewhere).unwrap(),
+            }
+            if way.contains("empty folder") {
+                fs::create_dir(&disk).unwrap();
+            }
             let note = delete(&conn, &first.id);
-            if away { fs::rename(&elsewhere, &disk).unwrap() } else { set(0o755) }
+            match way {
+                "closed" => set(0o755),
+                _ => fs::rename(&elsewhere, &disk).unwrap(),
+            }
             let note = note.unwrap().unwrap();
-            assert!(note.contains("was kept") && note.contains(&second.stored_path), "{note}");
-            assert_eq!(text(&second), "a contract");
-            assert_eq!(delete(&conn, &second.id).unwrap(), None);
-            assert!(app.files().is_empty());
+            assert!(note.contains("was kept") && note.contains(&second.stored_path), "{way}: {note}");
+            assert_eq!(text(&second), "a contract", "{way}");
+            let left = delete(&conn, &second.id).unwrap().unwrap();
+            assert!(left.contains("still there under another name"), "{way}: {left}");
         }
     }
 
