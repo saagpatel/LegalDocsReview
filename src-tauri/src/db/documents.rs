@@ -129,18 +129,6 @@ pub fn update_status(conn: &Connection, id: &str, status: &str, error: Option<&s
     Ok(())
 }
 
-/// How the scoring of a reading ended. It says nothing about the document any more once there is a
-/// newer reading, or while one is being made.
-pub fn update_status_of_reading(conn: &Connection, id: &str, extraction_id: &str, status: &str, error: Option<&str>) -> AppResult<()> {
-    conn.execute(
-        "UPDATE documents SET processing_status = ?1, error_message = ?2, updated_at = datetime('now')
-         WHERE id = ?3 AND processing_status <> 'analyzing'
-         AND ?4 = (SELECT id FROM extractions WHERE document_id = ?3 ORDER BY rowid DESC LIMIT 1)",
-        params![status, error, id, extraction_id],
-    )?;
-    Ok(())
-}
-
 /// An analysis that was running when the app stopped never finishes, so at start-up a document
 /// still marked "analyzing" goes back to "extracted" (Analyze is available again) with a message.
 /// A document that an older version left on "error" after a failed analysis, with its text intact,

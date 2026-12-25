@@ -7,7 +7,8 @@ mod verify_tests;
 #[cfg(test)]
 mod reading_flow_tests;
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use crate::ai::{AiProvider, ContractType, ExtractionResponse, RiskFlag};
@@ -144,7 +145,7 @@ pub async fn run_risk_assessment(
             "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made. The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
         ));
         let conn = db.conn.lock().expect("db lock poisoned");
-        documents::update_status_of_reading(&conn, document_id, extraction_id, "extracted", Some(&error.to_string()))?;
+        documents::update_status(&conn, document_id, "extracted", Some(&error.to_string()))?;
         return Err(error);
     }
 
@@ -152,7 +153,7 @@ pub async fn run_risk_assessment(
         Ok(result) => result,
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-            documents::update_status_of_reading(&conn, document_id, extraction_id, "extracted", Some(&e.to_string()))?;
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
             return Err(e);
         }
     };
@@ -228,7 +229,7 @@ pub async fn run_risk_assessment(
         },
     )?;
 
-    documents::update_status_of_reading(&conn, document_id, extraction_id, "analyzed", None)?;
+    documents::update_status(&conn, document_id, "analyzed", None)?;
 
     Ok(ra)
 }
@@ -253,11 +254,35 @@ pub async fn clause_checks(db: &Database, extraction_id: &str) -> AppResult<Clau
     })
 }
 
+/// The documents that are being analyzed. A second analysis of the same one could end first, and then
+/// the older one would put its score, status or error over the newer.
+static AT_WORK: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+/// Holds a document until the analysis has ended, however it ends.
+struct AtWork(String);
+
+impl AtWork {
+    fn on(document_id: &str) -> AppResult<Self> {
+        if AT_WORK.lock().expect("at work lock poisoned").insert(document_id.to_string()) {
+            Ok(Self(document_id.to_string()))
+        } else {
+            Err(AppError::Validation("This contract is being analyzed already. Wait until that is done.".into()))
+        }
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        AT_WORK.lock().expect("at work lock poisoned").remove(&self.0);
+    }
+}
+
 pub async fn run_full_analysis(
     db: &Database,
     provider: Arc<dyn AiProvider>,
     document_id: &str,
 ) -> AppResult<(extractions::Extraction, risk_assessments::RiskAssessment)> {
+    let _at_work = AtWork::on(document_id)?;
     let extraction = run_extraction(db, provider.clone(), document_id).await?;
     let risk = run_risk_assessment(db, provider, document_id, &extraction.id).await?;
     Ok((extraction, risk))
@@ -356,56 +381,49 @@ mod tests {
         Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
     }
 
-    /// While this one is asked for its score, the contract is read again. That reading is still
-    /// going on, or already has its score. Then this one fails, or answers after all.
-    struct Overtaken {
+    /// Tries to start a second analysis while it reads, and again while it scores. Then it fails.
+    struct StartsAnother {
         db: Arc<Database>,
         doc: String,
-        newer_is_done: bool,
-        fails: bool,
+        refused: Mutex<Vec<String>>,
+    }
+
+    impl StartsAnother {
+        async fn start(&self) {
+            let error = run_full_analysis(&self.db, Arc::new(RiskFake), &self.doc).await.unwrap_err();
+            self.refused.lock().unwrap().push(error.to_string());
+        }
     }
 
     #[async_trait::async_trait]
-    impl AiProvider for Overtaken {
+    impl AiProvider for StartsAnother {
         fn name(&self) -> &str { "fake" }
-        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
-        async fn score_risk(&self, e: &ExtractionResponse, c: &ContractType) -> AppResult<RiskAssessmentResponse> {
-            if self.newer_is_done {
-                let newer = {
-                    let conn = self.db.conn.lock().unwrap();
-                    extractions::insert(
-                        &conn,
-                        &extractions::CreateExtraction {
-                            document_id: self.doc.clone(),
-                            ai_provider: "fake".into(),
-                            ai_model: None,
-                            contract_type: "lease".into(),
-                            extracted_data: serde_json::to_string(e).unwrap(),
-                            confidence_score: None,
-                            processing_time_ms: None,
-                        },
-                    )
-                    .unwrap()
-                };
-                run_risk_assessment(&self.db, Arc::new(RiskFake), &self.doc, &newer.id).await?;
-            } else {
-                documents::update_status(&self.db.conn.lock().unwrap(), &self.doc, "analyzing", None)?;
-            }
-            if self.fails { Err(AppError::AiProvider("too late".into())) } else { RiskFake.score_risk(e, c).await }
+        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
+            self.start().await;
+            Ok(serde_json::from_value(serde_json::json!({
+                "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+            }))?)
+        }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
+            self.start().await;
+            Err(AppError::AiProvider("no score".into()))
         }
         async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
     }
 
     #[tokio::test]
-    async fn an_older_reading_does_not_change_the_status_that_a_newer_one_has_set() {
-        for (newer_is_done, fails) in [(true, true), (true, false), (false, true), (false, false)] {
-            let db = Arc::new(Database::in_memory().unwrap());
-            let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
-            let provider = Arc::new(Overtaken { db: db.clone(), doc: doc.clone(), newer_is_done, fails });
-            assert_eq!(run_risk_assessment(&db, provider, &doc, &ext).await.is_err(), fails);
+    async fn a_contract_is_analyzed_once_at_a_time_and_again_after_a_failure() {
+        let db = Arc::new(Database::in_memory().unwrap());
+        let (doc, _) = stored_extraction(&db, None);
+        for _ in 0..2 {
+            let provider = Arc::new(StartsAnother { db: db.clone(), doc: doc.clone(), refused: Mutex::default() });
+            let error = run_full_analysis(&db, provider.clone(), &doc).await.unwrap_err();
+            assert!(error.to_string().contains("no score"), "{error}");
+            let refused = provider.refused.lock().unwrap().clone();
+            assert_eq!(refused.len(), 2, "{refused:?}");
+            assert!(refused.iter().all(|e| e.contains("being analyzed already")), "{refused:?}");
             let now = documents::get_by_id(&db.conn.lock().unwrap(), &doc).unwrap();
-            assert_eq!(now.processing_status, if newer_is_done { "analyzed" } else { "analyzing" });
-            assert_eq!(now.error_message, None);
+            assert!(now.error_message.unwrap().contains("no score"), "the refused one left no message");
         }
     }
 

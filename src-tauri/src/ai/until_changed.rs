@@ -166,6 +166,13 @@ mod tests {
         server.join().unwrap();
         // It has stopped for good, and one that starts after the change works.
         assert!(is_stopped(provider.text_budget_bytes(&ContractType::Lease).await));
+        let read: ExtractionResponse = serde_json::from_value(serde_json::json!({
+            "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+        }))
+        .unwrap();
+        let scored = RiskAssessmentResponse { overall_score: 1, risk_level: "low".into(), flags: vec![], summary: String::new() };
+        assert!(is_stopped(provider.score_risk(&read, &ContractType::Lease).await));
+        assert!(is_stopped(provider.generate_summary(&read, &scored).await));
         let next = MockOllama::start(Some(32768), Arc::new(|_| r#"{"clauses": []}"#.to_string()));
         let provider = UntilChanged::new(Box::new(OllamaProvider::new(next.url.clone(), "llama3".into())), choice);
         assert!(provider.extract_clauses("A lease.", &ContractType::Lease).await.is_ok());
