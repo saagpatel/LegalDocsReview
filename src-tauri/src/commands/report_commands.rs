@@ -44,15 +44,7 @@ pub async fn generate_report(
     // Get latest extraction and risk assessment
     let (extraction_data, risk_data) = {
         let conn = db.conn.lock().expect("db lock poisoned");
-        let exts = extractions::list_by_document(&conn, &document_id)?;
-        let ext = exts.first().ok_or_else(|| {
-            AppError::NotFound("No extraction found. Run analysis first.".to_string())
-        })?;
-        let risks = risk_assessments::get_by_document(&conn, &document_id)?;
-        let risk = risks.first().ok_or_else(|| {
-            AppError::NotFound("No risk assessment found. Run analysis first.".to_string())
-        })?;
-        (ext.extracted_data.clone(), risk.clone())
+        load_reading(&conn, &document_id)?
     };
 
     let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
@@ -94,6 +86,24 @@ pub async fn generate_report(
     std::fs::write(&export_path, &report_content)?;
 
     Ok(report)
+}
+
+/// The newest risk result and the extraction it was made from, so a report always describes one
+/// reading. (The newest extraction may belong to a later reading whose risk step failed.)
+fn load_reading(
+    conn: &rusqlite::Connection,
+    document_id: &str,
+) -> AppResult<(String, risk_assessments::RiskAssessment)> {
+    let risks = risk_assessments::get_by_document(conn, document_id)?;
+    let risk = risks.first().ok_or_else(|| {
+        AppError::NotFound("No risk assessment found. Run analysis first.".to_string())
+    })?;
+    let ext = extractions::get_by_id(conn, &risk.extraction_id).map_err(|_| {
+        AppError::NotFound(
+            "The reading this risk result was made from is no longer stored, so no report can be made from it. Run the analysis again.".to_string(),
+        )
+    })?;
+    Ok((ext.extracted_data, risk.clone()))
 }
 
 fn build_report_content(
@@ -250,5 +260,73 @@ mod tests {
         assert!(with.contains("There is no indemnification clause."));
         let without = build_report_content(&extraction(None), &risk(), &[], "s");
         assert!(!without.contains("Not counted"));
+    }
+
+    fn two_readings() -> (crate::db::Database, String) {
+        use crate::db::{documents, Database};
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let doc = documents::insert(
+            &conn,
+            &documents::CreateDocument {
+                filename: "l.pdf".into(),
+                original_path: "l.pdf".into(),
+                stored_path: "l.pdf".into(),
+                file_hash: "h".into(),
+                file_size: 1,
+                contract_type: "lease".into(),
+            },
+        )
+        .unwrap();
+        let add_ext = |line: &str, complete: bool| {
+            let cov = Coverage { page_count: 40, read_pages: if complete { (1..=40).collect() } else { vec![1, 2] }, windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![], thin_pages: vec![], split_edges: vec![], notes: vec![] };
+            let mut e = extraction(Some(cov));
+            e.parties = vec![line.into()];
+            extractions::insert(&conn, &extractions::CreateExtraction {
+                document_id: doc.id.clone(),
+                ai_provider: "fake".into(),
+                ai_model: None,
+                contract_type: "lease".into(),
+                extracted_data: serde_json::to_string(&e).unwrap(),
+                confidence_score: None,
+                processing_time_ms: None,
+            }).unwrap()
+        };
+        let part = add_ext("part reading", false);
+        risk_assessments::insert(&conn, &risk_assessments::CreateRiskAssessment {
+            document_id: doc.id.clone(),
+            extraction_id: part.id.clone(),
+            overall_score: 33,
+            risk_level: "low".into(),
+            flags: "[]".into(),
+            left_out_flags: None,
+            summary: None,
+            ai_provider: "fake".into(),
+        }).unwrap();
+        // A later full reading whose risk step failed: it has no risk result.
+        add_ext("full reading", true);
+        (db, doc.id)
+    }
+
+    #[test]
+    fn a_report_describes_the_reading_its_risk_result_belongs_to() {
+        let (db, doc) = two_readings();
+        let conn = db.conn.lock().unwrap();
+        let (data, ra) = load_reading(&conn, &doc).unwrap();
+        let ext: ExtractionResponse = serde_json::from_str(&data).unwrap();
+        assert_eq!(ext.parties, vec!["part reading".to_string()], "not the newer full reading");
+        assert_eq!(ra.overall_score, 33);
+        let report = build_report_content(&ext, &risk(), &[], "s");
+        assert!(report.contains("Read pages 1-2 of 40"), "{report}");
+        assert!(!report.contains("Read all 40 pages"));
+    }
+
+    #[test]
+    fn a_missing_extraction_is_said_not_guessed() {
+        let (db, doc) = two_readings();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys=OFF; DELETE FROM extractions WHERE extracted_data LIKE '%part reading%';").unwrap();
+        let err = load_reading(&conn, &doc).unwrap_err();
+        assert!(err.to_string().contains("no longer stored"), "{err}");
     }
 }

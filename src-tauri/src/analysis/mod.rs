@@ -129,14 +129,20 @@ pub async fn run_risk_assessment(
     if !complete {
         left_out_flags = risk_rules::limit_to_part_reading(&mut risk_result.flags);
         let left_out = left_out_flags.len();
+        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && !c.thin_pages.is_empty());
         let line = extraction
             .coverage
             .as_ref()
             .map(|c| c.line())
             .unwrap_or_else(|| "How much was read is not recorded".to_string());
         risk_result.summary = format!(
-            "{}. The score and this summary cover only what was read.{} {}",
+            "{}. {}{} {}",
             line.trim_end_matches('.'),
+            if thin_only {
+                "The score and this summary may miss what is on the pages with very little text."
+            } else {
+                "The score and this summary cover only what was read."
+            },
             if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because the rest was not read.") },
             risk_result.summary
         );
@@ -341,6 +347,9 @@ mod tests {
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
         assert_eq!(flags.len(), 2, "the model's absence flag goes and no rule flag is added: {flags:?}");
-        assert!(ra.summary.unwrap().contains("cover only what was read"));
+        let summary = ra.summary.unwrap();
+        assert!(summary.starts_with("Went through all 10 pages."), "{summary}");
+        assert!(summary.contains("may miss what is on the pages with very little text"), "{summary}");
+        assert!(!summary.contains("Read all"), "no contradiction with thin pages: {summary}");
     }
 }
