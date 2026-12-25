@@ -17,7 +17,7 @@ pub struct DataFolder {
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 
@@ -34,6 +34,14 @@ mod unix {
         Ok(unsafe { File::from_raw_fd(checked(libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, rights))?) })
     }
 
+    /// What is known about the entry itself, not about what a link leads to.
+    fn look(folder: &File, name: &CStr) -> io::Result<libc::stat> {
+        // SAFETY: all-zero is a valid `stat`, and all arguments live through the call.
+        let mut found: libc::stat = unsafe { std::mem::zeroed() };
+        checked(unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, libc::AT_SYMLINK_NOFOLLOW) })?;
+        Ok(found)
+    }
+
     impl DataFolder {
         pub fn open(path: &Path) -> io::Result<Self> {
             let path = std::fs::canonicalize(path)?;
@@ -43,19 +51,27 @@ mod unix {
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            let file = open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT)?;
+            let file = open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT).map_err(|error| {
+                match look(&self.open, &CString::new(name).unwrap_or_default()) {
+                    Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+                        io::Error::other(format!("{} is a link. The app needs the real file in its place.", self.path.join(name).display()))
+                    }
+                    _ => error,
+                }
+            })?;
             if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
         }
 
         /// Whether the path of this name leads to the plain file that is in the open folder. The file
         /// is not opened: to close it again would end the locks that SQLite has on it.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
         pub fn holds(&self, name: &str) -> io::Result<bool> {
-            let by_path = std::fs::symlink_metadata(self.path.join(name))?;
-            let name = CString::new(name)?;
-            // SAFETY: all-zero is a valid `stat`, and all arguments live through the call.
-            let mut own: libc::stat = unsafe { std::mem::zeroed() };
-            checked(unsafe { libc::fstatat(self.open.as_raw_fd(), name.as_ptr(), &mut own, libc::AT_SYMLINK_NOFOLLOW) })?;
-            Ok(by_path.is_file() && (own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino()))
+            let looks = std::fs::symlink_metadata(self.path.join(name)).and_then(|by_path| Ok((by_path, look(&self.open, &CString::new(name)?)?)));
+            match looks {
+                Ok((by_path, own)) => Ok(by_path.is_file() && (own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
         }
     }
 }
@@ -73,5 +89,33 @@ impl DataFolder {
 
     pub fn holds(&self, name: &str) -> io::Result<bool> {
         Ok(std::fs::symlink_metadata(self.path.join(name))?.is_file())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn only_a_plain_file_that_its_path_leads_to_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let folder = DataFolder::open(&real).unwrap();
+        folder.open_or_create("file").unwrap();
+        std::fs::create_dir(real.join("folder")).unwrap();
+        symlink(real.join("file"), real.join("link")).unwrap();
+        for (name, held) in [("file", true), ("folder", false), ("link", false), ("nothing", false)] {
+            assert_eq!(folder.holds(name).unwrap(), held, "{name}");
+        }
+        let error = folder.open_or_create("link").unwrap_err().to_string();
+        assert!(error.contains("link is a link"), "{error}");
+        // The path leads to nothing, and then to another folder with a file of that name.
+        std::fs::rename(&real, dir.path().join("away")).unwrap();
+        assert!(!folder.holds("file").unwrap());
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("file"), "").unwrap();
+        assert!(!folder.holds("file").unwrap());
     }
 }
