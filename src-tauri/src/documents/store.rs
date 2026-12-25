@@ -5,10 +5,10 @@
 //! Nothing looks for such a file at the start: a file without a row need not be the app's own.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 
-use super::{compute_file_hash, get_file_size};
+use super::{compute_file_hash, get_file_size, hash_of};
 use crate::db::documents::{self, CreateDocument, Document};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
@@ -16,6 +16,61 @@ use crate::private_file;
 
 fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
     docs_dir.join(format!("{id}.pdf"))
+}
+
+/// The PDF of a document, to be read later, when nobody waits for the database or a slow disk.
+pub struct StoredPdf {
+    pub stored: PathBuf,
+    hash: String,
+    size: i64,
+}
+
+const GONE: &str = "The PDF of this document is gone. Please upload the contract again";
+const ANOTHER: &str = "The stored PDF is not the one that was uploaded, so it was not read. Please upload the contract again.";
+
+pub fn pdf_of(doc: &Document) -> StoredPdf {
+    StoredPdf { stored: PathBuf::from(&doc.stored_path), hash: doc.file_hash.clone(), size: doc.file_size }
+}
+
+impl StoredPdf {
+    /// A PDF as it is there now.
+    #[cfg(test)]
+    pub fn at(path: &Path) -> Self {
+        Self { stored: path.into(), hash: compute_file_hash(path).unwrap(), size: get_file_size(path).unwrap() }
+    }
+
+    /// The content of the PDF that was uploaded, and of no other.
+    pub fn load(self) -> AppResult<Vec<u8>> {
+        match open_at_once(&self.stored).and_then(|file| read_up_to(file, self.size)) {
+            Ok(bytes) if hash_of(&bytes) == self.hash => Ok(bytes),
+            Ok(_) => Err(AppError::Validation(ANOTHER.into())),
+            Err(error) if error.kind() == ErrorKind::NotFound => Err(AppError::NotFound(GONE.into())),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+/// Opening a pipe would wait for somebody who writes.
+fn open_at_once(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    options.open(path)
+}
+
+fn read_up_to(file: File, size: i64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    only(file, size)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// A plain file of this size, and no more of it if it grows. Of anything else, which may never end,
+/// nothing is read.
+fn only(file: File, size: i64) -> io::Result<io::Take<File>> {
+    let meta = file.metadata()?;
+    let is_it = meta.is_file() && i64::try_from(meta.len()) == Ok(size);
+    Ok(file.take(if is_it { meta.len() } else { 0 }))
 }
 
 /// Copies a file into the app's folder and adds it as a document.
@@ -38,16 +93,12 @@ fn undo(copy: &Path, error: AppError) -> AppError {
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
 fn copy_into(source: &Path, dest: &Path) -> AppResult<()> {
-    // Opening a pipe would wait for somebody who writes, and a device may never end.
+    // A device may never end.
     let not_a_file = || AppError::Validation("This is not a file that can be uploaded.".into());
     if !fs::metadata(source)?.is_file() {
         return Err(not_a_file());
     }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let mut from = options.open(source)?;
+    let mut from = open_at_once(source)?;
     if !from.metadata()?.is_file() {
         return Err(not_a_file());
     }
@@ -215,6 +266,37 @@ mod tests {
             assert!(matches!(refused, Err(AppError::Validation(_))), "{refused:?}");
         }
         assert!(app.files().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_plain_file_of_the_uploaded_size_is_read() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let load = |stored: &Path| {
+            let (done, ended) = std::sync::mpsc::channel();
+            let pdf = StoredPdf { stored: stored.into(), ..pdf_of(&doc) };
+            std::thread::spawn(move || done.send(pdf.load().map_err(|error| error.to_string())));
+            ended.recv_timeout(std::time::Duration::from_secs(10)).expect("it waits for ever")
+        };
+        assert_eq!(load(Path::new(&doc.stored_path)).unwrap(), b"a contract");
+        let pipe = app.dir.path().join("pipe.pdf");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for other in [pipe.as_path(), Path::new("/dev/zero"), app.dir.path()] {
+            assert!(load(other).unwrap_err().contains("not the one that was uploaded"), "{other:?}");
+        }
+        // Nothing is read of a longer file, nor of a folder, whatever its size.
+        let read = |path: &Path, size: i64| read_up_to(File::open(path).unwrap(), size).unwrap();
+        assert_eq!(read(Path::new(&doc.stored_path), 9), b"");
+        assert_eq!(read(app.dir.path(), get_file_size(app.dir.path()).unwrap()), b"");
+        // Nor of what comes in after the look at the size.
+        let mut growing = only(File::open(&doc.stored_path).unwrap(), 10).unwrap();
+        fs::write(&doc.stored_path, "a contract that grows").unwrap();
+        let mut bytes = Vec::new();
+        growing.read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, b"a contract");
     }
 
     #[test]
