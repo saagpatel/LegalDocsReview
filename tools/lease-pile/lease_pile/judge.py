@@ -18,8 +18,8 @@ LEASE = re.compile(
 OTHER_SPACE = re.compile(
     r"\b(ground|land|warehouse|industrial|retail|store|shop|restaurant|rooftop|apartment|residential|house|equipment|vehicle|farm|hangar|laboratory) lease\b"
 )
-SUBLEASE = re.compile(r"\bsub[- ]?(landlord|lessor|tenant|lessee)\b|\blicensor\b|\blicenses to\b", re.IGNORECASE)
-"""Parties that only a sublease or a license has. In the opening or the clause on the premises they name who signs."""
+SUBLEASE = re.compile(r"\bsub[- ]?(landlord|lessor)\b|\b(to|as|and) sub[- ]?(tenant|lessee)\b|\blicensor\b|\blicenses to\b", re.IGNORECASE)
+"""Parties that only a sublease or a license has. "Any subtenant" stands in many a good lease."""
 MIXED = re.compile(
     r"\b(warehous\w+|manufactur\w+|industrial|factory|retail|shops?|showroom|restaurant|cafe|laborator\w+)\b"
     r"|\b(?:leases?|lets?|rents?|demises?) to \w+ [^.]{0,80}?\b(land(?! (?:on|upon|under)\b)|acres?|parcel|equipment|machinery|copiers?|vehicles)\b",
@@ -39,7 +39,7 @@ SAME_LEASE = 0.8
 
 PLAINLY = re.compile(
     r"\boffice space\b|(?<!related )(?<!and )(?<!incidental )(?<!ancillary )(?<!home )\boffice (use|purposes?|work|only|suite)\b"
-    r"|\b(general|business|administrative|professional|corporate|law)( and \w+)? offices?\b|\b(for|as) offices\b",
+    r"|(?<!with )(?<!its )\b(general|business|administrative|professional|corporate|law)( and \w+)? offices?\b|\b(for|as) offices\b",
     re.IGNORECASE,
 )
 """Says that the space is let as an office, and not only that somebody may keep one in it."""
@@ -107,10 +107,7 @@ def problem(lines: list[str], clauses: list[Clause]) -> str | None:
 
 
 def _space(text: str, clauses: list[Clause]) -> list[str]:
-    """What stands in front of the first clause, and the clauses on premises and use.
-
-    The front can be a page that sums up the lease, with its permitted use.
-    """
+    """What stands in front of the first clause, which can be a summary with the permitted use, and the clauses on premises and use."""
     front = text[: clauses[0].start] if clauses else ""
     return [front, *(c.text for c in clauses if re.search(r"premises|\buse\b", f"{c.article} {c.heading}", re.IGNORECASE))]
 

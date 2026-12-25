@@ -59,6 +59,7 @@ def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
         print(f"{missing} pages in links.tsv are missing or empty and were not looked at.")
     if pile.failed(want, most):
         print(f"STOP: the first {most} candidates gave fewer than {want} clean leases. Do not go on this way.")
+        print(f"But first look at the {doubtful} that are set apart: a cafe on the ground floor is enough to put a good lease there.")
         return 3
     if kept >= want:
         return 0

@@ -18,6 +18,8 @@ NUMBER = re.compile(
     r"|(?P<single>\d{1,3})[.:)](?=\s|$))\s*[-–—]?\s*",
     re.IGNORECASE,
 )
+TYPED = re.compile(r"(?:(?:[Aa]rticle|ARTICLE|[Ss]ection|SECTION)\s+)?\d{1,3}(?:\.\d{1,3})*[.)]?[A-Z]")
+"""A line such as "9.Notices" or "7A. Storage", which may be a clause although NUMBER cannot read it."""
 # A line that can end the lease itself: the signatures, or the heading of an exhibit. It ends the
 # lease only when the numbers do not carry on behind it.
 BORDER = re.compile(
@@ -329,6 +331,9 @@ def split(paragraphs: list[str]) -> Split:
         doubts = _doubts(found, run, end, by_signature)
         if any(signature and run[0].start < border < run[-1].start for border, signature in borders):
             doubts.append("signatures stand between the clauses")
+        odd = next((line for line in lease[run[0].start : end].split("\n") if TYPED.match(line) and not NUMBER.match(line)), None)
+        if odd:
+            doubts.append(f"a line may open a clause, but its number cannot be read: {odd[:30]}")
         return run, Split(clauses, too_many + doubts)
 
     first = _first_with_text(found, begins, reading)
