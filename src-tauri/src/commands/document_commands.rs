@@ -108,7 +108,9 @@ pub async fn delete_document(
         std::fs::remove_file(&stored)?;
     }
 
-    documents::delete(&conn, &document_id)
+    let tx = conn.unchecked_transaction()?;
+    documents::delete(&tx, &document_id)?;
+    Ok(tx.commit()?)
 }
 
 #[tauri::command]

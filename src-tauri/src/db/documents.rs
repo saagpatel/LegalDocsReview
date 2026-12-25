@@ -155,11 +155,24 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// Deletes a document with everything read from it. Foreign keys take most of it along. A
+/// comparison quotes both of its documents, so it goes with either one.
+/// Call it inside a transaction.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1", params![id])?;
     let rows = conn.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("Document {id} not found")));
     }
+    Ok(())
+}
+
+/// Earlier versions kept a comparison with a deleted document, and its quotes, without the document.
+pub fn drop_lost_comparisons(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "DELETE FROM comparisons WHERE document_b_id IS NULL AND comparison_type IN ('exact_words', 'document_vs_document', 'document')",
+        [],
+    )?;
     Ok(())
 }
 
@@ -303,6 +316,30 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_document_takes_comparisons_that_name_it_and_leaves_the_others() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let [gone, kept, third] = [0, 1, 2].map(|_| insert(&conn, &sample_create()).unwrap().id);
+        for (a, b) in [(&gone, &kept), (&kept, &gone), (&kept, &third)] {
+            conn.execute(
+                "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences)
+                 VALUES (?1 || ?2, ?1, ?2, 'document', '[]')",
+                [a, b],
+            ).unwrap();
+        }
+        delete(&conn, &gone).unwrap();
+        assert!(get_by_id(&conn, &gone).is_err() && get_by_id(&conn, &kept).is_ok());
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM comparisons", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1);
+        let named: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1",
+            [&gone],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(named, 0);
+    }
+
+    #[test]
     fn test_get_stats() {
         let db = test_db();
         let conn = db.conn.lock().unwrap();
@@ -318,5 +355,33 @@ mod tests {
         let conn = db.conn.lock().unwrap();
         let result = get_by_id(&conn, "nonexistent");
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_comparison_left_without_its_second_document_goes_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let [a, b] = [0, 1].map(|_| insert(&conn, &sample_create()).unwrap().id);
+        for (id, second, kind) in [
+            ("lost", None, "exact_words"),
+            ("old and lost", None, "document_vs_document"),
+            ("older and lost", None, "document"),
+            ("whole", Some(&b), "exact_words"),
+            ("with a template", None, "template"),
+        ] {
+            conn.execute(
+                "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences) VALUES (?1, ?2, ?3, ?4, '[]')",
+                params![id, a, second, kind],
+            ).unwrap();
+        }
+        drop(conn);
+        drop(db);
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let mut left = conn.prepare("SELECT id FROM comparisons ORDER BY id").unwrap();
+        let left: Vec<String> = left.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
+        assert_eq!(left, ["whole", "with a template"]);
     }
 }
