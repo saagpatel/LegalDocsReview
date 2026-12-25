@@ -13,20 +13,35 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
+use uuid::{Variant, Version};
 
 use super::{compute_file_hash, get_file_size};
+use crate::data_folder::{DataFolder, Removed};
 use crate::db::documents::{self, CreateDocument, Document};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::private_file;
 
+const DOCUMENTS: &str = "documents";
+
 /// Where the app keeps its copies.
 pub fn docs_dir(app_data: &Path) -> PathBuf {
-    app_data.join("documents")
+    app_data.join(DOCUMENTS)
+}
+
+fn file_name(id: &str) -> String {
+    format!("{id}.pdf")
 }
 
 fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
-    docs_dir.join(format!("{id}.pdf"))
+    docs_dir.join(file_name(id))
+}
+
+/// Whether an upload can have given this id. One in any other form could lead out of the folder.
+fn is_uploaded(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| {
+        uuid.to_string() == id && uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122
+    })
 }
 
 /// Copies a file into the app's folder and adds it as a document.
@@ -91,8 +106,10 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
 /// The stored file of a document that is deleted already.
 pub struct Leftover {
     stored: String,
-    /// The app's own copy in this data folder, named after the document. No other document here uses it.
-    is_own: bool,
+    /// The app's own copy in this data folder, if that is what is stored. It is named after the
+    /// document, and no other document here uses it.
+    own: Option<String>,
+    folder: DataFolder,
     /// This data folder's documents, if the file is somewhere else. A copied data folder still names
     /// the files of the first one, and has copies of them.
     copies: Option<PathBuf>,
@@ -102,19 +119,18 @@ pub struct Leftover {
 
 /// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
 /// crash can leave a document without its file.
-pub fn forget(conn: &Connection, id: &str, app_data: &Path) -> AppResult<Leftover> {
+pub fn forget(conn: &Connection, id: &str, folder: &DataFolder) -> AppResult<Leftover> {
+    let folder = folder.try_clone()?;
     // Nobody else writes from here on, so no report can come in between unnoticed.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let stored = documents::get_by_id(&tx, id)?.stored_path;
-    let reports = documents::has_reports(&tx, id)?.then(|| app_data.join("reports"));
+    let reports = documents::has_reports(&tx, id)?.then(|| folder.path.join("reports"));
     documents::delete(&tx, id)?;
     tx.commit()?;
-    let docs = docs_dir(app_data);
-    // An id in any other form could lead out of the folder, and no upload has made it.
-    let is_uploaded = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
-    let is_own = is_uploaded && Path::new(&stored) == stored_path(&docs, id);
+    let docs = docs_dir(&folder.path);
+    let own = (is_uploaded(id) && Path::new(&stored) == stored_path(&docs, id)).then(|| file_name(id));
     let copies = (!stored.is_empty() && Path::new(&stored).parent() != Some(docs.as_path())).then_some(docs);
-    Ok(Leftover { stored, is_own, copies, reports })
+    Ok(Leftover { stored, own, folder, copies, reports })
 }
 
 impl Leftover {
@@ -128,61 +144,27 @@ impl Leftover {
     }
 
     fn remove_file(self) -> Option<String> {
-        let Leftover { stored, is_own, .. } = self;
+        let Leftover { stored, own, folder, .. } = self;
         if stored.is_empty() {
             return None;
         }
-        let removed = match fs::symlink_metadata(&stored) {
-            Ok(_) if !is_own => {
-                return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself."));
-            }
-            Ok(_) => remove_plain_file(Path::new(&stored)),
-            Err(error) => Err(error),
+        let removed = match own {
+            Some(name) => folder.remove(DOCUMENTS, &name),
+            None => match fs::symlink_metadata(&stored) {
+                Ok(_) => return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself.")),
+                Err(error) => Err(error),
+            },
         };
         match removed {
-            Ok(true) => None,
-            Ok(false) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
+            Ok(Removed::Yes) => None,
+            Ok(Removed::NotHere) => Some(format!("Its file was kept, because the app has no safe way to delete it on this system. You can delete it yourself: {stored}")),
+            Ok(Removed::NotAPlainFile) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 Some(format!("Its file was not found: {stored}. It may still be somewhere else, for example on a disk that is not connected or in a folder that was moved."))
             }
             Err(e) => Some(format!("Its file could not be removed ({e}). It may still be there, for example locked in Finder: {stored}")),
         }
     }
-}
-
-/// Removes a file, but not when it or its folder is a link, or when it is a folder: the app has put
-/// none there, and a link may lead to the files of another installation. The folder stays open from
-/// the look to the end, so nothing can take its place meanwhile. If a link takes the place of the
-/// file right after the look, at most the link itself is removed, and never what it leads to.
-#[cfg(unix)]
-fn remove_plain_file(path: &Path) -> io::Result<bool> {
-    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt, unix::fs::OpenOptionsExt};
-    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Ok(false) };
-    if fs::symlink_metadata(folder)?.is_symlink() {
-        return Ok(false);
-    }
-    let folder = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder)?;
-    let name = std::ffi::CString::new(name.as_bytes())?;
-    let done = |result: libc::c_int| if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
-    // SAFETY: `folder` stays open and `name` lives through both calls, and all-zero is a valid `stat`.
-    unsafe {
-        let mut found: libc::stat = std::mem::zeroed();
-        done(libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, libc::AT_SYMLINK_NOFOLLOW))?;
-        if found.st_mode & libc::S_IFMT != libc::S_IFREG {
-            return Ok(false);
-        }
-        done(libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0))?;
-    }
-    Ok(true)
-}
-
-#[cfg(not(unix))]
-fn remove_plain_file(path: &Path) -> io::Result<bool> {
-    let is_link = |path: &Path| fs::symlink_metadata(path).map(|entry| entry.is_symlink());
-    if path.parent().is_none_or(|folder| is_link(folder).unwrap_or(true)) || !fs::symlink_metadata(path)?.is_file() {
-        return Ok(false);
-    }
-    fs::remove_file(path).map(|()| true)
 }
 
 #[cfg(test)]
@@ -361,7 +343,7 @@ mod tests {
 
     impl App {
         fn delete(&self, conn: &Connection, id: &str) -> AppResult<Option<String>> {
-            Ok(forget(conn, id, self.dir.path())?.clean_up())
+            Ok(forget(conn, id, &DataFolder::open(self.dir.path())?)?.clean_up())
         }
     }
 
@@ -399,7 +381,7 @@ mod tests {
         assert_eq!(app.delete(&conn, &docs[0].id).unwrap(), None);
         assert!(!Path::new(&docs[0].stored_path).exists() && Path::new(&docs[1].stored_path).exists());
         // The same document seen from a copy of the data folder.
-        let copy = forget(&conn, &docs[1].id, &elsewhere).unwrap().clean_up();
+        let copy = forget(&conn, &docs[1].id, &DataFolder::open(&elsewhere).unwrap()).unwrap().clean_up();
         let copy = copy.unwrap();
         assert!(copy.contains(&docs[1].stored_path) && Path::new(&docs[1].stored_path).exists(), "{copy}");
         assert!(copy.contains(&format!("A copy of it may be in the folder {}", docs_dir(&elsewhere).display())), "{copy}");
@@ -438,13 +420,55 @@ mod tests {
         assert_eq!(text(&doc), "a contract");
     }
 
+    /// The app is open while the link to its data folder is pointed at a copy of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_data_folder_that_leads_to_a_copy_later_loses_nothing_there() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.path().join(name));
+        let source = dir.path().join("Lease.pdf");
+        fs::write(&source, "a contract").unwrap();
+        fs::create_dir(&first).unwrap();
+        symlink(&first, &link).unwrap();
+        let db = crate::only_one::open(&link).unwrap();
+        let docs = [0, 1].map(|_| upload(&db, &source, &docs_dir(&link), "lease".into()).unwrap());
+        fs::create_dir_all(docs_dir(&copy)).unwrap();
+        for doc in &docs {
+            fs::copy(&doc.stored_path, stored_path(&docs_dir(&copy), &doc.id)).unwrap();
+        }
+        let delete = |doc: &Document| forget(&db.conn.lock().unwrap(), &doc.id, db.folder()).unwrap();
+        // Before the row is deleted, and between the row and the file.
+        let early = delete(&docs[0]);
+        fs::remove_file(&link).unwrap();
+        symlink(&copy, &link).unwrap();
+        assert_eq!([early.clean_up(), delete(&docs[1]).clean_up()], [None, None]);
+        assert!(!db.folder().is_at_its_path().unwrap());
+        for doc in &docs {
+            assert!(!stored_path(&docs_dir(&first), &doc.id).exists());
+            assert_eq!(fs::read_to_string(stored_path(&docs_dir(&copy), &doc.id)).unwrap(), "a contract");
+        }
+    }
+
+    #[cfg(not(unix))]
+    #[test]
+    fn where_no_delete_is_safe_the_file_is_kept_and_said() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
+        assert!(note.contains("no safe way") && note.contains(&doc.stored_path), "{note}");
+        assert_eq!(text(&doc), "a contract");
+    }
+
     #[test]
     fn an_id_that_no_upload_has_made_owns_no_file() {
         let app = app();
         fs::create_dir_all(&app.docs).unwrap();
         let conn = app.db.conn.lock().unwrap();
         let outside = app.dir.path().join("outside");
-        for id in [outside.to_string_lossy().into_owned(), "../outside".into(), "lease".into(), "0A1B2C3D-0000-4000-8000-000000000000".into()] {
+        for id in [outside.to_string_lossy().into_owned(), "../outside".into(), "lease".into(), "0A1B2C3D-0000-4000-8000-000000000000".into(),
+            // Nil, version 1, and version 4 of another variant.
+            "00000000-0000-0000-0000-000000000000".into(), "0a1b2c3d-0000-1000-8000-000000000000".into(), "0a1b2c3d-0000-4000-c000-000000000000".into()] {
             let stored = stored_path(&app.docs, &id);
             fs::write(&stored, "somebody's own").unwrap();
             let row = old_row(&conn, &stored);
@@ -464,7 +488,7 @@ mod tests {
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         std::thread::scope(|scope| {
-            let deleted = scope.spawn(|| forget(&db.conn.lock().unwrap(), &doc.id, app.dir.path()).unwrap().clean_up());
+            let deleted = scope.spawn(|| app.delete(&db.conn.lock().unwrap(), &doc.id).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(300));
             crate::db::reports::insert(&other, &doc.id, "full_analysis", "It quotes the contract.", "text").unwrap();
             other.execute_batch("COMMIT").unwrap();

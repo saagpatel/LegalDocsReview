@@ -13,12 +13,17 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::error::AppError;
 
-/// The lock. It is part of the open database, so nobody can have one without the other.
+/// The lock and the folder it is for. They are part of the open database, so nobody can have one
+/// without the other.
 #[derive(Debug)]
-pub struct InUse(#[allow(dead_code)] File);
+pub struct InUse {
+    _lock: File,
+    pub folder: DataFolder,
+}
 
 /// Why this copy of the app does not start. The words are for the person.
 #[derive(Debug, thiserror::Error)]
@@ -40,15 +45,21 @@ impl<E: Into<AppError>> From<E> for Refused {
 pub fn open(app_data: &Path) -> Result<Database, Refused> {
     fs::create_dir_all(app_data)?;
     let in_use = lock(app_data)?;
-    Ok(Database::open(&app_data.join("legal_docs_review.db"), in_use)?)
+    let database = Database::open(&app_data.join("legal_docs_review.db"), in_use)?;
+    // The folder was opened first and the database after it, both by the path.
+    if !database.folder().is_at_its_path()? {
+        return Err(std::io::Error::other("the data folder was moved while the app started").into());
+    }
+    Ok(database)
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
+    let folder = DataFolder::open(app_data)?;
     let file = File::options().create(true).truncate(false).write(true).open(app_data.join("in-use.lock"))?;
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
-            Ok(()) => return Ok(InUse(file)),
+            Ok(()) => return Ok(InUse { _lock: file, folder }),
             Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
