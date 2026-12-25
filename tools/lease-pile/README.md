@@ -11,8 +11,10 @@ SEC. They run by hand, outside the app.
   redirects.
 - It keeps each filing it fetched, once the filing has arrived whole, and does not ask
   for it again. Search results are not kept.
-- Only one run at a time can use a cache folder, so two runs cannot double the pace.
-- After a 403, a 429 or a page that says the visitor is blocked, the run sends nothing more.
+- Only one run at a time can use a cache folder, so two runs on the same folder cannot
+  double the pace.
+- After a 403, a 429 or one of the two block notices it knows ("Undeclared Automated Tool"
+  and "Request Rate Threshold Exceeded"), the run sends nothing more.
 
 ## Tests
 

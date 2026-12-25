@@ -1,11 +1,14 @@
 import contextlib
+import gc
 import http.client
 import json
 import socket
+import ssl
 import tempfile
 import threading
 import time
 import unittest
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -140,6 +143,8 @@ class Fetching(unittest.TestCase):
             "headers": drip(HEAD, b"X-Slow: " + b"x" * 100),
             "page": drip(HEAD + b"Content-Length: 100\r\n\r\n", b"x" * 100),
             "chunks": drip(HEAD + b"Transfer-Encoding: chunked\r\n\r\n64\r\n", b"x" * 100),
+            "closing": drip(HEAD + b"Connection: close\r\nContent-Length: 100\r\n\r\n", b"x" * 100),
+            "old": drip(b"HTTP/1.0 200 OK\r\nContent-Length: 100\r\n\r\n", b"x" * 100),
             "end": drip(HEAD + b"Content-Length: 5\r\n\r\nfour", b"!", pause=0.8),
         }
         for name, answer in slow.items():
@@ -152,6 +157,52 @@ class Fetching(unittest.TestCase):
                 self.assertLess(time.monotonic() - began, 1.0)
             self.assertFalse(caught.exception.for_good)
             self.assertEqual(self.kept(), [])
+
+    def test_a_slow_connection_does_not_stop_the_clock(self) -> None:
+        def slowly(host: str) -> http.client.HTTPConnection:
+            connection = self.here(host)
+            connect = connection.connect
+            connection.connect = lambda: (time.sleep(0.5), connect())  # type: ignore[method-assign]
+            return connection
+
+        self.fetcher._connect = slowly
+        for name, answer in {"slow": drip(HEAD + b"Content-Length: 100\r\n\r\n", b"x" * 100), "quick": page(b"whole")}.items():
+            Site.answers = {"/a": answer}
+            began = time.monotonic()
+            with self.subTest(name), mock.patch.object(fetch, "PAGE_SECONDS", 0.2), self.assertRaisesRegex(Unusable, "not here"):
+                self.get("/a")
+            self.assertLess(time.monotonic() - began, 1.2)
+            self.assertEqual(self.kept(), [])
+
+    def test_nothing_is_left_running_or_open(self) -> None:
+        before = threading.active_count()
+        opened = []
+
+        def remember(host: str) -> http.client.HTTPConnection:
+            opened.append(self.here(host))
+            return opened[-1]
+
+        self.fetcher._connect = remember
+        Site.answers = {"/a": page(b"A"), "/b": page(b"", 500), "/c": raw(b"nonsense\r\n\r\n")}
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            self.get("/a")
+            for path in ("/b", "/c"):
+                with self.assertRaises(Unusable):
+                    self.get(path)
+            gc.collect()
+        self.assertEqual([one.sock for one in opened], [None] * 3)
+        self.assertEqual(threading.active_count(), before)
+
+    def test_the_real_connection_wants_a_valid_certificate(self) -> None:
+        trust = ssl.create_default_context()
+        self.assertEqual((trust.verify_mode, trust.check_hostname), (ssl.CERT_REQUIRED, True))
+        fake = mock.Mock()
+        with mock.patch("ssl.create_default_context", return_value=fake) as default, mock.patch("socket.create_connection"):
+            fetch.Connection("www.sec.gov", timeout=2).connect()
+        default.assert_called_once_with()
+        self.assertEqual(fake.wrap_socket.call_args.kwargs["server_hostname"], "www.sec.gov")
+        self.assertEqual(fake.method_calls[0][0], "wrap_socket", "nothing about the trust is changed")
 
     def test_the_clock_runs_for_the_handshake_too(self) -> None:
         with socket.create_server(("127.0.0.1", 0)) as silent:
@@ -171,6 +222,11 @@ class Fetching(unittest.TestCase):
     def test_a_page_has_to_show_that_it_is_whole(self) -> None:
         for name, answer in {
             "no length": raw(HEAD + b"\r\nhalf of a lease"),
+            "empty": page(b""),
+            "empty chunks": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+            "length and chunks": raw(HEAD + b"Content-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n0\r\n\r\n"),
+            "two lengths": raw(HEAD + b"Content-Length: 4\r\nContent-Length: 9\r\n\r\nhalf"),
+            "packed": page(b"half", **{"Content-Encoding": "gzip"}),
             "cut between chunks": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n"),
             "cut inside a chunk": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\nhalf"),
         }.items():
@@ -190,7 +246,7 @@ class Fetching(unittest.TestCase):
         self.addCleanup(self.fetcher.close)
 
     def test_a_refusal_ends_the_whole_run(self) -> None:
-        for refusal in (page(b"", 403), page(b"", 429), page(b"Undeclared Automated Tool"), page(b"request rate threshold exceeded")):
+        for refusal in (page(b"", 403), page(b"", 429), page(b"Undeclared\r\n   Automated Tool"), page(b"request rate threshold exceeded")):
             self.again()
             Site.asked.clear()
             Site.answers = {"/kept": page(b"K"), "/a": refusal, "/b": page(b"B")}
@@ -216,7 +272,7 @@ class Fetching(unittest.TestCase):
             self.assertEqual(self.kept(), [])
 
     def test_other_errors_only_cost_one_page(self) -> None:
-        for answer in (b"not a web answer\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nhi"):
+        for answer in (b"not a web answer\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nhi", HEAD + b"Content-Length: " + b"9" * 5000 + b"\r\n\r\nhi"):
             Site.answers = {"/a": raw(answer)}
             with self.assertRaises(Unusable):
                 self.get("/a")
@@ -289,9 +345,9 @@ class Fetching(unittest.TestCase):
 
     def test_nothing_starts_without_a_contact(self) -> None:
         with mock.patch.dict("os.environ", {}, clear=True):
-            for contact in (None, "", "nobody", "two words@example.test\n"):
-                with self.assertRaises(Refused):
-                    Fetcher(self.cache, contact)
+            for contact in (None, "", "nobody", "two words@example.test\n", "\u0142ukasz@example.test", "some\x01one@example.test"):
+                with self.subTest(contact), self.assertRaisesRegex(Refused, "SEC_CONTACT"):
+                    Fetcher(self.cache / "other", contact)
 
     def test_the_documented_pace(self) -> None:
         self.assertEqual(LIMITS, (0.5, 30, 120, 8_000_000))
@@ -327,6 +383,17 @@ class Searching(unittest.TestCase):
         fine = {"timed_out": False, "_shards": {"failed": 0}, "hits": {"hits": []}}
         self.assertEqual(fetch.results(json.dumps(fine).encode()).rows, ())
 
+    def test_fewer_results_than_announced_are_not_the_end(self) -> None:
+        def empty(total: int) -> bytes:
+            return json.dumps({"hits": {"total": {"value": total}, "hits": []}}).encode()
+
+        with self.assertRaisesRegex(Unusable, "more than it sent"):
+            fetch.results(empty(500))
+        with self.assertRaises(Unusable):
+            fetch.results(empty(201), page=2)
+        for total, number in ((0, 0), (200, 2), (150, 3)):
+            self.assertEqual(fetch.results(empty(total), page=number).rows, ())
+
     def test_a_changed_layout_is_an_error(self) -> None:
         for ciks in ("0000012345", [], ["x"], [None], ["1/2"], ["-5"], ["12345678901"]):
             row = hit("a.htm", "EX-10")
@@ -339,7 +406,7 @@ class Searching(unittest.TestCase):
             with self.assertRaises(ValueError):
                 fetch.results(answer(hit("k.htm", "10-K"), row))
         number = {"_id": 7, "_source": {"file_type": "EX-10", "ciks": ["1"]}}
-        for changed in (b"<html>", b"{}", b'{"hits": {"hits": {}}}', answer({"_id": "x"}), answer(number), answer(hit("a.htm", "Exhibit 10.1"))):
+        for changed in (b"<html>", b"[" * 200_000, b"[]", answer({**hit("a.htm", "EX-10"), "_source": {**hit("a.htm", "EX-10")["_source"], "file_description": ["A"]}}), b"{}", b'{"hits": {"hits": {}}}', answer({"_id": "x"}), answer(number), answer(hit("a.htm", "Exhibit 10.1"))):
             with self.assertRaises(ValueError):
                 fetch.results(changed)
 
