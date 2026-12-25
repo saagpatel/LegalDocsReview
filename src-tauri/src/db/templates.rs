@@ -84,7 +84,7 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
 pub fn copy_as_baseline(conn: &Connection, id: &str) -> AppResult<Document> {
     let template = get_by_id(conn, id)?;
     let tx = conn.unchecked_transaction()?;
-    let copy = documents::insert(&tx, &CreateDocument {
+    let copy = documents::insert_as(&tx, &uuid::Uuid::new_v4().to_string(), &CreateDocument {
         filename: template.name,
         original_path: String::new(),
         stored_path: String::new(),
