@@ -20,7 +20,7 @@ function Upload() {
   useStatus(
     uploading
       ? "Uploading and reading the contract"
-      : fileName && `Selected: ${fileName}`,
+      : fileName && "A PDF is selected",
   );
 
   const handleSelectFile = useCallback(async () => {
@@ -137,7 +137,7 @@ function Upload() {
                 <span className="sr-only"> {fileName}</span>
               </button>
             ) : (
-              <p className="text-sm text-gray-500 mt-1">
+              <p className="text-sm text-gray-600 mt-1">
                 Or drag and drop a file here
               </p>
             )}

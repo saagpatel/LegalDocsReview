@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import { Outlet, NavLink, useLocation } from "react-router";
 import {
   LayoutDashboard,
@@ -11,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { StatusProvider } from "@/components/Status";
+import { useFocusMain } from "@/lib/useFocusMain";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -22,16 +22,7 @@ const navItems = [
 
 function MainLayout() {
   const { pathname } = useLocation();
-  const main = useRef<HTMLElement>(null);
-  const shown = useRef(pathname);
-
-  // The button that led to another page is gone with its page. Go on from the new one, not from
-  // the top of the window.
-  useEffect(() => {
-    const lost = document.activeElement === document.body;
-    if (shown.current !== pathname && lost) main.current?.focus();
-    shown.current = pathname;
-  }, [pathname]);
+  useFocusMain(pathname);
 
   return (
     <div className="flex h-screen">
@@ -75,7 +66,6 @@ function MainLayout() {
       </aside>
 
       <main
-        ref={main}
         tabIndex={-1}
         className="relative flex-1 overflow-y-auto focus:outline-none"
       >
