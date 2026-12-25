@@ -6,14 +6,14 @@
 
 > Review contracts and legal documents on your own machine — AI-assisted clause extraction and risk scoring via local Ollama or cloud providers that receive document text and extracted clauses.
 
-LegalDocsReview is a native desktop app built on Tauri + React + Rust. Upload PDFs and extract text locally; clause extraction, risk scoring, and report summaries use OpenAI, Anthropic Claude, or Ollama. Two contracts are compared word by word, without AI. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. Cloud providers receive document text and extracted clauses for analysis.
+LegalDocsReview is a native desktop app built on Tauri + React + Rust. Upload PDFs and extract text locally; clause extraction, risk scoring and report summaries use OpenAI, Anthropic Claude, or Ollama. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. Cloud providers receive document text and extracted clauses for analysis.
 
 ## Features
 
 - **PDF ingestion** — upload and store PDFs locally; text extracted in Rust
 - **Clause extraction** — key clauses and fields identified automatically
 - **Risk scoring** — risk distribution per document with visual breakdowns
-- **Document comparison** — diff two contracts to surface changed or missing clauses
+- **Document comparison** — compare two contracts word by word on this computer, without AI
 - **Analysis templates** — store, list, and delete contract-text templates for different document types
 - **Review reports** — exportable reports summarizing findings
 - **Tri-provider AI support** — OpenAI Chat Completions, Anthropic Claude Messages API, or Ollama (API keys are stored on your Mac, not encrypted). Settings shows what is sent, to whom and when

@@ -167,7 +167,7 @@ mod tests {
         assert!(note.contains("They differ") && note.contains("$9,450.00"), "{note}");
     }
 
-    /// A page that may be a scan: never a plain "No differences".
+    /// A page that may be a scan, or text without pages: never a plain "No differences".
     #[tokio::test]
     async fn a_contract_that_may_not_be_whole_is_never_called_the_same() {
         let db = Database::in_memory().unwrap();
@@ -182,5 +182,14 @@ mod tests {
         let notes = result["notes"].to_string();
         assert!(notes.contains("no text on page 3.") && notes.contains("very little text on page 4."), "{notes}");
         assert!(notes.contains("second draft\\\" (4 of 4 pages)"), "what was left out is named: {notes}");
+
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("DELETE FROM document_pages WHERE document_id = ?1", [&b]).unwrap();
+            conn.execute("UPDATE documents SET stored_path = '' WHERE id = ?1", [&b]).unwrap();
+        }
+        let (summary, result) = compared(&db, &b, &a).await;
+        assert!(summary.contains("there may be more"), "{summary}");
+        assert!(result["notes"][0].as_str().unwrap().contains("the pages are not stored"));
     }
 }

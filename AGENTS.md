@@ -4,7 +4,7 @@
 
 ## What This Project Is
 
-LegalDocsReview is a native desktop app for reviewing contracts and legal documents. It uses Tauri, React, and Rust to ingest PDFs and extract text locally; clause extraction, risk scoring, and report summaries require an AI provider; two contracts are compared word by word without one. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. OpenAI and Claude receive document text and extracted clauses for analysis; Ollama can run locally.
+LegalDocsReview is a native desktop app for reviewing contracts and legal documents. It uses Tauri, React, and Rust to ingest PDFs and extract text locally; clause extraction, risk scoring and report summaries require an AI provider; document comparison runs word by word on the computer without one. PDFs are stored in the app data directory; extracted text and analysis results are stored in a local SQLite database. OpenAI and Claude receive document text and extracted clauses for analysis, never for a comparison; Ollama can run locally.
 
 ## Current State
 

@@ -395,6 +395,28 @@ mod tests {
         assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     }
 
+    #[test]
+    fn what_a_word_looks_like_counts_and_how_it_is_typed_does_not() {
+        for (a, b) in [
+            ("rent\u{2014}due now", "rent \u{2014} due now"),
+            ("a term of 12-\n18 months and/\nor a fee", "a term of 12-18 months and/or a fee"),
+            ("M\u{FC}ller \u{DC}ber", "Mu\u{308}ller U\u{308}ber"),
+            ("one - two", "one \u{2014} two"),
+        ] {
+            assert_eq!(changes(&[a], &[b]), vec![], "{a} / {b}");
+        }
+        for (a, b) in [("\u{25CF} Yes \u{25CB} No", "\u{25CB} Yes \u{25CF} No"), ("M\u{FC}ller", "Muller"), ("12-\n18 months", "1218 months"), ("and/or", "and or")] {
+            assert!(!changes(&[a], &[b]).is_empty(), "{a} / {b}");
+        }
+    }
+
+    #[test]
+    fn an_empty_side_is_all_removed_or_all_added() {
+        assert_eq!(changes(&[], &[]), vec![]);
+        assert_eq!(changes(&[""], &["1.1 New words."])[0].parts, vec![(Op::Added, "1.1 New words.".to_string())]);
+        assert_eq!(changes(&["1.1 Old words."], &[])[0].page_a, Some(1));
+    }
+
     /// Paragraph `i` of a made-up lease, and the same with one planted edit: a number, a "may" for a
     /// "shall", an added "not", other days, a dropped phrase or an added one.
     fn paragraph(i: usize) -> (String, String, [String; 2]) {
