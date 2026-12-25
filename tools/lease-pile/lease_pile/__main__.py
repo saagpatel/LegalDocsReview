@@ -130,11 +130,12 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
 
 
 def booklet(folder: Path) -> int:
-    """Writes the page, but only from counts that are final."""
-    path = folder / "booklet.html"
+    """Writes the page, but only from final counts, and only when somebody has searched the whole list for a twin of each clause."""
+    path, search = folder / "booklet.html", folder / "to-search.json"
     # An older page would pass for the one of this run.
     path.unlink(missing_ok=True)
-    _, groups, done = tally(folder)
+    search.unlink(missing_ok=True)
+    labels, groups, done = tally(folder)
     if not done:
         print("No booklet: the counts have to be final first.")
         return 1
@@ -144,6 +145,13 @@ def booklet(folder: Path) -> int:
         print(f"left out  {group.keys[0]}: {reason}")
     if not entries:
         print("No booklet: no single demand is called odd.")
+        return 1
+    # A longer list than the one that was read can hold a twin that nobody has seen.
+    unsure = [{"alone": entry.demand.key, "of": len(groups), "says": entry.quote} for entry in entries if labels.alone.get(entry.demand.key, 0) < len(groups)]
+    if unsure:
+        every = [{"key": group.keys[0], "says": group.demands[0].quote[:200]} for group in groups]
+        search.write_text(json.dumps({"search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"No booklet yet: look for a twin of {len(unsure)} clauses among all {len(groups)} demands. See to-search.json")
         return 1
     path.write_text(page(entries, pile.count("kept"), len(groups), date.today()), encoding="utf-8")
     print(f"{len(entries)} clauses in {path}")

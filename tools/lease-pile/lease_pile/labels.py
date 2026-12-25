@@ -2,7 +2,8 @@
 
 A model or a person writes the file; nothing here calls one. Each line is one JSON object. A label has the
 fixed form FIELDS: who must do what, the limit, the trigger, and the words of the lease that say so. The other
-kind of line says of two demands that they are the "same" or "different", each named by its key.
+kind of line says of two demands that they are the "same" or "different", each named by its key. A third says that
+a demand is "alone": somebody has read the whole list "of" so many demands and found none that means the same.
 """
 
 import json
@@ -58,6 +59,8 @@ class Labels:
     """Sentences with more words of duty than labels: perhaps a second demand in them was not named."""
     same: set[tuple[str, str]] = field(default_factory=set)
     different: set[tuple[str, str]] = field(default_factory=set)
+    alone: dict[str, int] = field(default_factory=dict)
+    """How long the list was that somebody read to say so."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +132,7 @@ def read(lines: list[str], pile: Pile) -> Labels:
     clauses = {(url, number): _Clause(lease, number, start, text, heading) for url, number, lease, start, text, heading in rows}
     out = Labels()
     pairs: list[tuple[int, str, tuple[str, str]]] = []
+    alone: list[tuple[int, str, int]] = []
     for at, typed in enumerate(lines, 1):
         if not typed.strip():
             continue
@@ -138,7 +142,11 @@ def read(lines: list[str], pile: Pile) -> Labels:
                 raise ValueError("not a JSON object")
             # Half of a sign, such as \ud800, can be typed in JSON but not written to a file.
             json.dumps(line, ensure_ascii=False).encode()
-            if "same" in line or "different" in line:
+            if "alone" in line:
+                if set(line) != {"alone", "of"} or not isinstance(line["alone"], str) or type(line["of"]) is not int:
+                    raise ValueError("a line with alone has the key of one demand, and of how many it was found alone")
+                alone.append((at, line["alone"], line["of"]))
+            elif "same" in line or "different" in line:
                 pairs.append((at, *_pair(line)))
             else:
                 out.demands.append(_demand(line, clauses))
@@ -151,6 +159,8 @@ def read(lines: list[str], pile: Pile) -> Labels:
             out.refused.append((at, "no label has one of these keys"))
         else:
             (out.same if name == "same" else out.different).add(pair)
+    out.refused += [(at, "no label has this key") for at, key, _ in alone if key not in known]
+    out.alone = {key: among for _, key, among in alone if key in known}
     out.refused.sort()
     _leave_open(out, clauses)
     return out

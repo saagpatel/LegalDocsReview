@@ -36,10 +36,10 @@ def names_a_company(quote: str, lease: str) -> bool:
     return any(re.search(rf"\b{re.escape(name)}\b", quote, re.IGNORECASE) for name in names)
 
 
-def _whole(demand: Demand, clause: str, at: int) -> tuple[int, str]:
+def _whole(demand: Demand, clause: str, heading: str, at: int) -> tuple[int, str]:
     """The sentences that a label touches: where they begin in the clause, and their words."""
     end = at + len(demand.quote)
-    touched = [(a, b) for a, b in sentences(clause) if a < end and at < b] or [(at, end)]
+    touched = [(a, b) for a, b in sentences(clause, heading) if a < end and at < b] or [(at, end)]
     start, stop = min(at, touched[0][0]), max(end, touched[-1][1])
     return start, clause[start:stop]
 
@@ -60,8 +60,8 @@ def choose(groups: list[Group], pile: Pile, want: int = WANT) -> tuple[list[Entr
             left.append((group, "not yet compared with its neighbors"))
             continue
         url, status, lease = pile.db.execute("SELECT url, status, text FROM leases WHERE id = ?", (demand.lease,)).fetchone()
-        begin, clause = pile.db.execute("SELECT start, text FROM clauses WHERE lease = ? AND number = ?", (demand.lease, demand.clause)).fetchone()
-        start, quote = _whole(demand, clause, demand.start - begin)
+        begin, clause, heading = pile.db.execute("SELECT start, text, heading FROM clauses WHERE lease = ? AND number = ?", (demand.lease, demand.clause)).fetchone()
+        start, quote = _whole(demand, clause, heading, demand.start - begin)
         # Checked once more against the lease itself, right before it is printed.
         if status != "kept" or lease[begin + start : begin + start + len(quote)] != quote or demand.quote not in quote:
             raise ValueError(f"a quote is not in its lease: {demand.quote[:80]!r}")
@@ -138,7 +138,7 @@ def page(entries: list[Entry], leases: int, demands: int, today: date) -> str:
 <main>
 <h1>The Strangest Lease in the Pile</h1>
 {f'<p class="made-up">{MADE_UP}</p>' if fake else ""}
-<p>{said} from {where}. Each demand turned up in one lease only, among {demands} different ones.</p>
+<p>{said} from {where}. Among {demands} different demands, each of these was found in one lease only.</p>
 <p><strong>Rare in this pile only. Not legal advice.</strong></p>
 <ol>
 {chr(10).join(items)}

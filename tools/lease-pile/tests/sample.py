@@ -3,6 +3,7 @@
 uv run python -m tests.sample FOLDER
 """
 
+import json
 import sys
 from pathlib import Path
 
@@ -12,7 +13,15 @@ from tests import planted
 
 def make(folder: Path, seed: int = 12) -> int:
     folder.mkdir(parents=True, exist_ok=True)
-    planted.hunt(folder, planted.prepare(folder, seed, size=12, hidden=12))
+    truth = planted.prepare(folder, seed, size=12, hidden=12)
+    planted.hunt(folder, truth)
+    if tool.booklet(folder) == 0:
+        raise RuntimeError("a page before anybody has searched for twins")
+    asked = json.loads((folder / "to-search.json").read_text(encoding="utf-8"))
+    with (folder / "labels.jsonl").open("a", encoding="utf-8") as labels:
+        for one in asked["search"]:
+            if [truth[one["says"]]] == [truth[demand["says"]] for demand in asked["demands"] if truth[demand["says"]] == truth[one["says"]]]:
+                labels.write(json.dumps({"alone": one["alone"], "of": one["of"]}) + "\n")
     return tool.booklet(folder)
 
 

@@ -102,8 +102,12 @@ class Booklet(unittest.TestCase):
             text = (folder / "booklet.html").read_text(encoding="utf-8")
             with contextlib.closing(Pile(folder / "pile.sqlite").db) as db:
                 leases = dict(db.execute("SELECT url, text FROM leases"))
-            with (folder / "labels.jsonl").open("a", encoding="utf-8") as labels:
-                labels.write("{}\n")
+            said = (folder / "labels.jsonl").read_text(encoding="utf-8")
+            for old, new in ((said, said[: said.rindex('{"alone"')]), ('"of": 53', '"of": 52'), ('"of": 53', '"of": "53"')):
+                (folder / "labels.jsonl").write_text(said.replace(old, new), encoding="utf-8")
+                self.assertEqual(tool.booklet(folder), 1, "no page while one clause was not searched for in the whole list")
+                self.assertFalse((folder / "booklet.html").exists())
+            (folder / "labels.jsonl").write_text(said + "{}\n", encoding="utf-8")
             self.assertEqual(tool.booklet(folder), 1, "no page from counts that are not final")
             self.assertFalse((folder / "booklet.html").exists(), "and no older page that would pass for it")
         seen = Page(text)
