@@ -54,15 +54,16 @@ pub async fn upload_document(
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
-/// database lock is not held while the PDF is read, and a PDF that crashes the PDF library
-/// ends as status "error" with a clear message instead of taking the app down.
-pub fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
+/// database lock is not held while the PDF is read. A PDF that makes the PDF library panic ends as
+/// status "error" with a clear message; the read runs on a blocking thread. (A file that makes the
+/// library recurse until the process aborts, or never finishes, is not covered.)
+pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let stored_path = {
         let conn = db.conn.lock().expect("db lock poisoned");
         documents::get_by_id(&conn, document_id)?.stored_path
     };
 
-    let result = pdf::extract_text_guarded(&PathBuf::from(&stored_path));
+    let result = pdf::read_blocking(PathBuf::from(&stored_path)).await;
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
@@ -79,17 +80,18 @@ pub fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document>
 }
 
 /// Open a document. One saved by an older build gets its pages now, but a failure to fill them in
-/// is logged and never stops the document from opening.
-pub fn open_document(db: &Database, document_id: &str) -> AppResult<Document> {
-    if let Err(e) = pages::ensure(db, document_id) {
-        log::warn!("Could not store the pages of document {document_id}: {e}");
+/// is logged (the kind of error and the document id, never the file path) and never stops the
+/// document from opening.
+pub async fn open_document(db: &Database, document_id: &str) -> AppResult<Document> {
+    if let Err(e) = pages::ensure(db, document_id).await {
+        log::warn!("pages: document {document_id}: not stored ({})", pages::error_kind(&e));
     }
     let conn = db.conn.lock().expect("db lock poisoned");
     documents::get_by_id(&conn, document_id)
 }
 
-pub fn document_pages(db: &Database, document_id: &str) -> AppResult<Vec<PageRow>> {
-    pages::ensure(db, document_id)
+pub async fn document_pages(db: &Database, document_id: &str) -> AppResult<Vec<PageRow>> {
+    Ok(pages::ensure(db, document_id).await?.pages)
 }
 
 #[tauri::command]
@@ -97,7 +99,7 @@ pub async fn extract_document_text(
     db: State<'_, Database>,
     document_id: String,
 ) -> AppResult<Document> {
-    extract_text_for(&db, &document_id)
+    extract_text_for(&db, &document_id).await
 }
 
 #[tauri::command]
@@ -105,7 +107,7 @@ pub async fn get_document(
     db: State<'_, Database>,
     document_id: String,
 ) -> AppResult<Document> {
-    open_document(&db, &document_id)
+    open_document(&db, &document_id).await
 }
 
 #[tauri::command]
@@ -113,7 +115,7 @@ pub async fn get_document_pages(
     db: State<'_, Database>,
     document_id: String,
 ) -> AppResult<Vec<PageRow>> {
-    document_pages(&db, &document_id)
+    document_pages(&db, &document_id).await
 }
 
 #[tauri::command]
@@ -178,7 +180,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let id = add_document(&db, &path);
 
-        let doc = extract_text_for(&db, &id).unwrap();
+        let doc = tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap();
 
         assert_eq!(doc.processing_status, "extracted");
         assert_eq!(doc.page_count, Some(3));
@@ -199,7 +201,7 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let id = add_document(&db, &path);
 
-        let err = extract_text_for(&db, &id).unwrap_err();
+        let err = tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap_err();
         assert!(err.to_string().contains("crashed"), "{err}");
 
         let doc = documents::get_by_id(&db.conn.lock().unwrap(), &id).unwrap();
@@ -219,9 +221,9 @@ mod tests {
             let conn = db.conn.lock().unwrap();
             documents::update_text(&conn, &id, "old text", 9).unwrap();
         }
-        let doc = open_document(&db, &id).unwrap();
+        let doc = tauri::async_runtime::block_on(open_document(&db, &id)).unwrap();
         assert_eq!(doc.page_count, Some(2));
-        assert_eq!(document_pages(&db, &id).unwrap().len(), 2);
+        assert_eq!(tauri::async_runtime::block_on(document_pages(&db, &id)).unwrap().len(), 2);
     }
 
     #[test]
@@ -236,8 +238,8 @@ mod tests {
             documents::update_text(&conn, &id, "old text", 1).unwrap();
             conn.execute_batch("CREATE TRIGGER no_pages BEFORE INSERT ON document_pages BEGIN SELECT RAISE(ABORT, 'no'); END;").unwrap();
         }
-        let doc = open_document(&db, &id).expect("the document still opens");
+        let doc = tauri::async_runtime::block_on(open_document(&db, &id)).expect("the document still opens");
         assert_eq!(doc.id, id);
-        assert!(document_pages(&db, &id).is_err(), "asking for the pages directly still reports the failure");
+        assert!(tauri::async_runtime::block_on(document_pages(&db, &id)).is_err(), "asking for the pages directly still reports the failure");
     }
 }

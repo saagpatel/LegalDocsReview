@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::{AppError, AppResult};
 
@@ -10,16 +10,16 @@ pub struct PdfExtractionResult {
     pub pages: Vec<String>,
 }
 
-/// Read a PDF on a thread of its own. The PDF library asserts on some files (a font with an
-/// unusual encoding, odd colour spaces, a page with no MediaBox); the panic ends that thread, not
-/// the app, and comes back as an ordinary error.
-pub fn extract_text_guarded(path: &Path) -> AppResult<PdfExtractionResult> {
-    let owned = path.to_path_buf();
-    let handle = std::thread::Builder::new()
-        .name("pdf-extract".to_string())
-        .spawn(move || extract_text(&owned))
-        .map_err(|e| AppError::PdfExtraction(format!("Could not start the PDF reader: {e}")))?;
-    match handle.join() {
+/// The PDF library whose failures are remembered. A failure is only trusted for the library that
+/// produced it, so a newer library tries the same file again. A test checks this against Cargo.lock.
+pub const READER_VERSION: &str = "pdf-extract 0.7.12";
+
+/// Read a PDF on a blocking thread. The PDF library asserts on some files (a font with an unusual
+/// encoding, odd colour spaces, a page with no MediaBox); that panic ends this read and comes back
+/// as an ordinary error. It does not cover a file that makes the library recurse until the process
+/// aborts, or one that never finishes.
+pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
+    match tauri::async_runtime::spawn_blocking(move || extract_text(&path)).await {
         Ok(result) => result,
         Err(_) => Err(AppError::PdfExtraction(
             "The PDF reader crashed on this file. It may use features the reader does not support.".into(),
@@ -29,13 +29,34 @@ pub fn extract_text_guarded(path: &Path) -> AppResult<PdfExtractionResult> {
 
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
     let bytes = std::fs::read(path)?;
-    extract_from_bytes(&bytes, path)
+    extract_from_bytes(&bytes)
 }
 
-fn extract_from_bytes(bytes: &[u8], path: &Path) -> AppResult<PdfExtractionResult> {
-    let raw_pages = pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|e| {
-        AppError::PdfExtraction(format!("Failed to extract text from {}: {}", path.display(), e))
-    })?;
+/// The page count the PDF's own page tree declares.
+fn declared_page_count(doc: &pdf_extract::Document) -> Option<i64> {
+    let catalog = doc.catalog().ok()?;
+    let tree = catalog.get(b"Pages").ok()?.as_reference().ok()?;
+    doc.get_dictionary(tree).ok()?.get(b"Count").ok()?.as_i64().ok()
+}
+
+fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
+    let raw_pages = pdf_extract::extract_text_from_mem_by_pages(bytes)
+        .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
+
+    // The library drops objects it cannot read and numbers the pages it finds from 1, so a damaged
+    // page would shift every page after it. Only a read that matches the page tree is trusted.
+    let doc = pdf_extract::Document::load_mem(bytes)
+        .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
+    let found = doc.get_pages().len();
+    let declared = declared_page_count(&doc);
+    if raw_pages.len() != found || declared.is_some_and(|d| d != raw_pages.len() as i64) {
+        return Err(AppError::PdfExtraction(format!(
+            "Not every page of this PDF could be read ({} read, {} in the page tree, {} declared), so page numbers would be wrong.",
+            raw_pages.len(),
+            found,
+            declared.map_or("no".to_string(), |d| d.to_string())
+        )));
+    }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
 
@@ -89,7 +110,7 @@ mod tests {
             lines("Bravo", 4),
             lines("Charlie", 2),
         ]);
-        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        let got = extract_from_bytes(&pdf).unwrap();
         assert_eq!(got.page_count, 3);
         assert_eq!(got.pages.len(), 3);
         assert_eq!(got.pages[0], "Alpha line 0\nAlpha line 1\nAlpha line 2");
@@ -101,7 +122,7 @@ mod tests {
     #[test]
     fn page_count_is_the_real_count_even_with_an_empty_page() {
         let pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), vec![], lines("Three", 2)]);
-        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        let got = extract_from_bytes(&pdf).unwrap();
         assert_eq!(got.page_count, 3);
         assert_eq!(got.pages[1], "");
     }
@@ -109,7 +130,7 @@ mod tests {
     #[test]
     fn the_joined_text_skips_a_blank_page_in_the_middle_and_keeps_the_page_count() {
         let pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), vec![], lines("Three", 2)]);
-        let got = extract_from_bytes(&pdf, Path::new("t.pdf")).unwrap();
+        let got = extract_from_bytes(&pdf).unwrap();
         assert_eq!(got.text, "One line 0\nOne line 1\nThree line 0\nThree line 1");
         assert_eq!(got.pages.len(), 3);
     }
@@ -123,16 +144,39 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bad.pdf");
         std::fs::write(&path, &pdf).unwrap();
-        let err = extract_text_guarded(&path).err().expect("must fail, not panic");
+        let err = tauri::async_runtime::block_on(read_blocking(path.clone())).err().expect("must fail, not panic");
         assert!(err.to_string().contains("crashed"), "{err}");
-        // Whatever happens inside the reader, this thread and its locks are fine.
-        assert!(extract_text_guarded(&path).is_err());
+        // A second read still works: nothing is left broken.
+        assert!(tauri::async_runtime::block_on(read_blocking(path)).is_err());
+    }
+
+    #[test]
+    fn a_page_the_library_cannot_see_is_an_error_not_a_shift_of_page_numbers() {
+        let mut pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), lines("Two", 2), lines("Three", 2)]);
+        // Page 2 loses its /Type (same length, so the file stays valid): the page iterator skips
+        // it and would number "Three" as page 2.
+        let marker = b"/Type /Page /Parent";
+        let first = pdf.windows(marker.len()).position(|w| w == marker).unwrap();
+        let second = first + 1 + pdf[first + 1..].windows(marker.len()).position(|w| w == marker).unwrap();
+        pdf[second..second + 5].copy_from_slice(b"/Tyxe");
+        let err = extract_from_bytes(&pdf).err().expect("must not return two pages for three");
+        assert!(err.to_string().contains("Not every page"), "{err}");
+    }
+
+    #[test]
+    fn the_reader_version_names_the_library_in_cargo_lock() {
+        let lock = include_str!("../../Cargo.lock");
+        assert!(
+            lock.contains("name = \"pdf-extract\"\nversion = \"0.7.12\""),
+            "the PDF library changed: update READER_VERSION so earlier failures are tried again"
+        );
+        assert_eq!(READER_VERSION, "pdf-extract 0.7.12");
     }
 
     #[test]
     fn a_pdf_with_no_text_is_an_ocr_error() {
         let pdf = crate::testsupport::pdfgen::build_pdf(&[vec![], vec![]]);
-        assert!(extract_from_bytes(&pdf, Path::new("t.pdf")).is_err());
+        assert!(extract_from_bytes(&pdf).is_err());
     }
 
     #[test]
