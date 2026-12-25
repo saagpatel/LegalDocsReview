@@ -5,7 +5,9 @@ use crate::db::Database;
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
+
+const NOT_THE_UPLOADED_ONE: &str = "The stored PDF is not the one that was uploaded, so its text was not taken. Please upload the contract again.";
 
 #[tauri::command]
 pub async fn upload_document(
@@ -19,14 +21,14 @@ pub async fn upload_document(
 /// Read a document's PDF and store its text, real page count, status and pages together. The
 /// database lock is not held while the PDF is read. A PDF that makes the PDF library panic ends as
 /// status "error" with a clear message; the read runs on a blocking thread. (A file that makes the
-/// library recurse until the process aborts, or never finishes, is not covered.)
+/// library recurse until the process aborts, or never finishes, is not covered.) So does a file that
+/// is not the one that was uploaded: its text would look like that of this contract.
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
-    let stored_path = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        documents::get_by_id(&conn, document_id)?.stored_path
-    };
+    let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
 
-    let result = pdf::read_blocking(PathBuf::from(&stored_path)).await;
+    let result = pdf::read_blocking(PathBuf::from(&doc.stored_path)).await.and_then(|read| {
+        if read.file_hash == doc.file_hash { Ok(read) } else { Err(AppError::PdfExtraction(NOT_THE_UPLOADED_ONE.into())) }
+    });
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
@@ -156,6 +158,32 @@ mod tests {
         let stored = pages::list(&db.conn.lock().unwrap(), &id).unwrap();
         assert_eq!(stored.len(), 3);
         assert_eq!(stored[2].text, "C line 0\nC line 1");
+    }
+
+    #[test]
+    fn a_pdf_that_is_not_the_uploaded_one_gives_no_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("Mine", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let [changed, moved, no_hash] = [0, 1, 2].map(|_| add_document(&db, &path));
+        std::fs::write(&path, build_pdf(&[lines("Another", 2)])).unwrap();
+        let elsewhere = dir.path().join("elsewhere.pdf");
+        std::fs::write(&elsewhere, build_pdf(&[lines("Another", 3)])).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE documents SET stored_path = ?1 WHERE id = ?2", [elsewhere.to_str().unwrap(), &moved]).unwrap();
+            // No version has stored such a row, but nobody could tell what its file is.
+            conn.execute("UPDATE documents SET file_hash = '' WHERE id = ?1", [&no_hash]).unwrap();
+        }
+        for id in [changed, moved, no_hash] {
+            let error = tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap_err().to_string();
+            assert!(error.contains("not the one that was uploaded"), "{error}");
+            let conn = db.conn.lock().unwrap();
+            let doc = documents::get_by_id(&conn, &id).unwrap();
+            assert_eq!((doc.processing_status.as_str(), doc.raw_text), ("error", None));
+            assert!(pages::list(&conn, &id).unwrap().is_empty());
+        }
     }
 
     #[test]

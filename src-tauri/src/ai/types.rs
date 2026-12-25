@@ -169,18 +169,21 @@ pub struct ExtractedClause {
     pub importance: String,
 }
 
-/// What models write in the place of a quote when they found none.
-const FILLERS: [&str; 16] = [
-    "n/a", "na", "nil", "none", "null", "unspecified", "not applicable", "not available", "not found", "not included",
-    "not mentioned", "not present", "not provided", "not specified", "not stated", "no clause found",
+/// What models write in the place of a quote when they found none, as plain words.
+const FILLERS: [&str; 27] = [
+    "n a", "na", "nil", "none", "null", "unspecified", "not applicable", "not available", "not found", "not included",
+    "not mentioned", "not present", "not provided", "not specified", "not stated", "no clause found", "none found",
+    "none mentioned", "none provided", "none specified", "none stated", "not explicitly found", "not explicitly included",
+    "not explicitly mentioned", "not explicitly provided", "not explicitly specified", "not explicitly stated",
 ];
 
 impl ExtractedClause {
     /// Whether the answer holds words of a clause. An empty text or a filler such as "Not specified."
-    /// does not show that the contract was read.
+    /// does not show that the contract was read. Only words count, so "N/A" and "n.a." are the same.
     pub fn is_named(&self) -> bool {
-        let text = self.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        !text.is_empty() && !FILLERS.contains(&text.as_str())
+        let text = self.text.to_lowercase();
+        let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).collect();
+        !words.is_empty() && !FILLERS.contains(&words.join(" ").as_str())
     }
 }
 
@@ -245,10 +248,10 @@ mod tests {
         let named = |text: &str| {
             ExtractedClause { clause_type: "other".into(), title: "T".into(), text: text.into(), section_reference: None, importance: "low".into() }.is_named()
         };
-        for filler in ["", " \n", "-", "Not specified.", "not found", "N/A", "None", "null", "[Not specified]", "\"n/a\""] {
+        for filler in ["", " \n", "-", "Not specified.", "not found", "N/A", "None", "null", "[Not specified]", "\"n/a\"", "N.A.", "None found", "None specified.", "Not  specified", "Not\nfound", "Not explicitly stated"] {
             assert!(!named(filler), "{filler:?}");
         }
-        for clause in ["None of the pets may stay.", "Rent is not specified in this lease.", "No pets."] {
+        for clause in ["None of the pets may stay.", "Rent is not specified in this lease.", "No pets.", "None found on the premises may stay.", "Not explicitly stated uses are forbidden."] {
             assert!(named(clause), "{clause:?}");
         }
     }

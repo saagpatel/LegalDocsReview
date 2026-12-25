@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useNavigate } from "react-router";
 import { useDropzone } from "react-dropzone";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -54,6 +54,14 @@ function Upload() {
     accept: { "application/pdf": [".pdf"] },
   });
 
+  const onPage = useRef(true);
+  useEffect(() => {
+    onPage.current = true;
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
   const handleUpload = useCallback(async () => {
     if (!selectedFile) return;
 
@@ -72,7 +80,8 @@ function Upload() {
         );
       }
 
-      navigate(`/documents/${doc.id}`);
+      // Whoever has gone to another page meanwhile stays there. The document may even be deleted.
+      if (onPage.current) navigate(`/documents/${doc.id}`);
     } catch (err) {
       toast.error(
         `Upload failed: ${err instanceof Error ? err.message : String(err)}`,
