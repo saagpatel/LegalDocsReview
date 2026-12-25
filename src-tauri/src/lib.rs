@@ -15,6 +15,8 @@ mod testsupport;
 pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
 
+use db::Database;
+
 use commands::baseline_commands::*;
 use commands::document_commands::*;
 use commands::settings_commands::*;
