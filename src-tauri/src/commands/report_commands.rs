@@ -116,6 +116,9 @@ fn quote_lines(check: Option<&Lookup>) -> String {
     if let Some(after) = &place.after {
         lines.push_str(&format!("\n  Words just after it in the contract: \"{after}\""));
     }
+    if !place.skipped.is_empty() {
+        lines.push_str(&format!("\n  Skipped at the page edge: \"{}\"", place.skipped.join("\", \"")));
+    }
     lines
 }
 
