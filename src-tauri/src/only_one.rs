@@ -17,6 +17,9 @@ use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::error::AppError;
 
+const LOCK: &str = "in-use.lock";
+pub const DATABASE: &str = "legal_docs_review.db";
+
 /// The lock and the folder it is for. They are part of the open database, so nobody can have one
 /// without the other.
 #[derive(Debug)]
@@ -44,18 +47,25 @@ impl<E: Into<AppError>> From<E> for Refused {
 /// whatever the reason, nothing in the folder is opened.
 pub fn open(app_data: &Path) -> Result<Database, Refused> {
     fs::create_dir_all(app_data)?;
-    let in_use = lock(app_data)?;
-    let database = Database::open(&app_data.join("legal_docs_review.db"), in_use)?;
-    // The folder was opened first and the database after it, both by the path.
-    if !database.folder().is_at_its_path()? {
-        return Err(std::io::Error::other("the data folder was moved while the app started").into());
+    let database = Database::open(&app_data.join(DATABASE), lock(app_data)?)?;
+    match database.is_in_its_folder()? {
+        true => Ok(database),
+        false => Err(moved()),
     }
-    Ok(database)
+}
+
+/// The folder, the lock and the database are opened one after the other by their paths. If those led
+/// to different places, the app would lock one folder, or delete in one, and use another.
+fn moved() -> Refused {
+    std::io::Error::other("the data folder was moved while the app started").into()
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
     let folder = DataFolder::open(app_data)?;
-    let file = File::options().create(true).truncate(false).write(true).open(app_data.join("in-use.lock"))?;
+    let file = File::options().create(true).truncate(false).write(true).open(app_data.join(LOCK))?;
+    if !folder.holds(LOCK, &file.metadata()?)? {
+        return Err(moved());
+    }
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
@@ -143,6 +153,41 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let _first = open(&link).unwrap();
         assert!(matches!(open(&folder), Err(Refused::AlreadyOpen)));
+    }
+
+    /// The path leads to a copy while the database is opened, and back again before anybody looks.
+    #[cfg(unix)]
+    #[test]
+    fn a_database_from_another_folder_is_noticed() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.path().join(name));
+        for folder in [&first, &copy] {
+            drop(open_new(folder));
+        }
+        let lead_to = |folder: &Path| {
+            let _ = fs::remove_file(&link);
+            symlink(folder, &link).unwrap();
+        };
+        lead_to(&first);
+        let in_use = lock(&link).unwrap();
+        lead_to(&copy);
+        let database = Database::open(&link.join(DATABASE), in_use).unwrap();
+        lead_to(&first);
+        assert!(database.folder().is_at_its_path().unwrap());
+        assert!(!database.is_in_its_folder().unwrap());
+        drop(database);
+        assert!(open(&link).unwrap().is_in_its_folder().unwrap());
+        let folder = DataFolder::open(&first).unwrap();
+        for (other, held) in [(&first, true), (&copy, false)] {
+            assert_eq!(folder.holds(LOCK, &fs::metadata(other.join(LOCK)).unwrap()).unwrap(), held);
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_new(folder: &Path) -> Database {
+        fs::create_dir(folder).unwrap();
+        open(folder).unwrap()
     }
 
     #[test]

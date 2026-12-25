@@ -12,15 +12,15 @@ pub struct DataFolder {
     open: std::fs::File,
 }
 
-/// What became of a file that was to be removed.
+/// What became of a file that was to be removed. Which of these can come depends on the system.
 #[derive(Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum Removed {
     Yes,
     /// It, or the folder it was in, is a link, or it is a folder. The app has put none there, and a
     /// link may lead to the files of another installation.
     NotAPlainFile,
-    /// This system has no way that is known to be safe.
-    #[cfg_attr(unix, allow(dead_code))]
+    /// It is there, but this system has no way that is known to be safe.
     NotHere,
 }
 
@@ -28,7 +28,7 @@ pub enum Removed {
 mod unix {
     use super::*;
     use std::ffi::{CStr, CString};
-    use std::fs::File;
+    use std::fs::{File, Metadata};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::MetadataExt;
 
@@ -36,12 +36,17 @@ mod unix {
         if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
     }
 
-    /// Whether the entry itself, and not what a link leads to, is of this kind.
-    fn is(folder: &File, name: &CStr, kind: libc::mode_t) -> io::Result<bool> {
+    /// What a name in a folder leads to, or with `AT_SYMLINK_NOFOLLOW` the entry itself.
+    fn look(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<libc::stat> {
         // SAFETY: all-zero is a valid `stat`, and all arguments live through the call.
         let mut found: libc::stat = unsafe { std::mem::zeroed() };
-        checked(unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, libc::AT_SYMLINK_NOFOLLOW) })?;
-        Ok(found.st_mode & libc::S_IFMT == kind)
+        checked(unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) })?;
+        Ok(found)
+    }
+
+    /// Whether the entry itself, and not what a link leads to, is of this kind.
+    fn is(folder: &File, name: &CStr, kind: libc::mode_t) -> io::Result<bool> {
+        Ok(look(folder, name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT == kind)
     }
 
     impl DataFolder {
@@ -52,6 +57,13 @@ mod unix {
 
         pub fn try_clone(&self) -> io::Result<Self> {
             Ok(Self { path: self.path.clone(), open: self.open.try_clone()? })
+        }
+
+        /// Whether this file is the one that has this name in the folder. No path is asked, because
+        /// one can lead elsewhere and back again between two looks.
+        pub fn holds(&self, name: &str, file: &Metadata) -> io::Result<bool> {
+            let found = look(&self.open, &CString::new(name)?, 0)?;
+            Ok((found.st_dev as u64, found.st_ino as u64) == (file.dev(), file.ino()))
         }
 
         /// Whether the path still leads to the folder that was opened.
@@ -91,12 +103,17 @@ impl DataFolder {
         Self::open(&self.path)
     }
 
+    /// Nothing is deleted here, so it does not matter.
+    pub fn holds(&self, _name: &str, _file: &std::fs::Metadata) -> io::Result<bool> {
+        Ok(true)
+    }
+
     pub fn is_at_its_path(&self) -> io::Result<bool> {
         Ok(true)
     }
 
     /// Between a look and a delete the path could come to lead to another installation.
-    pub fn remove(&self, _folder: &str, _file: &str) -> io::Result<Removed> {
-        Ok(Removed::NotHere)
+    pub fn remove(&self, folder: &str, file: &str) -> io::Result<Removed> {
+        std::fs::symlink_metadata(self.path.join(folder).join(file)).map(|_| Removed::NotHere)
     }
 }

@@ -151,12 +151,14 @@ impl Leftover {
         let removed = match own {
             Some(name) => folder.remove(DOCUMENTS, &name),
             None => match fs::symlink_metadata(&stored) {
-                Ok(_) => return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself.")),
-                Err(error) => Err(error),
+                Ok(_) if !matches!(folder.is_at_its_path(), Ok(false)) => return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself.")),
+                found => found.map(|_| Removed::NotHere),
             },
         };
         match removed {
             Ok(Removed::Yes) => None,
+            // What is at that path now can belong to another installation, so give no advice to delete it.
+            _ if matches!(folder.is_at_its_path(), Ok(false)) => Some(format!("Its file was left alone, because the data folder was moved while the app was open. Please open the app again. The file was stored as {stored}")),
             Ok(Removed::NotHere) => Some(format!("Its file was kept, because the app has no safe way to delete it on this system. You can delete it yourself: {stored}")),
             Ok(Removed::NotAPlainFile) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -359,6 +361,7 @@ mod tests {
     }
 
     /// Two old documents can share a file, and a copied data folder still names the files of the first.
+    #[cfg(unix)]
     #[test]
     fn only_the_file_named_after_the_document_in_this_folder_is_removed() {
         let app = app();
@@ -444,6 +447,12 @@ mod tests {
         symlink(&copy, &link).unwrap();
         assert_eq!([early.clean_up(), delete(&docs[1]).clean_up()], [None, None]);
         assert!(!db.folder().is_at_its_path().unwrap());
+        // No advice to delete what is at such a path now.
+        fs::write(docs_dir(&copy).join("old.pdf"), "a contract").unwrap();
+        let old = old_row(&db.conn.lock().unwrap(), &docs_dir(&link).join("old.pdf"));
+        let note = delete(&old).clean_up().unwrap();
+        assert!(note.contains("left alone") && !note.contains("yourself"), "{note}");
+        assert!(docs_dir(&copy).join("old.pdf").exists());
         for doc in &docs {
             assert!(!stored_path(&docs_dir(&first), &doc.id).exists());
             assert_eq!(fs::read_to_string(stored_path(&docs_dir(&copy), &doc.id)).unwrap(), "a contract");
@@ -507,6 +516,7 @@ mod tests {
         assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
     }
 
+    #[cfg(unix)]
     #[test]
     fn report_files_that_stay_are_said() {
         let app = app();
@@ -543,6 +553,7 @@ mod tests {
     }
 
     /// Refused at once, and only when everything is written for good.
+    #[cfg(unix)]
     #[test]
     fn a_row_that_cannot_be_deleted_keeps_its_file() {
         for (breaks, mended) in [

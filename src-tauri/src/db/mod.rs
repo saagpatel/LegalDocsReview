@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::data_folder::DataFolder;
 use crate::error::AppResult;
-use crate::only_one::InUse;
+use crate::only_one::{InUse, DATABASE};
 
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -34,6 +34,14 @@ impl Database {
     /// The folder this database is in.
     pub fn folder(&self) -> &DataFolder {
         &self.in_use.as_ref().expect("only a test has a database without its folder").folder
+    }
+
+    /// Whether the open database is the one in that folder. SQLite has followed all links when it
+    /// opened the file, and knows its real path.
+    pub fn is_in_its_folder(&self) -> AppResult<bool> {
+        let conn = self.conn.lock().expect("db lock poisoned");
+        let file = std::fs::metadata(conn.path().unwrap_or_default())?;
+        Ok(self.folder().holds(DATABASE, &file)?)
     }
 
     #[cfg(test)]
