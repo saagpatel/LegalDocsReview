@@ -14,7 +14,9 @@
   "programs": {
     "src-tauri/src/documents/pdf/helper.rs": 1
   },
-  "links": {},
+  "links": {
+    "src-tauri/src/lib.rs": 1
+  },
   "senders": {
     "client_for": {
       "src-tauri/src/ai/claude.rs": 2,

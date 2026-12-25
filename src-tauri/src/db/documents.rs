@@ -150,6 +150,11 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+pub fn move_stored(conn: &Connection, id: &str, stored_path: &str) -> AppResult<()> {
+    conn.execute("UPDATE documents SET stored_path = ?1 WHERE id = ?2", params![stored_path, id])?;
+    Ok(())
+}
+
 /// The stored files of every other document.
 pub fn other_stored_paths(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
     let mut stmt = conn.prepare("SELECT stored_path FROM documents WHERE id <> ?1")?;
