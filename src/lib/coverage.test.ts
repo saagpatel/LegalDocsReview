@@ -82,4 +82,10 @@ describe("coverageLine", () => {
     expect(isComplete({ ...base, thin_pages: [4] })).toBe(false);
     expect(isComplete(base)).toBe(true);
   });
+
+  it("says went through all pages when some of them hold almost nothing", () => {
+    expect(coverageLine({ ...base, page_count: 3, thin_pages: [2] })).toBe(
+      "Went through all 3 pages. Page 2 has very little text; it may be a scan.",
+    );
+  });
 });

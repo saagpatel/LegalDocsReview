@@ -63,6 +63,12 @@ describe("CoverageNotice", () => {
       "Pages 2-3 have very little text; they may be scans",
     );
     expect(notice).not.toHaveTextContent("Whole contract read");
+    expect(notice).toHaveTextContent("Went through all 40 pages.");
+    expect(notice).not.toHaveTextContent("Read all 40 pages");
+    expect(notice).toHaveTextContent(
+      "A clause not listed here may be on the pages with very little text.",
+    );
+    expect(notice).not.toHaveTextContent("parts that were not read");
   });
 
   it("keeps the status box on the page, empty, and fills it when a result arrives", () => {

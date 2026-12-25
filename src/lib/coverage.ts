@@ -35,7 +35,7 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
   const edges = coverage.split_edges ?? [];
   let line =
     coverage.complete && empty.length === 0
-      ? `Read all ${coverage.page_count} ${coverage.page_count === 1 ? "page" : "pages"}`
+      ? `${thin.length === 0 ? "Read all" : "Went through all"} ${coverage.page_count} ${coverage.page_count === 1 ? "page" : "pages"}`
       : `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
   if (empty.length === 1) {
     line = addSentence(line, `Page ${empty[0]} has no text; it may be a scan.`);

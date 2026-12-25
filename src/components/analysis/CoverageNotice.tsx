@@ -52,7 +52,9 @@ function CoverageNotice({ coverage, show = true }: CoverageNoticeProps) {
           {!whole && known && (
             <span>
               {" "}
-              A clause not listed here may be in the parts that were not read.
+              {thinOnly
+                ? "A clause not listed here may be on the pages with very little text."
+                : "A clause not listed here may be in the parts that were not read."}
             </span>
           )}
         </p>
