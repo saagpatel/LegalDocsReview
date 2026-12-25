@@ -1,4 +1,5 @@
 pub(crate) mod migrations;
+pub(crate) mod baselines;
 pub(crate) mod documents;
 pub(crate) mod extractions;
 pub(crate) mod risk_assessments;

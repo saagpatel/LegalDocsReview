@@ -15,19 +15,22 @@ function Upload() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [contractType, setContractType] = useState<ContractType>("nda");
   const [uploading, setUploading] = useState(false);
+  const [choosing, setChoosing] = useState(false);
 
   const selectButton = useRef<HTMLButtonElement>(null);
   useStatus(
     uploading
       ? "Uploading and reading the contract"
-      : fileName && "A PDF is selected",
+      : // Empty while choosing, so that a second file is announced like the first.
+        !choosing && fileName && "A PDF is selected",
   );
 
   const handleSelectFile = useCallback(async () => {
+    setChoosing(true);
     const result = await open({
       filters: [{ name: "PDF", extensions: ["pdf"] }],
       multiple: false,
-    });
+    }).finally(() => setChoosing(false));
     if (result) {
       setSelectedFile(result);
       const parts = result.split(/[/\\]/);
