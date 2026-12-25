@@ -1,5 +1,6 @@
 mod risk_rules;
 pub(crate) mod reading;
+pub(crate) mod verify;
 #[cfg(test)]
 mod reading_flow_tests;
 

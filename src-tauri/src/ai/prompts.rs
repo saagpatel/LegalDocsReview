@@ -122,6 +122,14 @@ pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &st
     } else {
         ""
     };
+    let unconfirmed = if extraction.unconfirmed_types.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The contract may also have clauses of these types, but their text could not be confirmed: {}. Do NOT say that they are missing and do not describe them.\n\n",
+            extraction.unconfirmed_types.join(", ")
+        )
+    };
     format!(
         "Write a 2-3 paragraph executive summary of this contract review for a client.\n\n\
          Include:\n\
@@ -129,9 +137,9 @@ pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &st
          2. Notable clauses and their implications\n\
          3. Risk highlights and recommended actions\n\n\
          Keep it professional, concise, and actionable.\n\n\
-         {}EXTRACTED CLAUSES:\n{}\n\n\
+         {}{}EXTRACTED CLAUSES:\n{}\n\n\
          RISK ASSESSMENT:\n{}",
-        part, extraction_json, risk_json
+        part, unconfirmed, extraction_json, risk_json
     )
 }
 
@@ -261,6 +269,15 @@ mod tests {
         assert!(part.contains(say));
         // Unconfirmed types are always named.
         assert!(none.contains("governing_law"));
+    }
+
+    #[test]
+    fn the_summary_prompt_keeps_unconfirmed_types_from_being_called_missing() {
+        let mut e = extraction(None);
+        let prompt = summary_user_prompt(&e, "{}", "{}");
+        assert!(prompt.contains("could not be confirmed: governing_law. Do NOT say that they are missing"));
+        e.unconfirmed_types.clear();
+        assert!(!summary_user_prompt(&e, "{}", "{}").contains("could not be confirmed"));
     }
 
     #[test]
