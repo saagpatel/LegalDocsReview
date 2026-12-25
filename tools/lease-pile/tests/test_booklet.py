@@ -144,7 +144,7 @@ class Booklet(unittest.TestCase):
         self.assertEqual(set(seen.quotes), {sentence for _, sentence in planted.ODD.values()})
         self.assertTrue(all(quote in leases[link] for quote, link in zip(seen.quotes, seen.links, strict=True)))
         self.assertEqual(text.count("Made-up lease for number"), 12)
-        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "was written by a person or a program and can be wrong", "(made up)</title>"):
+        for words in (MADE_UP, "made-up office leases", "Rare in this pile only. Not legal advice.", "One can still slip through", "can be wrong. It is not part of the lease.", "(made up)</title>"):
             self.assertIn(words, text)
         self.assertFalse(seen.tags & {"script", "img", "link", "iframe", "form", "svg"})
         self.assertNotRegex(text, r"url\(|@import")
@@ -281,6 +281,10 @@ class Booklet(unittest.TestCase):
         line = json.dumps({"lease": "https://example.test/1", "clause": "1", "quote": goat, **fixed})
         self.assertIn("more than one sentence of the clause", read([line], pile).refused[0][1])
         self.assertEqual(self.printed(lines, "1", f"In June Tenant shall not {goat}.")[0].quotes, [f"In June Tenant shall not {goat}."])
+        inside = [f"1. Use. If asked, Tenant shall {goat}. Tenant shall {goat}.", f"1. Use. Tenant shall {goat}. If asked, Tenant shall {goat}."]
+        for clause in inside:
+            self.assertEqual(self.printed([clause], "1", f"Tenant shall {goat}.")[0].marked, [f"Tenant shall {goat}."])
+            self.assertEqual(self.printed([clause], "1", f"If asked, Tenant shall {goat}.")[0].marked, [f"If asked, Tenant shall {goat}."])
         twice = f"1. Use. Tenant shall {goat}. Tenant pays. Tenant shall {goat}."
         self.assertEqual(self.printed([twice], "1", goat)[0].quotes, [f"Tenant shall {goat}."])
         lists = f"1. Use. Tenant shall: (a) pay; (b) {goat}; (c) sing. Tenant shall not: (a) smoke; (b) {goat}; (c) dance."
@@ -292,6 +296,7 @@ class Booklet(unittest.TestCase):
             text = self.printed([f"1. Use. {clause}"], "1", goat)[2]
             self.assertEqual(re.findall(r'<p class="paper">The clause says more (.*) this', text), [around] if around else [], clause)
         self.assertIn("  .paper { display: block; }", text[text.index("@media print") :])
+        self.assertIn("  details, .screen { display: none; }", text)
 
     def test_a_label_that_may_say_the_opposite(self) -> None:
         more = "Tenant pays for the damage and for the hay that such an animal eats in a year, and for its bed."
@@ -302,17 +307,24 @@ class Booklet(unittest.TestCase):
             ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall keep a goat outside. {more}"], "must not", "no such word"),
             ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall keep a goat outside. {more}"], "must", ""),
             ([nothing, f"2. Covenants. {more}", f"2.1 Halls. {more}", f"2.2 Tenant shall never keep a goat outside. {more}"], "must not", ""),
+            ([nothing, "2. Covenants.", f"2.1 Halls. {more}", "2.2 Tenant shall not at any time:", f"2.2.1 Smoke in the hall. {more}", f"2.2.2 Keep a goat outside. {more}"], "must", '"not"'),
+            ([nothing, f"2. Prohibited Uses. Keep a goat outside. {more}"], "must not", ""), ([nothing, f"2. Prohibited Uses. Keep a goat outside. {more}"], "must", '"Prohibited"'),
+            ([nothing, "2. Uses. Tenant shall not do this: (gg) Keep a goat outside. (hh) Sing."], "must", '"not"'),
+            ([nothing, f"2. Uses. Tenant shall not do what follows. {more}\n(ff) Sing.\n(gg) Keep a goat outside.", ], "must", '"not"'),
         ):  # fmt: skip
             words = next(one for one in ("Keep a goat outside.", "Unless Landlord objects, keep a goat outside.", "Tenant shall keep a goat outside.", "Tenant shall never keep a goat outside.") if one in lines[-1])
-            self.printed(lines, "2.2", words, duty=duty)
+            self.printed(lines, lines[-1].split()[0].rstrip("."), words, duty=duty)
             entry = self.entries[0]
             self.assertIn(hint, entry.opposite, lines[-1])
             self.assertEqual(bool(entry.opposite), bool(hint))
             text = page(self.entries, 1, 1, TODAY)
             self.assertLess(text.index("<blockquote>"), text.index(f"Label: Tenant {duty} keep"), "the words of the lease come first")
+        self.printed(["1. Use. Tenant shall keep a goat outside."], "1", "Tenant shall keep a goat outside.")
+        entry = self.entries[0]
         for wrong in ('{"right": "a", "words": "b", "x": 1}', '{"right": "a", "words": 1}', '{"right": 1, "words": "b"}'):
             self.assertIn("a line with right", read([wrong], Pile(":memory:")).refused[0][1])
         self.assertNotEqual(entry.words, replace(entry, above=[("2.", "Tenant shall not:")]).words)
+        self.assertNotEqual(entry.words, replace(entry, title="2. Prohibited").words)
         self.assertNotEqual(entry.words, replace(entry, demand=replace(entry.demand, duty="may")).words)
 
     def test_an_opposite_is_printed_only_after_somebody_has_looked(self) -> None:
@@ -374,6 +386,28 @@ class Booklet(unittest.TestCase):
                 (Path(name) / "links.tsv").write_text(f"{own}\thttps://example.test/a", encoding="utf-8")
                 with self.assertRaises(ValueError, msg=own):
                     tool.listed(Path(name))
+
+    def test_a_short_sentence_inside_a_longer_one_ends_in_a_booklet(self) -> None:
+        short, long = "Tenant shall pay for the goat.", "If asked, Tenant shall pay for the goat."
+        for text in (f"{short} {long}", f"{long} {short}"):
+            with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
+                folder, clause = Path(name), f"1. Goats. {text}"
+                with contextlib.closing(Pile(folder / "pile.sqlite").db) as db, db:
+                    db.execute("INSERT INTO leases VALUES (1, 'https://example.test/1', 'lease', ?, 'kept', '')", (clause,))
+                    db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, '1', 'Goats', '', 0, ?)", (clause,))
+                fixed = {"lease": "https://example.test/1", "clause": "1", "who": "tenant", "duty": "must", "limit": "", "trigger": "", "odd": 9}
+                keys = ["tenant must: pay for goats", "tenant must: pay when asked"]
+                lines = [{**fixed, "quote": quote, "what": key.split(": ")[1]} for quote, key in zip((short, long), keys, strict=True)]
+                for rows, settled in ((lines[:1], False), ([*lines, {"different": keys}], True)):
+                    (folder / "labels.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+                    self.assertEqual(tool.tally(folder)[2], settled, text)
+                self.assertEqual(tool.booklet(folder), 1)
+                with (folder / "labels.jsonl").open("a", encoding="utf-8") as file:
+                    asked = json.loads((folder / "to-search.json").read_text(encoding="utf-8"))["search"]
+                    file.writelines(json.dumps({"alone": one["alone"], "list": one["list"]}) + "\n" for one in asked)
+                self.assertEqual(tool.booklet(folder), 0)
+                seen = Page((folder / "booklet.html").read_text(encoding="utf-8"))
+                self.assertEqual((seen.quotes, seen.marked), ([short, long], [short, long]))
 
 
 if __name__ == "__main__":

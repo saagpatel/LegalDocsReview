@@ -162,7 +162,7 @@ def booklet(folder: Path) -> int:
     read_list = fingerprint(labels.demands)
     unsure = [{"alone": one.demand.key, "list": read_list, "says": one.quote} for one in entries if labels.alone.get(one.demand.key) != read_list]
     doubtful = [
-        {"right": one.demand.key, "words": one.words, "because": one.opposite, "above": [text for _, text in one.above if text], "says": one.quote}
+        {"right": one.demand.key, "words": one.words, "because": one.opposite, "above": one.context, "says": one.quote}
         for one in entries
         if one.opposite and (one.demand.key, one.words) not in labels.right
     ]
