@@ -25,7 +25,8 @@ WAIT_SECONDS = 30
 """For a single answer from the network. The whole page may take longer."""
 PAGE_SECONDS = 120
 MAX_BYTES = 8_000_000
-GONE = {301, 302, 303, 307, 308, 404, 410}
+GONE = {301, 308, 404, 410}
+BLOCKED = re.compile(rb"Undeclared Automated Tool|Request Rate Threshold Exceeded", re.IGNORECASE)
 
 
 class Refused(Exception):
@@ -90,7 +91,7 @@ class Fetcher:
             raise Unusable(f"the connection failed: {type(error).__name__}", for_good=False) from None
         finally:
             self._last = time.monotonic()
-        if b"Undeclared Automated Tool" in body[:5000]:
+        if BLOCKED.search(body[:5000]):
             raise Refused("The site blocks this visitor. Check SEC_CONTACT, and try again later.")
         return body
 
@@ -106,8 +107,8 @@ def _read(answer: http.client.HTTPResponse) -> bytes:
         if time.monotonic() > until:
             raise Unusable(f"not here after {PAGE_SECONDS} seconds", for_good=False)
     promised = answer.headers.get("Content-Length")
-    if promised is not None and len(body) != int(promised):
-        raise Unusable(f"cut off after {len(body):,} of {int(promised):,} bytes", for_good=False)
+    if promised is not None and promised.strip() != str(len(body)):
+        raise Unusable(f"cut off after {len(body):,} of {promised} bytes", for_good=False)
     return bytes(body)
 
 
@@ -139,14 +140,14 @@ def results(answer: bytes) -> Results:
             accession, name = str(hit["_id"]).split(":", 1)
             source = hit["_source"]
             kinds.append(str(source["file_type"]).upper())
-            if not kinds[-1].startswith("EX-10"):
+            if not re.fullmatch(r"EX-10(\.\d+)?", kinds[-1]):
                 continue
-            if not re.fullmatch(r"[\w.-]+\.html?", name, re.IGNORECASE) or not re.fullmatch(r"[\d-]+", accession):
+            if not re.fullmatch(r"[\w.-]+\.html?", name, re.IGNORECASE | re.ASCII) or not re.fullmatch(r"[\d-]+", accession):
                 continue
             title = str(source.get("file_description") or source["file_type"])
             links.append((f"{ARCHIVE}/{int(source['ciks'][0])}/{accession.replace('-', '')}/{name}", title))
-        if found and not any(re.match(r"EX-\d", kind) for kind in kinds):
-            raise ValueError(f"no exhibit among {len(found)} results")
+        if found and not any(re.match(r"EX-\d|\d+-[KQ]|S-\d", kind) for kind in kinds):
+            raise ValueError(f"no known form or exhibit among {len(found)} results")
         return Results(links, tuple(str(hit["_id"]) for hit in found))
     except (AttributeError, KeyError, TypeError, ValueError, IndexError) as error:
         raise ValueError(f"The search results no longer look the way this expects: {error!r}") from error

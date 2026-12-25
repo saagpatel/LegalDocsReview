@@ -11,7 +11,7 @@ from lease_pile import fetch
 from lease_pile.fetch import Fetcher, Refused, Unusable
 
 CONTACT = "someone@example.test"
-PACE = fetch.PAUSE_SECONDS
+LIMITS = (fetch.PAUSE_SECONDS, fetch.WAIT_SECONDS, fetch.PAGE_SECONDS, fetch.MAX_BYTES)
 
 
 class Site(BaseHTTPRequestHandler):
@@ -38,6 +38,10 @@ def page(body: bytes, status: int = 200, promised: int | None = None, **headers:
         site.wfile.write(body)
 
     return answer
+
+
+def raw(answer: bytes):
+    return lambda site: site.wfile.write(answer)
 
 
 def drip(site: Site) -> None:
@@ -96,15 +100,17 @@ class Fetching(unittest.TestCase):
         self.assertEqual((len(Site.asked), self.kept()), (2, []))
 
     def test_a_redirect_is_not_followed(self) -> None:
-        Site.answers = {"/a": page(b"", 302, Location="/b"), "/b": page(b"B")}
-        with self.assertRaises(Unusable) as caught:
-            self.get("/a")
-        self.assertTrue(caught.exception.for_good)
-        self.assertEqual([path for _, path, _ in Site.asked], ["/a"])
+        for status, for_good in ((301, True), (302, False), (303, False), (307, False), (308, True)):
+            Site.asked.clear()
+            Site.answers = {"/a": page(b"", status, Location="/b"), "/b": page(b"B")}
+            with self.assertRaises(Unusable) as caught:
+                self.get("/a")
+            self.assertEqual(caught.exception.for_good, for_good, status)
+            self.assertEqual([path for _, path, _ in Site.asked], ["/a"])
 
     def test_only_whole_pages_are_kept(self) -> None:
         Site.answers = {"/a": page(b"x" * 300, promised=1000)}
-        with self.assertRaisesRegex(Unusable, "300 of 1,000") as caught:
+        with self.assertRaisesRegex(Unusable, "300 of 1000") as caught:
             self.get("/a")
         self.assertFalse(caught.exception.for_good)
         self.assertEqual(self.kept(), [])
@@ -131,9 +137,14 @@ class Fetching(unittest.TestCase):
             Site.answers = {"/a": page(b"", status)}
             with self.assertRaises(Refused):
                 self.get("/a")
-        Site.answers = {"/a": page(b"<title>Undeclared Automated Tool</title>")}
-        with self.assertRaises(Refused):
-            self.get("/a")
+        for text in (b"Undeclared Automated Tool", b"Request Rate Threshold Exceeded"):
+            Site.answers = {"/a": page(b"<title>" + text + b"</title>")}
+            with self.assertRaises(Refused):
+                self.get("/a")
+        for answer in (b"not a web answer\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nhi"):
+            Site.answers = {"/a": raw(answer)}
+            with self.assertRaises(Unusable):
+                self.get("/a")
         for status, for_good in ((404, True), (410, True), (500, False), (503, False)):
             Site.answers = {"/a": page(b"", status)}
             with self.assertRaises(Unusable) as caught:
@@ -160,7 +171,7 @@ class Fetching(unittest.TestCase):
                     Fetcher(self.cache, contact)
 
     def test_the_documented_pace(self) -> None:
-        self.assertEqual(PACE, 0.5)
+        self.assertEqual(LIMITS, (0.5, 30, 120, 8_000_000))
 
 
 def hit(name: str, kind: str) -> dict:
@@ -174,13 +185,14 @@ def answer(*rows: dict) -> bytes:
 
 class Searching(unittest.TestCase):
     def test_contracts_become_links(self) -> None:
-        got = fetch.results(answer(hit("a.htm", "EX-10.2"), hit("b.pdf", "EX-10.3"), hit("c.htm", "EX-99"), hit("../d.htm", "EX-10")))
+        got = fetch.results(answer(hit("a.htm", "EX-10.2"), hit("b.pdf", "EX-10.3"), hit("c.htm", "EX-99"), hit("../d.htm", "EX-10"), hit("leas\u00e9.htm", "EX-10"), hit("x.htm", "EX-101.INS"), {**hit("y.htm", "EX-10"), "_id": "a/b:y.htm"}))
         self.assertEqual(got.links, [(f"{fetch.ARCHIVE}/12345/000123456720000123/a.htm", "OFFICE LEASE")])
-        self.assertEqual(len(got.rows), 4)
+        self.assertEqual(len(got.rows), 7)
 
     def test_a_page_without_contracts_is_not_the_end(self) -> None:
         got = fetch.results(answer(hit("c.htm", "EX-99.1")))
         self.assertEqual((got.links, len(got.rows)), ([], 1))
+        self.assertEqual(len(fetch.results(answer(hit("k.htm", "10-K"))).rows), 1)
         self.assertEqual(fetch.results(answer()).rows, ())
 
     def test_a_changed_layout_is_an_error(self) -> None:
