@@ -176,7 +176,8 @@
     "thiserror",
     "async-trait",
     "libc",
-    "tokio"
+    "tokio",
+    "unicode-normalization"
   ],
   "notContacted": [
     "https://schema.tauri.app/config/2",
