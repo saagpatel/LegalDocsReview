@@ -79,7 +79,7 @@
   "settings": {
     "columns": ["key", "value", "updated_at"],
     "rows": 3,
-    "sha256": "d8f1f54be57040c59c1a29e590ac6ab8f269c8d7c978fc1b048505abc3c15904"
+    "sha256": "41f5e7b87abe2548b6f67320af023460082baa3546461235c43eb7d02329ec3d"
   },
   "templates": {
     "columns": [
