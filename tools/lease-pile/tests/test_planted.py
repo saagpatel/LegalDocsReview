@@ -19,7 +19,7 @@ class Planted(unittest.TestCase):
                 store = Pile(folder / "pile.sqlite")
                 texts = [text for (text,) in store.db.execute("SELECT text FROM leases WHERE status = 'kept'")]
                 store.db.close()
-            self.assertEqual((len(texts), len(set(result.found)), result.false, result.settled), (10, 10, [], True), seed)
+            self.assertEqual((len(texts), len(result.found), result.false, result.settled), (10, 10, [], True), seed)
             for quote in result.found:
                 self.assertEqual(sum(quote in text for text in texts), 1)
                 self.assertIn(quote, {sentence for _, sentence in ODD.values()})

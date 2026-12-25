@@ -130,7 +130,7 @@ class Reading(unittest.TestCase):
         self.assertEqual(read(lines([label(1, 1, long), label(1, 1, long, "play the piano")]), made).look, [])
 
     def test_words_of_duty(self) -> None:
-        for text, number in (("is not permitted to smoke", 1), ("covenants to pay the rent and is prohibited from dancing", 2), ("are not allowed or required", 1), ("is kind", 0)):
+        for text, number in (("is not permitted to smoke", 1), ("covenants to pay the rent and is prohibited from dancing", 2), ("are not allowed or required", 1), ("is kind", 0), ("Covenant of Quiet Enjoyment", 0), ("Tenant covenants and agrees to pay", 2)):
             self.assertEqual(len(DUTY_WORDS.findall(text)), number, text)
 
     def test_sentences(self) -> None:
