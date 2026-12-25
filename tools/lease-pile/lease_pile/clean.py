@@ -240,6 +240,10 @@ class _Text(HTMLParser):
             self._line()
 
     def handle_endtag(self, tag: str) -> None:
+        # A browser takes "</br>" for "<br>", and a "</p>" that ends nothing for an empty paragraph.
+        if tag == "br" or (tag == "p" and not self._inside("p")):
+            self._line()
+            return
         if tag in HEADINGS:
             tag = next((kind for kind, *_ in reversed(self.open) if kind in HEADINGS), tag)
         if tag in BLOCKS | CELLS:
