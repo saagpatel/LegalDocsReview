@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import axe from "axe-core";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -49,6 +49,7 @@ const analyzed = {
   get_risk_assessments: [{ ...risk, flags: JSON.stringify([flag]) }],
 };
 const template = { id: "t1", name: "Standard lease", raw_text: "Section 1." };
+const secondTemplate = { ...template, id: "t2", name: "Old lease" };
 const report = { id: "p1", report_type: "full_analysis", content: "Report" };
 const comparison = {
   summary: "1 change found.",
@@ -65,7 +66,7 @@ const usual: Replies = {
   get_document_stats: { total: 2, analyzed: 2, pending: 0, failed: 0 },
   get_extractions: [],
   get_risk_assessments: [],
-  list_templates: [template],
+  list_templates: [template, secondTemplate],
   get_reports: [report],
   compare_documents: comparison,
 };
@@ -101,6 +102,7 @@ const SCREENS: [
   ["Dashboard, empty", "/", "No documents yet", undefined, { list_documents: [] }],
   ["Dashboard, waiting", "/", "Loading documents", undefined, { list_documents: never }],
   ["Dashboard, error", "/", /^Failed to load/, undefined, { list_documents: failed }],
+  ["Dashboard, baselines", "/", "Show fewer", () => press(/^Show all/), { list_documents: Array.from({ length: 6 }, (_, n) => ({ ...doc, id: `b${n}`, is_baseline: true })) }],
   ["Upload", "/upload", "Select a PDF"],
   ["Upload, chosen", "/upload", "A PDF is selected", () => press("Select a PDF")],
   ["Upload, busy", "/upload", /^Uploading/, uploadFile, { upload_document: never }],
@@ -117,6 +119,7 @@ const SCREENS: [
   ["Templates", "/templates", "Standard lease"],
   ["Templates, empty", "/templates", "No templates yet", undefined, { list_templates: [] }],
   ["Templates, new", "/templates", "Contract Text", () => press(/^New/)],
+  ["Template, asked to delete", "/templates", /^Delete “Standard/, () => press(/^Delete template Standard/)],
   ["Reports", "/reports/d1", "Report Preview"],
   ["Reports, empty", "/reports/d1", /^No reports/, undefined, { get_reports: [] }],
   ["Settings, Ollama", "/settings", "Ollama URL"],
@@ -211,6 +214,12 @@ it("keeps the keyboard in place when a file is chosen and removed", async () => 
   fireEvent.click(select);
   await screen.findByRole("button", { name: "Select another PDF" });
   expect(select).toHaveFocus();
+  // A second file is spoken like the first, so the message goes away in between.
+  const region = screen.getByTestId("status");
+  await vi.waitFor(() => expect(region).toHaveTextContent("A PDF is selected"));
+  fireEvent.click(select);
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
+  await vi.waitFor(() => expect(region).toHaveTextContent("A PDF is selected"));
   await press(/^Remove/);
   expect(select).toHaveFocus();
 });
@@ -265,4 +274,78 @@ it("goes on from the new page when the button that led to it is gone", async () 
   fireEvent.click(back);
   await screen.findByText("Recent Documents");
   expect(screen.getByRole("main")).toHaveFocus();
+});
+
+describe.each([
+  {
+    what: "template",
+    named: "Old lease",
+    path: "/templates",
+    button: "Delete template Old lease",
+    command: ["delete_template", { templateId: "t2" }],
+    says: "The template and its contract text are deleted from this app. This cannot be undone.",
+  },
+])("Deleting a $what", ({ path, named, button, command, says }) => {
+  const deletes = () =>
+    invoke.mock.calls.filter(([name]) => String(name).startsWith("delete_"));
+
+  async function ask(replies: Replies = {}) {
+    show(path, replies);
+    const opener = await screen.findByRole("button", { name: button });
+    fireEvent.click(opener);
+    const question = await screen.findByRole("alertdialog", {
+      name: `Delete “${named}”?`,
+    });
+    const answer = (name: string) =>
+      within(question).getByRole("button", { name });
+    return { opener, question, keep: answer("Keep"), yes: answer("Delete") };
+  }
+
+  it("asks first, says what goes with it, and a held Return is no answer", async () => {
+    const { question, keep } = await ask();
+    expect(question).toHaveAccessibleDescription(says);
+    expect(keep).toHaveFocus();
+    // False means that the press was stopped.
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(keep, { key: "Enter" })).toBe(true);
+    expect(deletes()).toEqual([]);
+  });
+
+  it.each<[string, (q: { question: HTMLElement; keep: HTMLElement }) => void]>([
+    ["Keep", ({ keep }) => fireEvent.click(keep)],
+    [
+      "Escape",
+      ({ question }) =>
+        fireEvent(question, new Event("cancel", { cancelable: true })),
+    ],
+    ["a click outside", ({ question }) => fireEvent.click(question)],
+  ])("%s keeps it and goes back to the button", async (_how, answer) => {
+    const asked = await ask();
+    answer(asked);
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(asked.opener).toHaveFocus();
+    expect(deletes()).toEqual([]);
+  });
+
+  it("deletes after a move to Delete, and the keyboard goes on", async () => {
+    const { keep, yes } = await ask();
+    fireEvent.keyDown(keep, { key: "ArrowRight" });
+    expect(yes).toHaveFocus();
+    fireEvent.click(yes);
+    await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+    expect(deletes()).toEqual([command]);
+  });
+
+  it("asks nothing while a delete is running", async () => {
+    let finish = (_: unknown) => {};
+    const running = new Promise((done) => (finish = done));
+    const { opener, yes } = await ask({ [String(command[0])]: running });
+    fireEvent.click(yes);
+    expect(opener).toHaveFocus();
+    fireEvent.click(opener);
+    await new Promise((done) => setTimeout(done, 50));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    finish(null);
+    await vi.waitFor(() => expect(opener).not.toBeInTheDocument());
+  });
 });

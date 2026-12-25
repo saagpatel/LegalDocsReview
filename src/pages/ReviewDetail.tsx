@@ -1,8 +1,9 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
   ArrowLeft,
   FileText,
+  Bookmark,
   Trash2,
   Brain,
   FileBarChart,
@@ -13,6 +14,8 @@ import { useStatus } from "@/components/Status";
 import Loading from "@/components/Loading";
 import {
   getDocument,
+  markBaseline,
+  unmarkBaseline,
   deleteDocument,
   analyzeDocument,
   getExtractions,
@@ -34,6 +37,26 @@ import CoverageNotice from "@/components/analysis/CoverageNotice";
 import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
 import { useFocusMain } from "@/lib/useFocusMain";
 import { isFromEarlierReading } from "@/lib/coverage";
+
+/**
+ * The label of a button that changes after a click. It is as wide as its widest text, so that no
+ * other button slides under the pointer and gets the second click of a double click.
+ */
+function SteadyLabel({ texts, shown }: { texts: string[]; shown: string }) {
+  return (
+    <span className="grid text-left">
+      {texts.map((text) => (
+        <span
+          key={text}
+          aria-hidden={text !== shown}
+          className={`col-start-1 row-start-1 ${text === shown ? "" : "invisible"}`}
+        >
+          {text}
+        </span>
+      ))}
+    </span>
+  );
+}
 
 /**
  * Another address starts a fresh page. Nothing of the document before can stay on it, and an answer
@@ -67,12 +90,23 @@ function Review({ id }: { id: string | undefined }) {
       (generatingReport && "Writing the report"),
   );
 
+  // Counts the changes of the baseline mark. A read that began before the last one may still answer
+  // with the old mark, so then the mark on the screen stays.
+  const markChanges = useRef(0);
+  const readDocument = useCallback(async (documentId: string) => {
+    const before = markChanges.current;
+    const read = await getDocument(documentId);
+    const outdated = before !== markChanges.current;
+    setDoc((shown) =>
+      shown && outdated ? { ...read, is_baseline: shown.is_baseline } : read,
+    );
+  }, []);
+
   const loadDocument = useCallback(async () => {
     if (!id) return;
     try {
       setLoading(true);
-      const document = await getDocument(id);
-      setDoc(document);
+      await readDocument(id);
 
       // Load existing analysis if available
       const [exts, risks] = await Promise.all([
@@ -118,7 +152,7 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, readDocument]);
 
   useEffect(() => {
     loadDocument();
@@ -144,8 +178,7 @@ function Review({ id }: { id: string | undefined }) {
       setRiskSummary(result.summary);
       toast.success(`Analysis complete: ${doc?.filename ?? "document"}`);
       // Reload document to get updated status
-      const updated = await getDocument(id);
-      setDoc(updated);
+      await readDocument(id);
     } catch (err) {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -156,7 +189,34 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setAnalyzing(false);
     }
-  }, [id, doc?.filename, loadDocument]);
+  }, [id, doc?.filename, loadDocument, readDocument]);
+
+  const isBaseline = !!doc?.is_baseline;
+  const filename = doc?.filename ?? "The document";
+  const changingMark = useRef(false);
+  const handleBaseline = useCallback(async () => {
+    if (!id || changingMark.current) return;
+    changingMark.current = true;
+    try {
+      await (isBaseline ? unmarkBaseline(id) : markBaseline(id));
+      markChanges.current += 1;
+      setDoc((d) => d && { ...d, is_baseline: !isBaseline });
+      toast.success(
+        isBaseline
+          ? `${filename} is no longer a baseline. The document and its comparisons stay.`
+          : `${filename} is a baseline now. Baselines are listed first in Comparison.`,
+      );
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      toast.error(
+        isBaseline
+          ? `The baseline mark of ${filename} could not be removed: ${why}`
+          : `${filename} could not be marked: ${why}`,
+      );
+    } finally {
+      changingMark.current = false;
+    }
+  }, [id, isBaseline, filename]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -207,8 +267,8 @@ function Review({ id }: { id: string | undefined }) {
 
   return (
     <div className="p-8 max-w-7xl">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <div className="flex min-w-0 items-center gap-4">
           <button
             onClick={() => navigate("/")}
             aria-label="Back to all documents"
@@ -216,15 +276,23 @@ function Review({ id }: { id: string | undefined }) {
           >
             <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </button>
-          <div>
-            <h1 className="text-2xl font-bold">{doc.filename}</h1>
+          <div className="min-w-0">
+            <h1 className="break-words text-2xl font-bold">{doc.filename}</h1>
             <p className="text-gray-500 text-sm">
               {CONTRACT_TYPE_LABELS[doc.contract_type]} &middot;{" "}
               {STATUS_LABELS[doc.processing_status]}
+              {/* Keeps its room without the mark, so that the buttons beside it stay in place. */}
+              <span
+                aria-hidden={!isBaseline}
+                className={isBaseline ? "" : "invisible"}
+              >
+                {" "}
+                &middot; Baseline
+              </span>
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
           {canAnalyze && (
             <button
               onClick={handleAnalyze}
@@ -236,7 +304,10 @@ function Review({ id }: { id: string | undefined }) {
               ) : (
                 <Brain className="h-4 w-4" aria-hidden="true" />
               )}
-              {analyzing ? "Analyzing..." : "Run AI Analysis"}
+              <SteadyLabel
+                texts={["Run AI Analysis", "Analyzing..."]}
+                shown={analyzing ? "Analyzing..." : "Run AI Analysis"}
+              />
             </button>
           )}
           {riskScore !== null && (
@@ -250,7 +321,29 @@ function Review({ id }: { id: string | undefined }) {
               ) : (
                 <FileBarChart className="h-4 w-4" aria-hidden="true" />
               )}
-              {generatingReport ? "Generating..." : "Generate Report"}
+              <SteadyLabel
+                texts={["Generate Report", "Generating..."]}
+                shown={generatingReport ? "Generating..." : "Generate Report"}
+              />
+            </button>
+          )}
+          {doc.raw_text && (
+            // Stays in place when it is done, so the keyboard keeps its place too.
+            <button
+              type="button"
+              // The second click of a double click does not take the mark away again.
+              onClick={(e) => e.detail < 2 && handleBaseline()}
+              // Nor does Enter held down. Other held keys, such as Tab, go on as usual.
+              onKeyDown={(e) =>
+                e.key === "Enter" && e.repeat && e.preventDefault()
+              }
+              className="flex items-center gap-2 text-gray-700 hover:bg-gray-100 px-3 py-2 rounded-lg transition-colors text-sm"
+            >
+              <Bookmark className="h-4 w-4" aria-hidden="true" />
+              <SteadyLabel
+                texts={["Use as baseline", "Remove baseline mark"]}
+                shown={isBaseline ? "Remove baseline mark" : "Use as baseline"}
+              />
             </button>
           )}
           <button
