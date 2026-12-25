@@ -98,10 +98,11 @@ fn load_reading(
     let risk = risks.first().ok_or_else(|| {
         AppError::NotFound("No risk assessment found. Run analysis first.".to_string())
     })?;
-    let ext = extractions::get_by_id(conn, &risk.extraction_id).map_err(|_| {
-        AppError::NotFound(
+    let ext = extractions::get_by_id(conn, &risk.extraction_id).map_err(|e| match e {
+        AppError::NotFound(_) => AppError::NotFound(
             "The reading this risk result was made from is no longer stored, so no report can be made from it. Run the analysis again.".to_string(),
-        )
+        ),
+        other => other,
     })?;
     Ok((ext.extracted_data, risk.clone()))
 }
@@ -186,7 +187,7 @@ fn build_report_content(
 
     if !left_out.is_empty() {
         content.push_str(&format!(
-            "\nNot counted, because only part of the contract was read ({}):\n",
+            "\nNot counted, because some of the contract could not be read ({}):\n",
             left_out.len()
         ));
         for flag in left_out.iter() {
@@ -256,7 +257,7 @@ mod tests {
             suggestion: None,
         };
         let with = build_report_content(&extraction(None), &risk(), &[flag], "s");
-        assert!(with.contains("Not counted, because only part of the contract was read (1):"));
+        assert!(with.contains("Not counted, because some of the contract could not be read (1):"));
         assert!(with.contains("There is no indemnification clause."));
         let without = build_report_content(&extraction(None), &risk(), &[], "s");
         assert!(!without.contains("Not counted"));
@@ -305,6 +306,7 @@ mod tests {
         }).unwrap();
         // A later full reading whose risk step failed: it has no risk result.
         add_ext("full reading", true);
+        drop(conn);
         (db, doc.id)
     }
 
