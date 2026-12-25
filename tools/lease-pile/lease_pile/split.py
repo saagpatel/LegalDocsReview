@@ -186,7 +186,9 @@ def _doubts(found: list[Candidate], run: list[Candidate], end: int, signed: bool
     used = {one.start for one in run}
     unused = [one for one in found if one.start not in used]
     doubts = []
-    if any(one.start < run[0].start and one.size >= 100 for one in unused):
+    # The last number of the contents reaches up to clause 1, over the opening words of the lease.
+    in_front = [one for one in unused if one.start < run[0].start][:-1]
+    if any(one.size >= 100 for one in in_front):
         doubts.append("numbered text stands in front of the first clause")
     behind = [one for one in unused if one.start >= end]
     if not signed and any(_follows(one.parts, run[-1].parts) for one in behind):
@@ -200,10 +202,12 @@ def _doubts(found: list[Candidate], run: list[Candidate], end: int, signed: bool
         for other in unused:
             if not one.start < other.start < until:
                 continue
+            # "Section 9 of this Lease applies" is a cross reference, "Section 9 Repairs." is a heading.
+            reference = other.named and other.weight == 2
             twin = chosen.get(other.parts)
-            if twin and other.weight > twin.weight and not other.named:
+            if twin and other.weight > twin.weight and not reference:
                 doubts.append(f"another line in clause {one.number} looks more like the heading of {other.number}")
-            if other.named:
+            if reference:
                 continue
             if len(other.parts) > 1:
                 if twin:

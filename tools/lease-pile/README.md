@@ -19,8 +19,8 @@ those in than lose an amount, but it has limits:
 code and no model. It tries to leave out the table of contents, a numbered summary in front,
 and what stands behind the signatures. Leases are numbered in many ways, and some come out
 wrong: numbers without a stop ("1 PREMISES"), "I. Title", "(1) Title", articles whose
-sections each start at 1 again, a jump of more than three numbers, exhibits behind a closing
-that it does not know.
+sections each start at 1 again, a jump of more than three numbers, a numbered summary in front
+with long items, and anything behind a closing that it does not know, such as a guaranty.
 
 So it checks its result against the numbers that it did not use. `Split.doubts` names what
 does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that

@@ -271,6 +271,26 @@ class WhatDoesNotAddUp(unittest.TestCase):
                     self.assertEqual(got.clauses[0].text, f"1.1 {topic(1)}. Suite 200.")
                     self.assertEqual(got.doubts, [])
 
+    def test_sections_called_sections_under_full_contents(self) -> None:
+        contents = [line for a, b in self.PARTS for line in ([f"ARTICLE {a} {topic(a).upper()}"] if b == 1 else []) + [f"Section {a}.{b} {topic(b)}"]]
+        for short in (1, 2):
+            lines = [f"Section {line}" if line[0].isdigit() else line for line in sections(self.PARTS)]
+            for b in range(1, short + 1):
+                lines[lines.index(f"Section 1.{b} {topic(b)}. {LONG}")] = f"Section 1.{b} {topic(b)}. Suite 200."
+            got = splitting.split([*contents, *lines])
+            with self.subTest(short=short):
+                self.assertEqual([c.number for c in got.clauses], [f"{a}.{b}" for a, b in self.PARTS])
+                self.assertEqual((got.clauses[0].text, got.doubts), (f"Section 1.1 {topic(1)}. Suite 200.", []))
+
+    def test_opening_words_between_the_contents_and_clause_1(self) -> None:
+        opening = "THIS LEASE is made as of the first day of May between Example Holdings, as Landlord, and Sample Co., as Tenant, for the space below."
+        for dots in ("", " . . . . 3"):
+            got = splitting.split([*(f"{n}. {topic(n)}{dots}" for n in range(1, 23)), opening, *body(range(1, 23))])
+            self.assertEqual(([c.heading for c in got.clauses], got.doubts), ([topic(n) for n in range(1, 23)], []))
+        summary = [f"{n}. Item {topic(n)[-1]}: Suite {n}00 on the floor that the plan shows, with the parking places" for n in range(1, 9)]
+        got = splitting.split([*summary, opening, *body(range(1, 23))])
+        self.assertTrue([c.heading for c in got.clauses] == [topic(n) for n in range(1, 23)] or got.doubts)
+
     def test_a_list_further_on_does_not_cut_off_the_start(self) -> None:
         contents = [f"ARTICLE {a} {topic(a).upper()}" for a in range(1, 9)]
         for section in ("1.3", "3.2"):
@@ -306,6 +326,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
             ([*body(range(1, 14)), "14-18. Intentionally omitted.", *body(range(19, 23))], "19 in clause 13 belongs to no list"),
             ([f"1.1 Use. {LONG}", f"1.4 Rent. {LONG}", f"1.9 Term. {LONG}"], "1.9 opens no clause"),
             (["I. Use", LONG, "II. Term", LONG], "no numbers"),
+            ([line for n in (*range(1, 14), 17, 18) for line in (f"ARTICLE {n} {topic(n)}", LONG)], "17 in clause 13 belongs to no list"),
             ([f"7. Rent. {LONG}"], "no clause 1"),
             ([*body(range(1, 4)), "Exhibit A", "1. x;", "2. y;", "3. z;", *body(range(4, 21))], "the lease may go on behind clause 3"),
             ([f"1.1 Use. {LONG}", f"1.2 Rent. {LONG}", f"1.2 Rent. {LONG}", f"1.3 Term. {LONG}"], "1.2 stands twice"),
