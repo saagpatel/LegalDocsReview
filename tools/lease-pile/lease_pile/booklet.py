@@ -162,6 +162,8 @@ def _entry(pile: Pile, demand: Demand) -> Entry:
 def _in_two_senses(entry: Entry, heading: str) -> bool:
     """Whether the words of the label stand in the clause more than once, in sentences that differ."""
     quote = entry.demand.quote
+    if quote.strip(" .;") == entry.quote.strip(" .;"):
+        return False
     places = (found.start() for found in re.finditer(re.escape(quote), entry.clause))
     return len({entry.clause[slice(*whole_sentences(entry.clause, heading, at, at + len(quote)))] for at in places}) > 1
 
@@ -238,7 +240,7 @@ a:focus-visible, summary:focus-visible { outline: 3px solid var(--rule); outline
 @media print {
   :root { color-scheme: light; --paper: #fff; --ink: #000; --soft: #444; --rule: #888; --note: #fff; --line: #888; }
   .made-up { border: 1px solid; }
-  details { display: none; }
+  details, .screen { display: none; }
   .paper { display: block; }
   li { break-inside: avoid; margin-bottom: 1.75rem; }
   ol { margin: 2rem 0; }
@@ -294,13 +296,13 @@ def page(entries: list[Entry], leases: int, demands: int, today: date, left_out:
 {f'<p class="made-up">{MADE_UP}</p>' if fake else ""}
 <p>{said} from {where}. Among {demands} different demands, each of these was found in one lease only.{left}</p>
 <p><strong>Rare in this pile only. Not legal advice.</strong></p>
-<p>The label under each clause was written by a person or a program and can be wrong. Only the words in quotation style come from the lease.</p>
+<p>The label under each clause was written by a person or a program and can be wrong. It is not part of the lease.</p>
 <p class="soft">Names of companies were looked for, and clauses with one were left out. One can still slip through.</p>
 <p class="paper">On paper only the quotes are shown. Read each whole clause in the lease before you rely on a quote.</p>
 <ol>
 {chr(10).join(items)}
 </ol>
-<p class="soft">The large text, and the whole clause that opens below it, are word for word from the lease. Read the whole clause: what stands around a sentence can change what it means, and so can another clause of the lease.</p>
+<p class="soft">The large text is word for word from the lease.<span class="screen"> So is the whole clause that opens below it.</span> Read the whole clause: what stands around a sentence can change what it means, and so can another clause of the lease.</p>
 <p class="soft">Counted on {today:%B} {today.day}, {today.year}.</p>
 </main>
 </body>

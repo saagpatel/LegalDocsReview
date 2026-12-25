@@ -93,10 +93,18 @@ def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
     return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1]
 
 
+def _places(words: str, text: str) -> list[int]:
+    """Where whole words stand in a text, letter for letter."""
+    return [found.start() for found in re.finditer(rf"(?<!\w){re.escape(words)}(?!\w)", text)]
+
+
 def _find(words: str, text: str) -> int:
-    """Where whole words stand in a text, letter for letter, or -1."""
-    found = re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text)
-    return found.start() if found else -1
+    return next(iter(_places(words, text)), -1)
+
+
+def _around(cut: list[tuple[int, int]], text: str, at: int, size: int) -> tuple[str, ...]:
+    """The sentences that so many letters touch from there on."""
+    return tuple(text[a:b] for a, b in cut if a < at + size and at < b)
 
 
 def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> Demand:
@@ -119,9 +127,12 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
     at = _find(quote, clause.text) if quote.strip() == quote and quote else -1
     if at < 0:
         raise ValueError("the quote is not word for word in this clause")
-    every = [found.start() for found in re.finditer(rf"(?<!\w){re.escape(quote)}(?!\w)", clause.text)]
     cut = sentences(clause.text, clause.heading)
-    if len({tuple(clause.text[a:b] for a, b in cut if a < one + len(quote) and one < b) for one in every}) > 1:
+    whole = [a for a, b in cut if clause.text.startswith(quote, a) and not clause.text[a + len(quote) : b].strip(" .;")]
+    if whole:
+        # "Landlord may end this Lease." means that sentence, also when a longer one holds the same words.
+        at = whole[0]
+    elif len({_around(cut, clause.text, one, len(quote)) for one in _places(quote, clause.text)}) > 1:
         raise ValueError("these words stand in more than one sentence of the clause: quote more of the one that is meant")
     touched = [(a, b) for a, b in cut if a < at + len(quote) and at < b]
     if len(touched) > 1:
@@ -184,19 +195,23 @@ def read(lines: list[str], pile: Pile) -> Labels:
 
 def _leave_open(out: Labels, clauses: dict[tuple[str, str], _Clause]) -> None:
     """Lists what no label quotes, down to a rest of a few words, and sentences that seem to hold more than was named."""
-    quotes: dict[tuple[int, str], list[tuple[str, bool]]] = defaultdict(list)
+    quotes: dict[tuple[int, str], list[Demand]] = defaultdict(list)
     for demand in out.demands:
-        quotes[demand.lease, demand.clause].append((demand.quote, demand.what != NO_DEMAND))
+        quotes[demand.lease, demand.clause].append(demand)
     for (url, number), clause in clauses.items():
         quoted = [False] * len(clause.text)
         labels: list[tuple[int, int]] = []
-        for quote, demands in quotes[clause.lease, number]:
-            # The same sentence can stand in a clause twice. One label is enough for both.
-            for found in re.finditer(re.escape(quote), clause.text):
-                quoted[found.start() : found.end()] = [True] * len(quote)
-                labels += [found.span()] if demands else []
+        cut = sentences(clause.text, clause.heading)
+        for demand in quotes[clause.lease, number]:
+            size = len(demand.quote)
+            meant = _around(cut, clause.text, demand.start - clause.start, size)
+            # The same sentence can stand in a clause twice. One label is enough for both, but not for a longer one that holds its words.
+            for at in _places(demand.quote, clause.text):
+                if _around(cut, clause.text, at, size) == meant:
+                    quoted[at : at + size] = [True] * size
+                    labels += [(at, at + size)] if demand.what != NO_DEMAND else []
         left, many = [], []
-        for a, b in sentences(clause.text, clause.heading):
+        for a, b in cut:
             bare = "".join("\0" if quoted[at] else clause.text[at] for at in range(a, b))
             rest = [one.strip() for one in bare.split("\0") if len(one.split()) > FEW_WORDS]
             if "\0" not in bare:
