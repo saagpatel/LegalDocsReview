@@ -347,7 +347,10 @@ it("says that a stored copy stays when another document uses it", async () => {
   );
 });
 
-it("never lets a question about one document delete another", async () => {
+it.each([
+  ["is open", false],
+  ["still waits for an answer", true],
+])("a question that %s when the page moves on is dropped", async (_, late) => {
   // An upload is running, an older document is open and its question is asked. Then the upload ends
   // and moves the page to the new document.
   const old = { ...doc, id: "old", filename: "old.pdf" };
@@ -360,33 +363,27 @@ it("never lets a question about one document delete another", async () => {
     get_document: ({ documentId }: { documentId: string }) =>
       documentId === "old" ? old : fresh,
   });
-  const follow = async (name: string | RegExp) =>
-    fireEvent.click(await screen.findByRole("link", { name }));
   await uploadFile();
-  await follow("Dashboard");
-  await follow(/old\.pdf/);
-  await press("Delete");
-  const question = await screen.findByRole("alertdialog");
-  expect(question).toHaveAccessibleName("Delete “old.pdf”?");
+  fireEvent.click(screen.getByRole("link", { name: "Dashboard" }));
+  fireEvent.click(await screen.findByRole("link", { name: /old\.pdf/ }));
+  const button = await screen.findByRole("button", { name: "Delete" });
+  const usualReply = invoke.getMockImplementation()!;
+  if (late)
+    invoke.mockImplementation((command: string, args: unknown) =>
+      command === "list_documents"
+        ? new Promise((done) => (list = done))
+        : usualReply(command, args),
+    );
+  fireEvent.click(button);
+  if (!late)
+    expect(await screen.findByRole("alertdialog")).toHaveAccessibleName(
+      "Delete “old.pdf”?",
+    );
 
   finish(fresh);
   await screen.findByRole("heading", { name: "new.pdf" });
-  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
-
-  // The same, with the answer that the question waits for coming late.
-  await follow("Dashboard");
-  await follow(/old\.pdf/);
-  const button = await screen.findByRole("button", { name: "Delete" });
-  const usualReply = invoke.getMockImplementation()!;
-  invoke.mockImplementation((command: string, args: unknown) =>
-    command === "list_documents"
-      ? new Promise((done) => (list = done))
-      : usualReply(command, args),
-  );
-  fireEvent.click(button);
-  await follow("Settings");
   list([old]);
-  await screen.findByLabelText("Ollama URL");
+  await new Promise((done) => setTimeout(done, 50));
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   expect(invoke).not.toHaveBeenCalledWith("delete_document", expect.anything());
 });
