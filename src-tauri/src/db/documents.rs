@@ -155,15 +155,6 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
-/// Deletes a document so that its text is overwritten too. Returns what the person has to know if that
-/// has to wait.
-pub fn delete_for_good(conn: &Connection, id: &str) -> AppResult<Option<String>> {
-    let tx = conn.unchecked_transaction()?;
-    delete(&tx, id)?;
-    tx.commit()?;
-    Ok(super::wipe_deleted(conn))
-}
-
 /// Deletes a document with everything read from it. Foreign keys take most of it along. A
 /// comparison quotes both of its documents, so it goes with either one.
 /// Call it inside a transaction.

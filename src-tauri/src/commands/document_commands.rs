@@ -2,7 +2,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use tauri::{Manager, State};
 
-use crate::db::Database;
+use crate::db::{wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
@@ -118,16 +118,19 @@ pub async fn delete_document(
     delete_with_its_pdf(&db, &document_id)
 }
 
-/// The database comes first: when its delete fails, the document is still there with its PDF. Returns
-/// what the person has to know when something stays.
+/// The database comes first: when its delete fails, the document is still there with its PDF. Cleaning up
+/// comes last, because it can take many seconds. Returns what the person has to know when something stays.
 fn delete_with_its_pdf(db: &Database, document_id: &str) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     let doc = documents::get_by_id(&conn, document_id)?;
-    let text = documents::delete_for_good(&conn, document_id)?;
+    let tx = conn.unchecked_transaction()?;
+    documents::delete(&tx, document_id)?;
+    tx.commit()?;
     let pdf = match std::fs::remove_file(&doc.stored_path) {
         Err(e) if e.kind() != ErrorKind::NotFound => Some(format!("Its PDF could not be removed: {} ({e}).", doc.stored_path)),
         _ => None,
     };
+    let text = wipe_deleted(&conn);
     let notes: Vec<_> = [pdf, text].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))
 }
@@ -144,6 +147,7 @@ mod tests {
     use crate::db::documents::CreateDocument;
     use crate::documents::compute_file_hash;
     use crate::testsupport::pdfgen::{build_pdf, build_pdf_compact};
+    use std::time::Duration;
 
     fn lines(p: &str, n: usize) -> Vec<String> {
         (0..n).map(|i| format!("{p} line {i}")).collect()
@@ -318,6 +322,35 @@ mod tests {
         sql("DROP TRIGGER no;");
         delete_with_its_pdf(&db, &id).unwrap();
         assert!(!path.exists() && documents::get_by_id(&db.conn.lock().unwrap(), &id).is_err());
+    }
+
+    #[test]
+    fn the_pdf_is_gone_before_the_database_is_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, database) = (dir.path().join("c.pdf"), dir.path().join("app.db"));
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::new(&database).unwrap();
+        let id = add_document(&db, &path);
+        tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap();
+        db.conn.lock().unwrap().busy_timeout(Duration::from_secs(60)).unwrap();
+        // Cleaning up waits for this reader.
+        let other = rusqlite::Connection::open(&database).unwrap();
+        other.execute_batch("BEGIN; SELECT COUNT(*) FROM documents;").unwrap();
+        std::thread::scope(|scope| {
+            let delete = scope.spawn(|| delete_with_its_pdf(&db, &id));
+            let started = std::time::Instant::now();
+            while path.exists() && started.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (is_gone, is_done) = (!path.exists(), delete.is_finished());
+            other.execute_batch("COMMIT").unwrap();
+            assert_eq!(delete.join().unwrap().unwrap(), None);
+            assert!(is_gone && !is_done);
+        });
+        for file in ["app.db", "app.db-wal"] {
+            let content = std::fs::read(dir.path().join(file)).unwrap();
+            assert!(!content.windows(8).any(|w| w == b"A line 1"), "{file}");
+        }
     }
 
     #[test]

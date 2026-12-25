@@ -138,6 +138,11 @@ mod tests {
         id
     }
 
+    fn delete(conn: &Connection, id: &str) -> Option<String> {
+        documents::delete(conn, id).unwrap();
+        wipe_deleted(conn)
+    }
+
     #[test]
     fn the_text_of_a_deleted_document_or_template_is_in_no_file_of_the_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -150,7 +155,7 @@ mod tests {
         for words in ["secret rent", "secret standard", "another rent"] {
             assert_eq!(files_with(dir.path(), words), ["app.db"], "{words}");
         }
-        assert_eq!(documents::delete_for_good(&conn, &gone).unwrap(), None);
+        assert_eq!(delete(&conn, &gone), None);
         assert!(files_with(dir.path(), "secret rent").is_empty());
         assert_eq!(templates::delete_for_good(&conn, &template.id).unwrap(), None);
         assert!(files_with(dir.path(), "secret standard").is_empty());
@@ -169,7 +174,7 @@ mod tests {
         conn.execute_batch("PRAGMA secure_delete=ON;").unwrap();
         assert!(empty_log(&conn).unwrap());
         assert_eq!(files_with(dir.path(), "secret rent"), ["app.db"]);
-        assert_eq!(documents::delete_for_good(&conn, &second).unwrap(), None);
+        assert_eq!(delete(&conn, &second), None);
         assert!(files_with(dir.path(), "secret rent").is_empty());
     }
 
@@ -212,12 +217,12 @@ mod tests {
         let [first, second] = ["secret rent", "another rent"].map(|words| document(&conn, words));
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN; SELECT COUNT(*) FROM documents;").unwrap();
-        let note = documents::delete_for_good(&conn, &first).unwrap().unwrap();
+        let note = delete(&conn, &first).unwrap();
         assert!(note.contains("another program"), "{note}");
         assert!(documents::get_by_id(&conn, &first).is_err());
         assert!(!files_with(dir.path(), "secret rent").is_empty());
         other.execute_batch("COMMIT").unwrap();
-        assert_eq!(documents::delete_for_good(&conn, &second).unwrap(), None);
+        assert_eq!(delete(&conn, &second), None);
         assert!(files_with(dir.path(), "secret rent").is_empty());
     }
 }
