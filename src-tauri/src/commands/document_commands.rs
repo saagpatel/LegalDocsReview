@@ -4,6 +4,7 @@ use std::path::Path;
 use rusqlite::{Transaction, TransactionBehavior};
 use tauri::{Manager, State};
 
+use crate::data_folder::DataFolder;
 use crate::db::{is_in_place, wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
@@ -138,13 +139,27 @@ fn delete_while(db: &Database, document_id: &str, between: impl FnOnce()) -> App
     documents::delete(&tx, document_id)?;
     tx.commit()?;
     between();
-    let pdf = match db.folder().remove("documents", Path::new(&doc.stored_path)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Some(format!("Its PDF could not be removed: {} ({e}).", doc.stored_path)),
+    let stored = Path::new(&doc.stored_path);
+    let pdf = match db.folder().remove("documents", stored) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Some(why_not_removed(db.folder(), stored, &e)),
         _ => None,
     };
     let text = wipe_deleted(&conn);
     let notes: Vec<_> = [pdf, text].into_iter().flatten().collect();
     Ok((!notes.is_empty()).then(|| notes.join(" ")))
+}
+
+/// The stored path can be an old one of this data folder. So this also says when a file of that name is in
+/// the folder as it is now.
+fn why_not_removed(folder: &DataFolder, stored: &Path, error: &std::io::Error) -> String {
+    let mut says = match std::fs::symlink_metadata(stored) {
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => format!("Its PDF was not there: {}.", stored.display()),
+        _ => format!("Its PDF could not be removed: {} ({error}).", stored.display()),
+    };
+    if let Some(here) = folder.with_same_name("documents", stored) {
+        says += &format!(" A PDF of that name is still in {}.", here.display());
+    }
+    says
 }
 
 #[tauri::command]
@@ -427,9 +442,40 @@ mod tests {
         drop(db);
         std::fs::rename(&old, &new).unwrap();
         let db = crate::only_one::open(&new).unwrap();
+        let here = new.canonicalize().unwrap().join("documents");
         let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
-        assert!(note.contains(&doc.stored_path) && note.contains("not one that this app gives"), "{note}");
-        assert!(new.join("documents").join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+        assert_eq!(note, format!("Its PDF was not there: {}. A PDF of that name is still in {}.", doc.stored_path, here.display()));
+        assert!(here.join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_message_says_what_is_at_the_stored_path_and_in_the_own_folder() {
+        for (is_stored, own) in [(false, "file"), (false, "link"), (false, ""), (true, "file"), (true, "")] {
+            let dir = tempfile::tempdir().unwrap();
+            let (db, doc) = installation(&dir.path().join("data"));
+            let other = dir.path().join("lease.pdf");
+            let here = dir.path().canonicalize().unwrap().join("data/documents");
+            if is_stored {
+                std::fs::write(&other, "").unwrap();
+            }
+            match own {
+                "file" => std::fs::write(here.join("lease.pdf"), "").unwrap(),
+                "link" => std::os::unix::fs::symlink(&doc.stored_path, here.join("lease.pdf")).unwrap(),
+                _ => {}
+            }
+            let stored = other.to_str().unwrap();
+            db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = ?1", [stored]).unwrap();
+            let mut says = match is_stored {
+                true => format!("Its PDF could not be removed: {stored} (the path is not one that this app gives its files)."),
+                false => format!("Its PDF was not there: {stored}."),
+            };
+            if own == "file" {
+                says += &format!(" A PDF of that name is still in {}.", here.display());
+            }
+            assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap(), Some(says));
+            assert_eq!((other.exists(), here.join("lease.pdf").exists()), (is_stored, !own.is_empty()));
+        }
     }
 
     /// Most of them name the very same file to a `Path`, and some of them to the disk too.
@@ -455,7 +501,7 @@ mod tests {
             let note = delete_with_its_pdf(&db, &doc.id).unwrap();
             let is_exact = stored == doc.stored_path;
             assert_eq!(Path::new(&doc.stored_path).exists(), !is_exact, "{stored}");
-            assert_eq!(note.is_some_and(|note| note.contains(&format!("{stored} (the path is not one"))), !is_exact, "{stored}");
+            assert_eq!(note.is_some_and(|note| note.contains(&stored) && note.contains("A PDF of that name is still in")), !is_exact, "{stored}");
         }
         let dir = tempfile::tempdir().unwrap();
         let (db, _) = installation(&dir.path().join("data"));
