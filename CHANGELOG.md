@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another that was uploaded since
 - An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version
 - The same contract is analyzed only once at a time, so an older run no longer replaces a newer result
+- A part of a contract counts as read only when the model named a clause in it; an answer such as "Not specified" is none. A clause that may have been cut in two between two parts is told
+- An older result in which a part of the reading had failed, or that named no clause at all, no longer says that the whole contract was read
 
 ## [0.1.0] - 2026-02-17
 

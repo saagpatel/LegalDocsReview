@@ -362,7 +362,8 @@ mod tests {
         let doc = insert_doc(&conn);
         documents::update_text(&conn, &doc, "A short lease.", 1).unwrap();
         let data = serde_json::json!({
-            "parties": [], "effective_date": null, "termination_date": null, "clauses": [],
+            "parties": [], "effective_date": null, "termination_date": null,
+            "clauses": [{"clause_type": "other", "title": "Lease", "text": "A short lease.", "section_reference": null, "importance": "low"}],
             "contract_type": "lease", "raw_json": "", "coverage": coverage,
         });
         let ext = extractions::insert(
@@ -469,7 +470,7 @@ mod tests {
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
         assert!(flags.iter().all(|f| !f.description.ends_with(risk_rules::UNCHECKED_NOTE)));
-        assert!(flags.len() > 3, "the lease has no clauses, so the rule flags are added: {}", flags.len());
+        assert!(flags.len() > 3, "the lease names one clause of no known type, so the rule flags are added: {}", flags.len());
         assert_eq!(ra.summary.as_deref(), Some("Looks ordinary."));
     }
 
