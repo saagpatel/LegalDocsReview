@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Laptop, Send } from "lucide-react";
 import outbound from "@/lib/outbound.json";
 import { describePrivacy } from "@/lib/privacy";
@@ -40,12 +40,16 @@ function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
     : unsaved
       ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
       : `In use now: ${now.toShort}.`;
-  // Spoken once the typing stops, not after every letter.
+  // Spoken once the typing stops, not after every letter. The start of a save and how
+  // it ended are spoken at once.
   const [spoken, setSpoken] = useState(sentence);
+  const wasSaving = useRef(saving);
   useEffect(() => {
-    const wait = setTimeout(() => setSpoken(sentence), 1000);
+    const atOnce = saving || wasSaving.current;
+    wasSaving.current = saving;
+    const wait = setTimeout(() => setSpoken(sentence), atOnce ? 0 : 1000);
     return () => clearTimeout(wait);
-  }, [sentence]);
+  }, [sentence, saving]);
 
   return (
     <section

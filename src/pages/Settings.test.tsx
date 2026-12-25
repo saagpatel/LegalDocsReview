@@ -71,7 +71,7 @@ it("puts what applies now first until the choice is saved", async () => {
   expect(within(await box()).getByRole("status")).toBe(status);
   expect(await box()).not.toHaveClass("bg-amber-50");
   expect(await box()).toHaveTextContent(
-    /while that runs, the app stops at once.*already sent or is on its way cannot be taken back/,
+    /If you save another provider, address or model while that runs, the app stops at once.*Until the change is saved, it can go on sending there.*already sent or is on its way cannot be taken back/,
   );
   expect(stored.provider).toBe("ollama");
 });
