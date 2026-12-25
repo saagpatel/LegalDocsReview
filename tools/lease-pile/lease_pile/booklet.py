@@ -4,19 +4,34 @@ import html
 import re
 from dataclasses import dataclass
 from datetime import date
+from hashlib import sha256
 
 from .count import Group
-from .labels import Demand, sentences
+from .labels import Demand, body
 from .store import Pile, made_up
 
 WANT = 12
 LONGEST = 700
 """A longer quote is no longer a single clause that one reads for fun."""
-COMPANY = re.compile(r"\b(Inc|LLC|L\.L\.C|Corp|Corporation|Incorporated|Ltd|Limited|LLP|L\.?P|N\.A|Co|Company|Holdings|Partners|Partnership|Properties|Associates|Trust|Bank)\b")
-PARTY = re.compile(r"\b(?:between|among|and|by)\s+([A-Z][^,;(\"“\n]{1,80})")
-NO_NAME = frozenset(
-    "Landlord Tenant Lessor Lessee Lease Agreement Office Building Premises This The State County City First Second Base Rent Term Section Article Date".split()
+ENDINGS = "Inc|LLC|L\\.L\\.C|Corp|Corporation|Incorporated|Ltd|Limited|LLP|L\\.?P|N\\.A|Co|Company|Holdings|Partners|Partnership|Properties|Associates|Trust|Bank"
+COMPANY = re.compile(rf"\b({ENDINGS}|{ENDINGS.upper()})\b|\b(inc|llc|corp|ltd|llp)\b")
+PARTY = re.compile(
+    r"\b(?:[Bb]etween|BETWEEN|[Aa]mong|AMONG|[Aa]nd|AND|[Bb]y|BY)\s+([A-Z][^,;(\"“\n]{1,80})"
+    r"|^\W*(?:\d+[.)]\s*)?(?:[Ll]andlord|LANDLORD|[Tt]enant|TENANT|[Ll]essor|LESSOR|[Ll]essee|LESSEE)\s*:\s*([^,;(\"“\n]{2,80})",
+    re.MULTILINE,
 )
+COMMON_WORDS = frozenset(
+    "landlord tenant lessor lessee lease agreement office building premises this the state county city term section article date rent base basic information "
+    "one two three four five first second third park tower towers street avenue road plaza center centre square place north south east west main new and for "
+    "its successors assigns group services limited llc inc corp ltd llp company corporation holdings partners partnership properties associates trust bank".split()
+)
+"""Words in the name of a party that also stand in many a sentence that names nobody."""
+STOP = re.compile(r"[.?!][\"”’')\]]*(?=\s+[A-Z0-9(\"“‘\[]|\s*$|\s*\n)")
+NO_STOP = re.compile(r"\b(Nos?|Mrs?|Ms|Dr|St|Ave|Blvd|Secs?|Arts?|Inc|Co|Corp|Ltd|vs|approx|sq|ft|[A-Z]|[ap]\.m|e\.g|i\.e)$")
+"""What stands in front of a full stop that may not end the sentence: abbreviations, and letters as in U.S."""
+ITEM = re.compile(r"\(?(\d{1,2}|[a-z]|[ivx]{1,4}|[A-Z])[.)]\s")
+TURNS = re.compile(r"(provided|however|notwithstanding|except|unless|but|otherwise)\b|(this|the) (foregoing|preceding|previous|prior|last|clause|section|sentence|rule)\b", re.IGNORECASE)
+"""How a sentence begins that can take back the one in front of it."""
 
 
 @dataclass(frozen=True)
@@ -25,23 +40,52 @@ class Entry:
     quote: str
     """The whole sentences around the words of the label."""
     url: str
+    before: bool = False
+    after: bool = False
+    """Whether the clause says more in front of the quote, and behind it."""
 
 
-def names_a_company(quote: str, lease: str) -> bool:
-    """Whether a quote names somebody. Companies appear only through the link to the filing."""
-    if COMPANY.search(quote):
+def fingerprint(demands: list[Demand]) -> str:
+    """Stands for a list of demands: another key or another quote in it, and the fingerprint is another one."""
+    return sha256("\n".join(sorted({f"{demand.key} | {demand.quote}" for demand in demands})).encode()).hexdigest()[:16]
+
+
+def names_a_company(quote: str, lease: str, summary: str = "") -> bool:
+    """Whether a quote, or the short line above it, names somebody. Companies appear only through the link to the filing."""
+    said = f"{quote} | {summary}"
+    if COMPANY.search(said):
         return True
-    parties = PARTY.findall(lease[:3000])
-    names = {word for party in parties for word in re.findall(r"\b[A-Z][\w&'-]{2,}", party)} - NO_NAME
-    return any(re.search(rf"\b{re.escape(name)}\b", quote, re.IGNORECASE) for name in names)
+    for party in (one or other for one, other in PARTY.findall(lease[:3000])):
+        words = [word for word in re.findall(r"[\w&'’-]{2,}", party) if word[0].isupper() or word[0].isdigit()]
+        whole = r"\W+".join(map(re.escape, words))
+        if len(words) > 1 and re.search(rf"\b{whole}\b", said, re.IGNORECASE):
+            return True
+        for word in words:
+            # In a quote "HP" is a name and "hp" is none. In the summary all letters are small.
+            flags = re.IGNORECASE if len(word) > 3 else re.NOFLAG
+            if word.lower() not in COMMON_WORDS and (re.search(rf"\b{re.escape(word)}\b", quote, flags) or word.lower() in re.findall(r"[\w&'’-]+", summary)):
+                return True
+    return False
 
 
-def _whole(demand: Demand, clause: str, heading: str, at: int) -> tuple[int, str]:
-    """The sentences that a label touches: where they begin in the clause, and their words."""
-    end = at + len(demand.quote)
-    touched = [(a, b) for a, b in sentences(clause, heading) if a < end and at < b] or [(at, end)]
-    start, stop = min(at, touched[0][0]), max(end, touched[-1][1])
-    return start, clause[start:stop]
+def whole_sentences(clause: str, heading: str, at: int, end: int) -> tuple[int, int]:
+    """Where the sentences around a label begin and end, so that nothing is missing that turns their sense.
+
+    Here a sentence ends only at a full stop, not at a semicolon or a line. A point of a list takes the words that
+    lead into the list with it, and a sentence takes the next one with it when that begins like "However".
+    """
+    first = body(clause, heading)
+    stops = [m.end() for m in STOP.finditer(clause, first) if not NO_STOP.search(clause[: m.start()])]
+    starts = [first, *stops]
+    pick = max(n for n, one in enumerate(starts) if one <= at)
+    while pick and ITEM.match(clause[starts[pick] :].lstrip()):
+        pick -= 1
+    ends = [one for one in stops if one >= end] or [len(clause)]
+    last = 0
+    while last + 1 < len(ends) and TURNS.match(clause[ends[last] :].lstrip()):
+        last += 1
+    start = starts[pick]
+    return start + len(clause[start:]) - len(clause[start:].lstrip()), len(clause[: ends[last]].rstrip())
 
 
 def choose(groups: list[Group], pile: Pile, want: int = WANT) -> tuple[list[Entry], list[tuple[Group, str]]]:
@@ -61,18 +105,22 @@ def choose(groups: list[Group], pile: Pile, want: int = WANT) -> tuple[list[Entr
             continue
         url, status, lease = pile.db.execute("SELECT url, status, text FROM leases WHERE id = ?", (demand.lease,)).fetchone()
         begin, clause, heading = pile.db.execute("SELECT start, text, heading FROM clauses WHERE lease = ? AND number = ?", (demand.lease, demand.clause)).fetchone()
-        start, quote = _whole(demand, clause, heading, demand.start - begin)
+        at = demand.start - begin
+        start, stop = whole_sentences(clause, heading, at, at + len(demand.quote))
+        quote = clause[start:stop]
         # Checked once more against the lease itself, right before it is printed.
         if status != "kept" or lease[begin + start : begin + start + len(quote)] != quote or demand.quote not in quote:
             raise ValueError(f"a quote is not in its lease: {demand.quote[:80]!r}")
         if len(quote) > LONGEST:
             left.append((group, "too long for the page"))
-        elif names_a_company(quote, lease):
+        elif quote[:1].islower() and not ITEM.match(quote):
+            left.append((group, "begins in the middle of a sentence"))
+        elif names_a_company(quote, lease, demand.what):
             left.append((group, "names a company"))
         elif any(entry.url == url and entry.quote == quote for entry in entries):
             left.append((group, "stands in a sentence that is already there"))
         else:
-            entries.append(Entry(demand, quote, url))
+            entries.append(Entry(demand, quote, url, bool(clause[body(clause, heading) : start].strip()), bool(clause[stop:].strip())))
     return entries, left
 
 
@@ -113,19 +161,22 @@ def _heading(demand: Demand) -> str:
     return f"{who}: {demand.what}" if demand.duty == "states" else f"{who} {demand.duty} {demand.what}"
 
 
-def page(entries: list[Entry], leases: int, demands: int, today: date, left_out: int = 0) -> str:
+def page(entries: list[Entry], leases: int, demands: int, today: date, left_out: dict[str, int] | None = None) -> str:
     fake = any(made_up(entry.url) for entry in entries)
     items = []
     for number, entry in enumerate(entries, 1):
         link = f"Made-up lease for number {number} (the link leads nowhere)" if made_up(entry.url) else f"Read number {number} in the filing"
+        around = " and ".join(word for word, there in (("before", entry.before), ("after", entry.after)) if there)
+        more = f'<p class="soft">The clause says more {around} this.</p>\n' if around else ""
         items.append(
             f'<li><span class="number" aria-hidden="true">{number}</span><h2>{html.escape(_heading(entry.demand))}</h2>\n'
-            f"<blockquote>{html.escape(entry.quote)}</blockquote>\n"
+            f"<blockquote>{html.escape(entry.quote)}</blockquote>\n{more}"
             f'<a href="{html.escape(entry.url)}" rel="noreferrer">{link}</a></li>'
         )
     said = f"{len(entries)} clauses" if len(entries) != 1 else "1 clause"
     where = f"{leases} made-up office leases" if fake else f"{leases} office leases that companies filed in public"
-    left = f" {left_out} more leases did not count, because something in them did not add up." if left_out else ""
+    reasons = [f"{number} {reason}" for reason, number in (left_out or {}).items() if number]
+    left = f" Other leases did not count: {', '.join(reasons)}." if reasons else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -144,7 +195,7 @@ def page(entries: list[Entry], leases: int, demands: int, today: date, left_out:
 <ol>
 {chr(10).join(items)}
 </ol>
-<p class="soft">The large text is word for word from the lease. The short line above it is a summary and not part of the lease.</p>
+<p class="soft">The large text is word for word from the lease. The short line above it is a summary and not part of the lease. Read what stands before and after it in the lease: it can change what a sentence means.</p>
 <p class="soft">Counted on {today:%B} {today.day}, {today.year}.</p>
 </main>
 </body>

@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Any
 
 from . import labels as reading
-from .booklet import choose, page
+from .booklet import choose, fingerprint, page
 from .clean import decode
 from .count import NEIGHBORS, Group, contradictions, count
 from .store import Pile, made_up
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+OWN_FILES = {"links.tsv", "decisions.tsv", "labels.jsonl", "pile.sqlite", "rarity.json", "booklet.html"}
+OWN_FILES |= {"to-label.jsonl", "to-compare.jsonl", "to-check.jsonl", "to-search.json"}
+"""What the commands read, write and delete. No saved page may have such a name."""
 WANT, MOST = 20, 200
 """Fewer clean leases than this from so many candidates: this way of finding leases does not work."""
 
@@ -27,8 +30,8 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
         if not line.strip():
             continue
         name, _, url = line.partition("\t")
-        if not name or not url.strip() or Path(name).name != name or name in {".", ".."} or (folder / name).is_symlink():
-            raise ValueError(f"line {at} of links.tsv is not a file name in this folder, a tab and a link")
+        if not name or not url.strip() or Path(name).name != name or name in {".", ".."} or (folder / name).is_symlink() or name.lower() in OWN_FILES:
+            raise ValueError(f"line {at} of links.tsv is not the name of a saved page in this folder, a tab and a link")
         pages.append((folder / name, url.strip()))
     if len({made_up(url) for _, url in pages}) > 1:
         raise ValueError("made-up leases and real ones do not go into one pile")
@@ -155,14 +158,15 @@ def booklet(folder: Path) -> int:
     if not entries:
         print("No booklet: no single demand is called odd.")
         return 1
-    # A longer list than the one that was read can hold a twin that nobody has seen.
-    unsure = [{"alone": entry.demand.key, "of": len(groups), "says": entry.quote} for entry in entries if labels.alone.get(entry.demand.key, 0) < len(groups)]
+    # Another list than the one that was read can hold a twin that nobody has seen.
+    read_list = fingerprint(labels.demands)
+    unsure = [{"alone": one.demand.key, "list": read_list, "says": one.quote} for one in entries if labels.alone.get(one.demand.key) != read_list]
     if unsure:
         every = [{"key": group.keys[0], "says": group.demands[0].quote[:200]} for group in groups]
         search.write_text(json.dumps({"search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"No booklet yet: look for a twin of {len(unsure)} clauses among all {len(groups)} demands. See to-search.json")
         return 1
-    path.write_text(page(entries, pile.count("kept"), len(groups), date.today(), pile.count("doubtful")), encoding="utf-8")
+    path.write_text(page(entries, pile.count("kept"), len(groups), date.today(), pile.left_out()), encoding="utf-8")
     print(f"{len(entries)} clauses in {path}")
     return 0
 

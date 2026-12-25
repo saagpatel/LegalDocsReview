@@ -138,12 +138,18 @@ questions.
 "Single" only means that no twin was found nearby. So before anything is printed, somebody has to
 look for a twin of each of the twelve in the whole list of demands. The command writes both into
 `data/to-search.json`. For a clause without a twin, add its line to `labels.jsonl`, such as
-`{"alone": "tenant must: ...", "of": 412}`; for one with a twin, add a `same` line. The number is
-the length of the list that was read. When the list grows, the search has to be done again.
+`{"alone": "tenant must: ...", "list": "..."}` as it stands there; for one with a twin, add a `same`
+line. `list` is the fingerprint of the list that was read. When a demand or a quote in it changes,
+the search has to be done again.
+
+Each quote is widened, so that less is missing that could turn its sense: to the full stop, back to
+the words that lead into a list, and on to a next sentence that begins like "However". The page says
+where the clause goes on. Still read what stands around it in the lease.
 
 A clause that seems to name a company is left out, because companies appear only through the
-link. That check knows the parties named at the top of the lease and endings such as "Inc.", so
-read the quotes before you show the page to anybody. The page loads nothing from outside.
+link. That check knows the parties named at the top of the lease and endings such as "Inc.". It
+knows no other names, and it also drops some clauses that name nobody. So read the quotes before
+you show the page to anybody. The page loads nothing from outside.
 
 To see it with twelve made-up clauses, marked as made up on the page:
 

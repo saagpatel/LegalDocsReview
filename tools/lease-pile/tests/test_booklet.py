@@ -8,14 +8,15 @@ import re
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date
 from html.parser import HTMLParser
 from pathlib import Path
 
 from lease_pile import __main__ as tool
-from lease_pile.booklet import MADE_UP, choose, names_a_company, page
+from lease_pile.booklet import MADE_UP, choose, fingerprint, names_a_company, page
 from lease_pile.count import count
-from lease_pile.labels import read
+from lease_pile.labels import Demand, read
 from lease_pile.store import Pile
 from tests import planted, sample
 
@@ -96,6 +97,7 @@ class Booklet(unittest.TestCase):
             self.assertEqual(odd_pile(seed), "", seed)
 
     def test_twelve_made_up_clauses_from_the_first_page_to_the_booklet(self) -> None:
+        dice = random.Random(1)
         with tempfile.TemporaryDirectory() as name, contextlib.redirect_stdout(io.StringIO()):
             folder = Path(name) / "sample"
             self.assertEqual(sample.make(folder), 0)
@@ -103,13 +105,21 @@ class Booklet(unittest.TestCase):
             with contextlib.closing(Pile(folder / "pile.sqlite").db) as db:
                 leases = dict(db.execute("SELECT url, text FROM leases"))
             said = (folder / "labels.jsonl").read_text(encoding="utf-8")
-            for old, new in ((said, said[: said.rindex('{"alone"')]), ('"of": 53', '"of": 52'), ('"of": 53', '"of": "53"')):
+            read_list = json.loads(said.splitlines()[-1])["list"]
+            for old, new in (
+                (said, said[: said.rindex('{"alone"')]), (read_list, "0" * 16), (read_list, ""), ("keep the interior in repair", "mend the inside"),
+                (said, said + "{}\n"), (said, said + json.dumps({"alone": "tenant must: fly away", "list": read_list})), ('"list"', '"of"'),
+            ):  # fmt: skip
                 (folder / "labels.jsonl").write_text(said.replace(old, new), encoding="utf-8")
-                self.assertEqual(tool.booklet(folder), 1, "no page while one clause was not searched for in the whole list")
-                self.assertFalse((folder / "booklet.html").exists())
-            (folder / "labels.jsonl").write_text(said + "{}\n", encoding="utf-8")
-            self.assertEqual(tool.booklet(folder), 1, "no page from counts that are not final")
-            self.assertFalse((folder / "booklet.html").exists(), "and no older page that would pass for it")
+                self.assertEqual(tool.booklet(folder), 1, f"no page after {old[-40:]!r} became {new[-60:]!r}")
+                self.assertFalse((folder / "booklet.html").exists(), "and no older page that would pass for it")
+            (folder / "labels.jsonl").write_text(said, encoding="utf-8")
+            with contextlib.closing(Pile(folder / "pile.sqlite").db) as db, db:
+                for status, reason in (("doubtful", "x"), ("doubtful", "x"), ("refused", "nearly the same as lease 1"), ("refused", "dropped by hand"), ("refused", "too short")):
+                    db.execute("INSERT INTO leases (url, title, text, status, reason) VALUES (?, '', '', ?, ?)", (f"https://more.test/{dice.random()}", status, reason))
+            self.assertEqual(tool.booklet(folder), 0)
+            more = (folder / "booklet.html").read_text(encoding="utf-8")
+        self.assertIn("2 set apart because something did not add up, 1 dropped by hand, 1 nearly the same as another.", more)
         seen = Page(text)
         self.assertEqual((len(seen.quotes), len(set(seen.links))), (12, 12))
         self.assertEqual(set(seen.quotes), {sentence for _, sentence in planted.ODD.values()})
@@ -131,8 +141,8 @@ class Booklet(unittest.TestCase):
         groups = count(read([line], pile), 1)
         entries, left = choose(groups, pile)
         self.assertNotIn("did not count", page(entries, 100, 400, TODAY))
-        text = page(entries, 100, 400, TODAY, 31)
-        self.assertIn("31 more leases did not count", text)
+        text = page(entries, 100, 400, TODAY, {"set apart": 31, "dropped by hand": 0, "nearly the same as another": 2})
+        self.assertIn("Other leases did not count: 31 set apart, 2 nearly the same as another.", text)
         self.assertEqual((Page(text).quotes, left), (["Tenant shall keep a goat on the roof of the tower."], []))
         self.assertIn("Read number 1 in the filing", text)
         self.assertIn("1 clause from 100 office leases that companies filed in public", text)
@@ -168,13 +178,69 @@ class Booklet(unittest.TestCase):
         with self.assertRaises(ValueError):
             choose(groups, pile)
 
+    def printed(self, clause: str, words: str, what: str = "keep a goat on the roof", front: str = "") -> tuple[list[str], list[str], str]:
+        """The quotes on the page, why clauses were left out, and the page, for one clause and the words of its label."""
+        pile = Pile(":memory:")
+        lease = f"{front}\n{clause}" if front else clause
+        pile.db.execute("INSERT INTO leases VALUES (1, 'https://example.test/1', 'lease', ?, 'kept', '')", (lease,))
+        pile.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, '1', 'Use', '', ?, ?)", (lease.index(clause), clause))
+        fixed = {"who": "tenant", "duty": "must", "what": what, "limit": "", "trigger": "", "odd": 9}
+        found = read([json.dumps({"lease": "https://example.test/1", "clause": "1", "quote": words, **fixed})], pile)
+        self.assertEqual(found.refused, [])
+        entries, left = choose(count(found, 1), pile)
+        text = page(entries, 1, 1, TODAY)
+        return Page(text).quotes, [reason for _, reason in left], text
+
+    def test_a_quote_keeps_what_turns_its_sense(self) -> None:
+        goat = "keep a goat on the roof"
+        for clause, words, wanted in (
+            (f"Tenant shall {goat}; provided, however, that Tenant need not do so if Landlord objects.", f"Tenant shall {goat};", None),
+            (f"Tenant shall not: (a) smoke; (b) {goat}; or (c) sing.", f"(b) {goat};", None), (f"Tenant shall not:\n(a) smoke;\n(b) {goat}; or\n(c) sing.", f"(b) {goat}; or", None),
+            (f"Tenant shall not:\n(a) smoke.\n(b) {goat}.\n(c) sing.", f"(b) {goat}.", f"Tenant shall not:\n(a) smoke.\n(b) {goat}."),
+            ("Tenant shall pay the U.S. Treasury for a goat on the roof.", "Treasury for a goat on the roof.", None),
+            (f"Tenant shall {goat}. However, Landlord may object.", f"Tenant shall {goat}.", None), (f"Tenant shall {goat}. The preceding sentence is void.", f"Tenant shall {goat}.", None),
+            (f"Tenant pays. Tenant shall {goat}. Landlord pays.", goat, f"Tenant shall {goat}."),
+        ):  # fmt: skip
+            quotes, left, text = self.printed(f"1. Use. {clause}", words)
+            self.assertEqual((quotes, left), ([wanted or clause], []))
+            around = [there for there, cut in (("before", not clause.startswith(quotes[0])), ("after", not clause.endswith(quotes[0]))) if cut]
+            self.assertEqual("The clause says more" in text, bool(around), clause)
+            self.assertIn(f"says more {' and '.join(around)} this" if around else "Read what stands before and after it", text)
+        self.assertEqual(self.printed(f"1. Use. and {goat} at noon.", goat)[1], ["begins in the middle of a sentence"])
+        self.assertEqual(self.printed(f"1. Use. Tenant shall {goat}; {'very ' * 200} much.", goat)[1], ["too long for the page"])
+
+    def test_the_summary_line_is_escaped_and_names_nobody(self) -> None:
+        self.assertIn("Tenant must keep a &lt;b&gt;goat", self.printed("1. Use. Tenant shall keep a goat.", "Tenant shall keep a goat.", "keep a <b>goat</b>")[2])
+        for what in ("feed the goat of mossgate", "feed the goat of acme inc", "feed the hp goat"):
+            left = self.printed("1. Use. Tenant shall keep a goat.", "Tenant shall keep a goat.", what, "LEASE between HP, as Landlord, and Mossgate, as Tenant.")[1]
+            self.assertEqual(left, ["names a company"], what)
+
+    def test_a_list_with_one_demand_swapped_is_another_list(self) -> None:
+        one, other = (Demand(1, "1", 0, quote, "tenant", "must", "keep a goat", "", "") for quote in ("a goat", "one goat"))
+        both = fingerprint([one, other])
+        self.assertEqual(both, fingerprint([other, one, one]))
+        for swapped in (replace(one, what="keep a cow"), replace(one, quote="the goat"), replace(one, duty="may")):
+            self.assertNotEqual(both, fingerprint([swapped, other]))
+
     def test_names(self) -> None:
-        lease = "OFFICE LEASE between Blue Heron Tower, as Landlord, and Mossgate, as Tenant.\n1. Use."
-        for quote, named in (
-            ("Tenant shall feed the heron.", True), ("Mossgate shall pay.", True), ("Example Inc. shall pay.", True), ("Example, L.P. shall pay.", True),
-            ("Tenant shall pay Landlord.", False), ("Tenant shall keep the Building in trust.", False),
+        opening = "OFFICE LEASE between Blue Heron Tower, as Landlord, and Mossgate, as Tenant.\n1. Use."
+        capitals = "LEASE made BETWEEN ONE PARK TOWER, as Landlord, AND MOSSGATE, as Tenant, BY their officers."
+        lines = "LEASE\nLandlord: One Park Tower\n2. Tenant: Mossgate\nTENANT: HP"
+        for lease, quote, named in (
+            (opening, "Tenant shall feed the heron.", True), (opening, "Mossgate shall pay.", True), (opening, "Example Inc. shall pay.", True), (opening, "Example, L.P. shall pay.", True),
+            (opening, "Tenant shall pay Landlord.", False), (opening, "Tenant shall keep the Building in trust.", False), (opening, "ACME, INC. shall pay.", True),
+            (opening, "ACME CORPORATION shall pay.", True), (capitals, "Mossgate shall pay.", True), (capitals, "Tenant keeps one tower in the park.", False),
+            (capitals, "Tenant shall sweep One Park Tower.", True), (lines, "Mossgate shall pay.", True), (lines, "One Park Tower may enter.", True), (lines, "HP shall pay.", True),
+            (lines, "Tenant shall keep one goat.", False),
         ):  # fmt: skip
             self.assertEqual(names_a_company(quote, lease), named, quote)
+
+    def test_no_saved_page_has_the_name_of_a_file_of_the_tool(self) -> None:
+        with tempfile.TemporaryDirectory() as name:
+            for own in ("booklet.html", "Booklet.html", "to-search.json", "links.tsv", "pile.sqlite"):
+                (Path(name) / "links.tsv").write_text(f"{own}\thttps://example.test/a", encoding="utf-8")
+                with self.assertRaises(ValueError, msg=own):
+                    tool.listed(Path(name))
 
 
 if __name__ == "__main__":

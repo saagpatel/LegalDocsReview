@@ -136,6 +136,11 @@ class Pile:
         self._load()
         return undone
 
+    def left_out(self) -> dict[str, int]:
+        """The office leases that do not count, by the reason. Papers that are no office lease are not among them."""
+        copies = self.db.execute("SELECT count(*) FROM leases WHERE reason LIKE 'nearly the same%'").fetchone()[0]
+        return {"set apart because something did not add up": self.count("doubtful"), DROPPED: self.by_hand()[DROPPED], "nearly the same as another": copies}
+
     def by_hand(self) -> dict[str, int]:
         """How many leases a person has kept and dropped, now or in an earlier run."""
         return {reason: self.db.execute("SELECT count(*) FROM leases WHERE reason = ?", (reason,)).fetchone()[0] for reason in (KEPT, DROPPED)}

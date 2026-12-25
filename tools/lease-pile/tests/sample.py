@@ -21,7 +21,7 @@ def make(folder: Path, seed: int = 12) -> int:
     with (folder / "labels.jsonl").open("a", encoding="utf-8") as labels:
         for one in asked["search"]:
             if [truth[one["says"]]] == [truth[demand["says"]] for demand in asked["demands"] if truth[demand["says"]] == truth[one["says"]]]:
-                labels.write(json.dumps({"alone": one["alone"], "of": one["of"]}) + "\n")
+                labels.write(json.dumps({"alone": one["alone"], "list": one["list"]}) + "\n")
     return tool.booklet(folder)
 
 

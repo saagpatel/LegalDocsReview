@@ -3,7 +3,7 @@
 A model or a person writes the file; nothing here calls one. Each line is one JSON object. A label has the
 fixed form FIELDS: who must do what, the limit, the trigger, and the words of the lease that say so. The other
 kind of line says of two demands that they are the "same" or "different", each named by its key. A third says that
-a demand is "alone": somebody has read the whole list "of" so many demands and found none that means the same.
+a demand is "alone": somebody has read the whole "list" of demands and found none that means the same.
 """
 
 import json
@@ -60,8 +60,8 @@ class Labels:
     """Sentences with more words of duty than labels: perhaps a second demand in them was not named."""
     same: set[tuple[str, str]] = field(default_factory=set)
     different: set[tuple[str, str]] = field(default_factory=set)
-    alone: dict[str, int] = field(default_factory=dict)
-    """How long the list was that somebody read to say so."""
+    alone: dict[str, str] = field(default_factory=dict)
+    """The fingerprint of the list that somebody read to say so."""
 
 
 @dataclass(frozen=True)
@@ -73,16 +73,21 @@ class _Clause:
     heading: str
 
 
-def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
-    """The start and end of each sentence, without the number and title of the clause and without single words.
+def body(clause: str, heading: str) -> int:
+    """Where the text of a clause begins, behind its number and title.
 
     The first words of a clause without a title are taken for one by the splitter. They are only left out here when
     they are few, name no duty, and something follows them.
     """
-    if len(heading.split()) > LONGEST_TITLE or DUTY_WORDS.search(heading):
-        heading = ""
-    title = re.match(rf"(?:(?:article|section)\s+)?[\divxl.]+[.:)]*\s*[-–—]?\s*(?:{re.escape(heading)}(?!\w)[.:]?)?", clause, re.IGNORECASE) if heading else None
-    first = title.end() if title and clause[title.end() :].strip() else 0
+    if not heading or len(heading.split()) > LONGEST_TITLE or DUTY_WORDS.search(heading):
+        return 0
+    title = re.match(rf"(?:(?:article|section)\s+)?[\divxl.]+[.:)]*\s*[-–—]?\s*(?:{re.escape(heading)}(?!\w)[.:]?)?", clause, re.IGNORECASE)
+    return title.end() if title and clause[title.end() :].strip() else 0
+
+
+def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
+    """The start and end of each sentence, without the number and title of the clause and without single words."""
+    first = body(clause, heading)
     cuts = [m for m in ENDS.finditer(clause, first) if not ABBREVIATION.search(clause[: m.start()])]
     spans = zip([first, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(clause)], strict=True)
     return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1]
@@ -139,7 +144,7 @@ def read(lines: list[str], pile: Pile) -> Labels:
     clauses = {(url, number): _Clause(lease, number, start, text, heading) for url, number, lease, start, text, heading in rows}
     out = Labels()
     pairs: list[tuple[int, str, tuple[str, str]]] = []
-    alone: list[tuple[int, str, int]] = []
+    alone: list[tuple[int, str, str]] = []
     for at, typed in enumerate(lines, 1):
         if not typed.strip():
             continue
@@ -150,9 +155,9 @@ def read(lines: list[str], pile: Pile) -> Labels:
             # Half of a sign, such as \ud800, can be typed in JSON but not written to a file.
             json.dumps(line, ensure_ascii=False).encode()
             if "alone" in line:
-                if set(line) != {"alone", "of"} or not isinstance(line["alone"], str) or type(line["of"]) is not int:
-                    raise ValueError("a line with alone has the key of one demand, and of how many it was found alone")
-                alone.append((at, line["alone"], line["of"]))
+                if set(line) != {"alone", "list"} or not isinstance(line["alone"], str) or not isinstance(line["list"], str):
+                    raise ValueError("a line with alone has the key of one demand, and the fingerprint of the list that was read")
+                alone.append((at, line["alone"], line["list"]))
             elif "same" in line or "different" in line:
                 pairs.append((at, *_pair(line)))
             else:
@@ -167,7 +172,7 @@ def read(lines: list[str], pile: Pile) -> Labels:
         else:
             (out.same if name == "same" else out.different).add(pair)
     out.refused += [(at, "no label has this key") for at, key, _ in alone if key not in known]
-    out.alone = {key: among for _, key, among in alone if key in known}
+    out.alone = {key: read_list for _, key, read_list in alone if key in known}
     out.refused.sort()
     _leave_open(out, clauses)
     return out
