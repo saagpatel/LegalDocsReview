@@ -7,10 +7,14 @@ import unittest
 from pathlib import Path
 
 from lease_pile.clean import paragraphs
-from lease_pile.split import split
+from lease_pile.split import Split, split
 from lease_pile.store import Pile
 from tests import planted
-from tests.varied import LABELS, LEAD_IN, ODD, ORDINARY, cut_off, pile
+from tests.varied import LABELS, LEAD_IN, ODD, ORDINARY, MadeUp, cut_off, pile, unclear
+
+
+def astray(lease: MadeUp, got: Split) -> list[str]:
+    return planted.astray(lease, [(one.number, one.text, one.heading) for one in got.clauses])
 
 
 class Planted(unittest.TestCase):
@@ -30,23 +34,33 @@ class Planted(unittest.TestCase):
                 self.assertEqual(sum(quote in text for text in texts), 1)
                 self.assertIn(quote, {sentence for _, sentence in ODD.values()})
 
-    def test_no_sentence_of_a_made_up_lease_is_lost(self) -> None:
+    def test_every_sentence_of_a_made_up_lease_is_in_its_own_clause(self) -> None:
         for seed in range(12):
             for at, lease in enumerate(pile(10, seed)):
                 got = split(paragraphs(lease.page))
                 with self.subTest(seed=seed, lease=at):
-                    self.assertEqual(planted.missing(lease, [(one.text, one.heading) for one in got.clauses]), [])
+                    self.assertEqual(astray(lease, got), [])
                     self.assertEqual(got.doubts, [])
 
     def test_a_lease_that_breaks_off_is_doubted(self) -> None:
         for seed in range(200):
             self.assertTrue(split(paragraphs(cut_off(seed))).doubts, seed)
 
+    def test_an_exhibit_in_front_of_the_signatures_is_no_clause_or_leaves_a_doubt(self) -> None:
+        clean = 0
+        for seed in range(300):
+            lease = unclear(seed)
+            got = split(paragraphs(lease.page))
+            clean += not got.doubts
+            with self.subTest(seed=seed):
+                self.assertEqual([] if got.doubts else astray(lease, got), [])
+        self.assertGreater(clean, 20, "and not by doubting everything")
+
     def test_a_lost_sentence_is_noticed(self) -> None:
         lease = pile(1, 5, 0)[0]
         for sentence in random.Random(5).sample(list(lease.truth), 20):
             got = split(paragraphs(lease.page.replace(sentence, "")))
-            self.assertIn(sentence, planted.missing(lease, [(one.text, one.heading) for one in got.clauses]))
+            self.assertIn(sentence, astray(lease, got))
 
     def test_a_few_labels_in_other_words(self) -> None:
         careful, _ = planted.run(1, slips=0.05)

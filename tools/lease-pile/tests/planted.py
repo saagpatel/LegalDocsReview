@@ -7,7 +7,7 @@ counting and finding work. It does not show that a model would label a clause we
 other words than the rest, as a labeller would now and then, and leaves it unsaid that they mean the same.
 
 An eleventh lease breaks off before its signatures and has to be set apart. And every sentence of the ten, not only the
-odd one, has to be offered for a label.
+odd one, has to be offered for a label in its own clause.
 """
 
 import argparse
@@ -44,7 +44,7 @@ class Result:
 @dataclass
 class Loss:
     sentences: list[str]
-    """What stands in a lease and is offered to nobody for a label, because its lease was set apart or it is in no clause."""
+    """What stands in a lease and is not offered for a label in its own clause, or stands in a clause and is not of the lease."""
     cut_off: str
     """What became of the lease that breaks off: "doubtful" is right."""
 
@@ -61,20 +61,23 @@ def _links(number: int) -> list[str]:
     return [f"https://made-up-lease-{at}.test/filing.htm" for at in range(1, number + 1)]
 
 
-def missing(lease: MadeUp, clauses: list[tuple[str, str]]) -> list[str]:
-    """The sentences of a lease that are not offered for a label, given the text and heading of each clause."""
-    offered = {text[a:b] for text, heading in clauses for a, b in sentences(text, heading)}
+def astray(lease: MadeUp, clauses: list[tuple[str, str, str]]) -> list[str]:
+    """The sentences of a lease that are not offered for a label in their own clause, that are offered in another one, and
+    those of an exhibit that stand in a clause. Each clause is given as its number, text and heading.
+    """
+    offered = {(clause, text[a:b]) for clause, text, heading in clauses for a, b in sentences(text, heading)}
     # Without a title the number of the clause is offered with its first sentence.
-    offered |= {one[number.end() :] for one in offered if (number := NUMBER.match(one))}
-    return [sentence for sentence in lease.truth if sentence not in offered]
+    offered |= {(clause, one[number.end() :]) for clause, one in offered if (number := NUMBER.match(one))}
+    wrong = set(lease.where.items()) ^ {(sentence, clause) for clause, sentence in offered if sentence in lease.where}
+    return sorted({sentence for sentence, _ in wrong} | {one for one in lease.outside if any(one in text for _, text, _ in clauses)})
 
 
 def loss(folder: Path, seed: int, size: int = 10, hidden: int = 10) -> Loss:
     """What the stored pile that `prepare` made no longer holds."""
     *links, last = _links(size + 1)
     with contextlib.closing(sqlite3.connect(folder / "pile.sqlite")) as db:
-        rows = "SELECT clauses.text, heading FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept' AND url = ?"
-        lost = [one for url, lease in zip(links, pile(size, seed, hidden), strict=True) for one in missing(lease, db.execute(rows, (url,)).fetchall())]
+        rows = "SELECT number, clauses.text, heading FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept' AND url = ?"
+        lost = [one for url, lease in zip(links, pile(size, seed, hidden), strict=True) for one in astray(lease, db.execute(rows, (url,)).fetchall())]
         status = db.execute("SELECT status FROM leases WHERE url = ?", (last,)).fetchone()
     return Loss(lost, status[0] if status else "nowhere")
 
@@ -158,7 +161,7 @@ def main() -> None:
         least, most = min(len(one.found) for one in results), max(len(one.false) for one in results)
         settled = sum(one.settled for one in results)
         print(f"{slips:6.0%}  {'truly' if compare else 'all different':14}  {least:11}  {most:10}  {good[True]:15}  {settled:16}")
-    print(f"Sentences that no label was asked for: {lost}. Leases with a cut end that were not set apart: {unseen}.")
+    print(f"Sentences that were lost or are in the wrong clause: {lost}. Leases with a cut end that were not set apart: {unseen}.")
     proposed, wordings = twins_proposed(options.seed)
     print(f"With a label of its own for each wording, {proposed} of {wordings} find a true twin among their {NEIGHBORS} neighbors.")
 

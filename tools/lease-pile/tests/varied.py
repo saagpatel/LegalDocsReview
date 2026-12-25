@@ -343,43 +343,77 @@ LEAD_IN = (
     "The exhibits named here are a part of this Lease.",
     "Attached to this Lease are the following:",
 )
-PAPERS = ("Floor Plan", "Building Rules", "Parking Map", "Form of Estoppel Certificate", "Work Letter", "")
+PAPERS = ("Floor Plan", "Building Rules", "Parking Map", "Form of Estoppel Certificate", "Work Letter")
 ENDINGS = (
     "<p>IN WITNESS WHEREOF, the parties have signed.</p>",
     "<p>EXECUTED as of the day named above.</p><p>By: ____</p>",
     "<p>LANDLORD:</p><p>By: ____</p><p>TENANT:</p><p>By: ____</p>",
 )
-TITLED = ("Premises", "Use")
-"""Clauses that keep their title in every lease, because the judge goes by them."""
+LOOSE = (
+    "Tenant shall obey the rules in Exhibit A, which is attached.",
+    "The attached list is a part of this Lease.",
+    "Both parties have read every paper that goes with this Lease.",
+    "Part of this Lease are:",
+    "Both parties have also read:",
+)
+"""Words in front of the name of an exhibit that may lead in a list of papers or not."""
+HEADS = (("EXHIBIT A",), ("EXHIBIT A", "HOUSE RULES"), ("Exhibit A - House Rules",), ("GUARANTY OF LEASE",), ("Work Letter",), ("EXHIBIT A", "FLOOR PLAN", "EXHIBIT B", "HOUSE RULES"))
+"""What stands above a real exhibit."""
+THINGS = ("bicycle", "ladder", "cart", "sofa", "drum", "kite")
+PLACES = ("hall", "lobby", "garage", "stairwell", "loading dock")
+TITLED = {
+    "Premises": ("Which premises Landlord leases to Tenant.", "The premises that are leased", "Tenant shall take the Premises named below."),
+    "Use": ("Use of the premises by tenant.", "How Tenant May Use the Premises", "Tenant shall use the Premises with care."),
+}
+"""Clauses that the judge goes by. Their short lines name the premises or the use, so that it can find the parts below."""
 
 
 @dataclass(frozen=True)
 class MadeUp:
     page: str
     truth: dict[str, str]
-    """Sentence -> demand key, for every sentence of this lease. No key: it demands nothing."""
+    """Sentence -> demand key, for every sentence of this lease. No key: it is not counted as a demand."""
+    where: dict[str, str]
+    """Sentence -> the number of its clause."""
+    outside: tuple[str, ...] = ()
+    """Sentences of an exhibit, which belong to no clause."""
+
+
+def _fragment(dice: random.Random) -> str:
+    """A demand in few words, as it can stand above numbered parts, without a word of duty."""
+    thing, place = dice.choice(THINGS), dice.choice(PLACES)
+    return dice.choice(
+        (f"No {thing} in the {place}.", f"{thing.title()}s prohibited.", f"Tenant to sweep the {place}", f"Every {thing} due back by nightfall:", f"No {thing}s.")
+    )
+
+
+def _exhibit(dice: random.Random) -> tuple[str, ...]:
+    """The sentences of a real exhibit."""
+    return tuple(f"Nobody shall leave a {thing} in the {dice.choice(PLACES)} of the Building at any hour." for thing in dice.sample(THINGS, 2))
 
 
 def _papers(dice: random.Random) -> list[str]:
     """One to four lines that each name a paper behind the lease."""
     kind = dice.choice(("Exhibit", "Schedule", "Annex", "Attachment"))
     names = dice.sample(PAPERS, dice.randint(1, 4))
-    return [f"{kind} {'ABCD'[at] if kind == 'Exhibit' else at + 1}{dice.choice((' - ', ': ')) + name if name else ''}" for at, name in enumerate(names)]
+    return [f"{kind} {'ABCD'[at] if kind == 'Exhibit' else at + 1}{dice.choice((' - ', ': '))}{name}" for at, name in enumerate(names)]
 
 
-def pile(size: int = 10, seed: int | str = 11, hidden: int = 10) -> list[MadeUp]:
+def pile(size: int = 10, seed: int | str = 11, hidden: int = 10, bare_end: bool = False) -> list[MadeUp]:
     """`size` leases. Each has about 72 percent of the ordinary demands; each of the hidden odd ones is in one lease.
 
-    About a quarter are laid out in articles. Some clauses have a short sentence where others have a title, right above numbered parts. In half of the leases the
-    last clause lists the exhibits and then goes on. About half begin with their contents.
+    About a quarter are laid out in articles, and about half begin with their contents. Some clauses have a short
+    sentence or a few words where others have a title, right above numbered parts. In half of the leases the last clause
+    lists the exhibits and then goes on, and behind the signatures of half of them stands an exhibit. Neither with `bare_end`.
     """
     dice = random.Random(f"varied {seed}")
     odd = dice.sample(list(ODD), hidden)
     homes = {key: at % size for at, key in enumerate(odd)}
-    with_papers = dice.sample(range(size), (size + 1) // 2)
+    with_papers = dice.sample(range(size), 0 if bare_end else (size + 1) // 2)
     leases = []
     for at in range(size):
         truth: dict[str, str] = {}
+        where: dict[str, str] = {}
         page = ["<html><body><p>OFFICE LEASE</p>", f"<p>This Lease is made between Example {at} Holdings, as Landlord, and Sample {at} Co., as Tenant.</p>"]
         topics = list(ORDINARY.items())
         middle = topics[2:]
@@ -400,13 +434,19 @@ def pile(size: int = 10, seed: int | str = 11, hidden: int = 10) -> list[MadeUp]
             order = list(sentences)
             dice.shuffle(order)
             truth |= sentences
-            short = [sentence for sentence in order if len(sentence) < 88 and topic not in TITLED]
+            short = TITLED.get(topic) or [sentence for sentence in order if len(sentence) < 88]
             if short and dice.random() < 0.4:
                 above = dice.choice(short)
-                order.remove(above)
+                if topic in TITLED:
+                    truth[above] = ""
+                elif dice.random() < 0.3 and (few := _fragment(dice)) not in truth:
+                    above, truth[few] = few, ""
+                else:
+                    order.remove(above)
                 ways = ("<p>ARTICLE {}</p><p>{}</p>",) if articles else ("<p>{}. {}</p>", "<p><b>{}.</b></p><p>{}</p>")
                 page.append(dice.choice(ways).format(number, above))
                 cut = dice.randint(1, len(order) - 2)
+                where |= {above: str(number)} | dict.fromkeys(order[:cut], f"{number}.1")
                 page.append(f"<p>{number}.1 {' '.join(order[:cut])}</p>")
                 start, order = f"{number}.2 ", order[cut:]
             elif articles:
@@ -414,16 +454,22 @@ def pile(size: int = 10, seed: int | str = 11, hidden: int = 10) -> list[MadeUp]
                 start = f"{number}.1 {topic}. "
             else:
                 start = f"<b>{number}. {topic}</b>. "
+            own = start.strip("<b>").split()[0].rstrip(".")
+            where |= dict.fromkeys(order, own)
             behind = ""
             if number == len(topics) and at in with_papers:
                 listed = [dice.choice(LEAD_IN), *_papers(dice)]
                 truth |= dict.fromkeys(listed, "")
+                where |= dict.fromkeys(listed, own)
                 cut = dice.randint(1, len(order) - 1)
                 behind = "".join(f"<p>{line}</p>" for line in (*listed, " ".join(order[cut:])))
                 order = order[:cut]
             page.append(f"<p>{start}{' '.join(order)}</p>{behind}")
-        page.append(f"{dice.choice(ENDINGS)}</body></html>")
-        leases.append(MadeUp("\n".join(page), truth))
+        page.append(dice.choice(ENDINGS))
+        outside = _exhibit(dice) if not bare_end and dice.random() < 0.5 else ()
+        page += [f"<p>{line}</p>" for line in (*dice.choice(HEADS), *outside)] if outside else []
+        page.append("</body></html>")
+        leases.append(MadeUp("\n".join(page), truth, where, outside))
     return leases
 
 
@@ -432,3 +478,31 @@ def cut_off(seed: int) -> str:
     page = pile(1, f"cut off {seed}", 0)[0].page
     signed = max(page.index(ending) for ending in ENDINGS if ending in page)
     return page[: int(signed * random.Random(f"cut off {seed}").uniform(0.8, 0.98))]
+
+
+def unclear(seed: int) -> MadeUp:
+    """One more lease, where the name of an exhibit in front of the signatures belongs to the last clause, stands above a
+    real exhibit, or both. Some have no signatures. It has to be split right, or doubted.
+    """
+    dice = random.Random(f"unclear {seed}")
+    base = pile(1, f"unclear {seed}", 0, bare_end=True)[0]
+    ending = next(ending for ending in ENDINGS if ending in base.page)
+    front = base.page[: base.page.index(ending)]
+    last = list(base.where.values())[-1]
+    kind = dice.choice(("exhibit", "list", "list and exhibit"))
+    inside, lines, outside = [dice.choice(LOOSE)], [], ()
+    if kind != "exhibit":
+        inside = [dice.choice(LOOSE + LEAD_IN), *_papers(dice)]
+        few = next(one for one in iter(lambda: _fragment(dice), None) if one not in base.truth)
+        behind = [f"The keys of the {dice.choice(PLACES)} are with the {dice.choice(THINGS)} maker.", few]
+        inside += dice.sample(behind, dice.randint(1, 2))
+    if kind != "list":
+        # Behind a colon "Exhibit A - House Rules" would be an entry of the list for any reader.
+        heads = [head for head in HEADS if "Rules" not in head[0] or (kind == "exhibit" and not inside[0].endswith(":"))]
+        outside = _exhibit(dice)
+        lines += [*dice.choice(heads), *outside]
+    if dice.random() < 0.3:
+        rules = [f"{n}. Nobody shall park a {thing} in front of the Building at any hour of the day." for n, thing in enumerate(THINGS, 1)]
+        ending = "".join(f"<p>{line}</p>" for line in ("EXHIBIT A", *rules))
+    page = f"{front}{''.join(f'<p>{line}</p>' for line in (*inside, *lines))}{ending}</body></html>"
+    return MadeUp(page, base.truth | dict.fromkeys(inside, ""), base.where | dict.fromkeys(inside, last), outside)
