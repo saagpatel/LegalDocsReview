@@ -6,13 +6,17 @@ pub const UNCHECKED_NOTE: &str = " (Not checked against the whole contract.)";
 /// On a part reading, absence proves nothing. The model says per flag whether it is about
 /// something the contract does not contain (`about_absence`): those flags are dropped, and nothing
 /// else is judged by its wording. A flag that did not say is kept and labelled.
-pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) {
+/// Returns how many flags were left out, so the summary can say so.
+pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) -> usize {
+    let before = flags.len();
     flags.retain(|f| f.about_absence != Some(true));
+    let left_out = before - flags.len();
     for f in flags.iter_mut().filter(|f| f.about_absence.is_none()) {
         if !f.description.ends_with(UNCHECKED_NOTE) {
             f.description.push_str(UNCHECKED_NOTE);
         }
     }
+    left_out
 }
 
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
@@ -250,7 +254,7 @@ mod tests {
             flag("Tenant defaults after one missing payment", Some(false)),
             flag("Late fees are 10 percent a month", None),
         ];
-        limit_to_part_reading(&mut flags);
+        assert_eq!(limit_to_part_reading(&mut flags), 2);
         let text: Vec<&str> = flags.iter().map(|f| f.description.as_str()).collect();
         assert_eq!(text.len(), 2, "{text:?}");
         assert_eq!(text[0], "Tenant defaults after one missing payment");
