@@ -83,8 +83,9 @@ function Comparison() {
           dashes and ligatures, page numbers, and lines repeated at the edges of
           the pages. The notes name every line that was left out, and the pages
           with form fields, stamps or comments, which are not compared either.
-          Words inside pictures cannot be seen here, nor can a file that was
-          made to show something other than its text.
+          Words inside pictures or drawn as lines cannot be seen here, nor can
+          text that is hidden or moved to another place on the page, nor a file
+          that shows something other than its own text says.
         </p>
       </div>
 

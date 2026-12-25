@@ -87,3 +87,12 @@ it("shows what could not be compared and claims nothing beyond the summary", asy
   expect(screen.getByText("first.pdf: no text on page 3.")).toBeInTheDocument();
   expect(screen.queryByText(/No significant/)).not.toBeInTheDocument();
 });
+
+it("says what a comparison cannot see", () => {
+  render(<Comparison />);
+  expect(
+    screen.getByText(/Words inside pictures or drawn as lines cannot be seen/),
+  ).toHaveTextContent(
+    "nor can text that is hidden or moved to another place on the page, nor a file that shows something other than its own text says.",
+  );
+});

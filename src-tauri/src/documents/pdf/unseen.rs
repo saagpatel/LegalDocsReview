@@ -4,26 +4,29 @@ use pdf_extract::xref::XrefEntry;
 use pdf_extract::{Document, Object, ObjectId, ObjectStream};
 use serde::{Deserialize, Serialize};
 
+use super::content;
+
 /// Page numbers, from 1. Words inside a picture are not among it: nothing in the file tells them from
 /// the rest of the picture.
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
 pub struct Unseen {
     /// Form fields, stamps, comments, signatures: everything that lies on top of a page but links.
     pub on_top: Vec<i32>,
-    /// Pages that cannot be vouched for.
+    /// Pages that cannot be vouched for: text may be missing, read wrongly, or not shown.
     pub unsure: Vec<i32>,
 }
 
 /// `doc` holds the pages that were read, in the same order, and `bytes` are its file.
 pub(super) fn look(doc: &Document, bytes: &[u8]) -> Unseen {
     let mut unseen = Unseen::default();
+    let mut fonts = content::Fonts::new();
     let as_a_whole = is_as_listed(doc, bytes) && has_no_xfa(doc) == Some(true);
     for (number, page) in doc.get_pages() {
         let on_top = has_something_on_top(doc, page);
         if on_top == Some(true) {
             unseen.on_top.push(number as i32);
         }
-        if on_top.is_none() || !as_a_whole {
+        if on_top.is_none() || !as_a_whole || content::page(doc, page, &mut fonts).is_none() {
             unseen.unsure.push(number as i32);
         }
     }

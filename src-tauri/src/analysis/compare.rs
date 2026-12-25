@@ -203,6 +203,21 @@ mod tests {
         ]));
     }
 
+    /// The PDF library leaves out what is written with the command '.
+    #[tokio::test]
+    async fn a_page_with_text_that_was_not_read_is_never_called_the_same() {
+        use crate::testsupport::{ingest_pdf, pdfgen::{add_to_page, build_pdf_edited}};
+        let db = Database::in_memory().unwrap();
+        let lines = contract("1.1 The rent is written below.");
+        let with_rent = |rent: &str| build_pdf_edited(&lines, |objects| add_to_page(objects, 0, "", &format!("BT /F1 10 Tf 50 100 Td ({rent}) ' ET")));
+        let a = ingest_pdf(&db, "a", &with_rent("1,450"), "lease");
+        let b = ingest_pdf(&db, "b", &with_rent("9,450"), "lease");
+        let (summary, result) = compared(&db, &a, &b).await;
+        assert_eq!(summary, "No differences in the text that could be read. Part of the text may be missing, so there may be more. See the notes.");
+        let notes = result["notes"].as_array().unwrap();
+        assert!(notes.len() == 2 && notes[1].as_str().unwrap().starts_with("Second contract, contract.pdf: page 1 may show more than the text"), "{result}");
+    }
+
     /// A look at the PDF counts only for the very file and the very pages that are compared.
     #[tokio::test]
     async fn a_pdf_that_is_gone_or_another_one_vouches_for_nothing() {
