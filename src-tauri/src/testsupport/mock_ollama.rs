@@ -137,6 +137,11 @@ fn serve(
             );
             let tokens = ((prompt.len() / 4) as f64 * count_factor) as usize;
             let num_ctx = value["options"]["num_ctx"].as_u64().unwrap_or(2048) as usize;
+            if count_factor < 0.0 {
+                // A negative factor stands for a 400 that has nothing to do with the context.
+                respond(&mut stream, 400, &json!({ "error": "the model is busy" }).to_string());
+                return;
+            }
             let truncate = value["truncate"].as_bool().unwrap_or(true);
             if !truncate && tokens + 1 > num_ctx {
                 respond(&mut stream, 400, &json!({ "error": "input length exceeds the context length" }).to_string());

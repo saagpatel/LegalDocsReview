@@ -126,9 +126,17 @@ pub fn update_status(conn: &Connection, id: &str, status: &str, error: Option<&s
 
 /// An analysis that was running when the app stopped never finishes, so at start-up a document
 /// still marked "analyzing" goes back to "extracted" (Analyze is available again) with a message.
+/// A document that an older version left on "error" after a failed analysis, with its text intact,
+/// is put back to "extracted" too, keeping its message, so Analyze is not locked for good. Only a
+/// failed text extraction has no text, so those stay on "error".
 /// Returns how many documents were reset.
 pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
-    Ok(conn.execute(
+    let locked = conn.execute(
+        "UPDATE documents SET processing_status = 'extracted', updated_at = datetime('now')
+         WHERE processing_status = 'error' AND raw_text IS NOT NULL AND raw_text != ''",
+        [],
+    )?;
+    Ok(locked + conn.execute(
         "UPDATE documents SET processing_status = 'extracted',
              error_message = 'The analysis was interrupted when the app stopped. Run it again.',
              updated_at = datetime('now')
@@ -206,7 +214,18 @@ mod tests {
         update_status(&conn, &running.id, "analyzing", None).unwrap();
         let other = insert(&conn, &sample_create()).unwrap();
         update_status(&conn, &other.id, "analyzed", None).unwrap();
-        assert_eq!(reset_interrupted(&conn).unwrap(), 1);
+        // An older version left this one on "error" after a failed analysis; its text is intact.
+        let locked = insert(&conn, &sample_create()).unwrap();
+        update_text(&conn, &locked.id, "Some text.", 1).unwrap();
+        update_status(&conn, &locked.id, "error", Some("The model refused")).unwrap();
+        // A failed text extraction has no text and stays on "error".
+        let no_text = insert(&conn, &sample_create()).unwrap();
+        update_status(&conn, &no_text.id, "error", Some("Could not read the PDF")).unwrap();
+        assert_eq!(reset_interrupted(&conn).unwrap(), 2);
+        let l = get_by_id(&conn, &locked.id).unwrap();
+        assert_eq!(l.processing_status, "extracted");
+        assert_eq!(l.error_message.as_deref(), Some("The model refused"));
+        assert_eq!(get_by_id(&conn, &no_text.id).unwrap().processing_status, "error");
         let after = get_by_id(&conn, &running.id).unwrap();
         assert_eq!(after.processing_status, "extracted");
         assert!(after.error_message.unwrap().contains("interrupted"));
