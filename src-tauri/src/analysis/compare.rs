@@ -19,7 +19,7 @@ const SAME: &str = "No differences in the text that could be read. Every word of
 fn unread(name: &str, pages: &[ReadPage], read: &Read, unseen: Option<&pdf::Unseen>) -> Vec<String> {
     if pages.iter().any(|p| p.number == 0) {
         return vec![format!(
-            "{name}: the pages are not stored, only the text. Headers and page numbers in it count as words, and a page without text would not be noticed."
+            "{name}: the pages are not stored, only the text. Headers and page numbers in it count as words, and a page without text would not be noticed. Nor would form fields, stamps, comments, or text that could not be read."
         )];
     }
     let with = |test: fn(usize) -> bool| -> Vec<i32> { pages.iter().zip(&read.letters).filter(|(_, n)| test(**n)).map(|(p, _)| p.number as i32).collect() };
@@ -299,5 +299,6 @@ mod tests {
         let (summary, result) = compared(&db, &b, &a).await;
         assert!(summary.contains("there may be more"), "{summary}");
         assert!(result["notes"][0].as_str().unwrap().contains("the pages are not stored"));
+        assert!(result["notes"][0].as_str().unwrap().contains("Nor would form fields, stamps, comments, or text that could not be read."));
     }
 }

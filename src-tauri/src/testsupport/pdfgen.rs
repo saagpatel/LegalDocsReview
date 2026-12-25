@@ -60,6 +60,27 @@ pub fn add_to_page(objects: &mut [String], page: usize, resources: &str, content
     objects[4 + 2 * page] = format!("<< /Length {} >>\nstream\n{content}endstream", content.len());
 }
 
+/// Append a new version of one object in an object stream, as programs do that change a PDF. `stream` is
+/// a free number, and so is the one after it.
+pub fn update(pdf: &[u8], stream: u32, number: u32, object: &str) -> Vec<u8> {
+    let mut out = pdf.to_vec();
+    let end = String::from_utf8_lossy(&pdf[pdf.len() - 30..]).to_string();
+    let before = end.split_once("startxref\n").unwrap().1.split('\n').next().unwrap().to_string();
+    let index = format!("{number} 0 ");
+    let (first, length) = (index.len(), index.len() + object.len());
+    let at = out.len() as u32;
+    out.extend(format!("{stream} 0 obj\n<< /Type /ObjStm /N 1 /First {first} /Length {length} >>\nstream\n{index}{object}\nendstream\nendobj\n").bytes());
+    let list = out.len() as u32;
+    out.extend(format!("{} 0 obj\n<< /Type /XRef /Size {} /Root 1 0 R /Prev {before} /W [1 4 1] /Index [{number} 1 {stream} 2] /Length 18 >>\nstream\n", stream + 1, stream + 2).bytes());
+    for (kind, place) in [(2, stream), (1, at), (1, list)] {
+        out.push(kind);
+        out.extend(place.to_be_bytes());
+        out.push(0);
+    }
+    out.extend(format!("\nendstream\nendobj\nstartxref\n{list}\n%%EOF\n").bytes());
+    out
+}
+
 /// The same, locked with a password nobody knows.
 pub fn build_pdf_locked(pages: &[Vec<String>]) -> Vec<u8> {
     let mut objects = page_objects(pages, false, false);
