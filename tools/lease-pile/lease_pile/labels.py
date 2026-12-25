@@ -24,7 +24,7 @@ ABBREVIATION = re.compile(r"\b(Nos?|Mr|Mrs|Ms|Dr|St|Secs?|Arts?|vs|approx|sq|ft)
 """Words that a full stop follows and that never end a sentence. Cutting once too often is the safe side: a label may
 quote no more than one sentence, so two that were taken for one could hide a demand."""
 FEW_WORDS = 3
-DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|(is|are) (required|entitled|obligated|obliged|prohibited|forbidden|permitted|allowed))\b", re.IGNORECASE)
+DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|covenants?|(is|are)( not)? (required|entitled|obligated|obliged|prohibited|forbidden|permitted|allowed))\b", re.IGNORECASE)
 LONGEST_TITLE = 6
 
 
