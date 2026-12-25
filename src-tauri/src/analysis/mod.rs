@@ -191,7 +191,19 @@ async fn score_in_parts(
     contract_type: &ContractType,
 ) -> AppResult<crate::ai::RiskAssessmentResponse> {
     let budget = provider.risk_budget_bytes().await?;
-    let parts = split_clauses(&scoring.clauses, budget);
+    // Size each clause as it will really be written into the prompt: nested inside the pretty
+    // printed extraction. A tenth is kept back for the estimate being a little low.
+    let empty = {
+        let mut e = scoring.clone();
+        e.clauses.clear();
+        serde_json::to_string_pretty(&e).map(|j| j.len()).unwrap_or(0)
+    };
+    let size_of = |c: &crate::ai::ExtractedClause| {
+        let mut one = scoring.clone();
+        one.clauses = vec![c.clone()];
+        serde_json::to_string_pretty(&one).map(|j| j.len()).unwrap_or(0).saturating_sub(empty) + 2
+    };
+    let parts = split_clauses(&scoring.clauses, budget.map(|b| b / 10 * 9), size_of);
     if parts.len() <= 1 {
         return provider.score_risk(scoring, contract_type).await;
     }
@@ -230,12 +242,16 @@ async fn score_in_parts(
 
 /// Group clauses so that each group's JSON fits `budget` bytes. One oversize clause gets a group
 /// of its own and will be refused honestly by the guard.
-fn split_clauses(clauses: &[crate::ai::ExtractedClause], budget: Option<usize>) -> Vec<Vec<crate::ai::ExtractedClause>> {
+fn split_clauses(
+    clauses: &[crate::ai::ExtractedClause],
+    budget: Option<usize>,
+    size_of: impl Fn(&crate::ai::ExtractedClause) -> usize,
+) -> Vec<Vec<crate::ai::ExtractedClause>> {
     let Some(budget) = budget else { return vec![clauses.to_vec()] };
     let mut parts: Vec<Vec<crate::ai::ExtractedClause>> = Vec::new();
     let mut used = 0usize;
     for c in clauses {
-        let size = serde_json::to_string_pretty(c).map(|s| s.len()).unwrap_or(0) + 2;
+        let size = size_of(c);
         if parts.last().is_none() || used + size > budget {
             parts.push(Vec::new());
             used = 0;
