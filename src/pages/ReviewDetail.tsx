@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
   ArrowLeft,
@@ -15,12 +15,25 @@ import {
   analyzeDocument,
   getExtractions,
   getRiskAssessments,
+  getClauseReview,
+  getDocumentPages,
   generateReport,
 } from "@/lib/commands";
 import type { AnalysisResult } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
-import type { Document, ExtractedClause, RiskFlag, RiskLevel } from "@/types";
+import type {
+  ClauseReview,
+  Coverage,
+  Document,
+  PageRow,
+  QuoteSpan,
+  ExtractedClause,
+  RiskFlag,
+  RiskLevel,
+} from "@/types";
+import { coverageLine } from "@/lib/coverage";
 import ClauseTable from "@/components/analysis/ClauseTable";
+import ContractReader from "@/components/analysis/ContractReader";
 import RiskPanel from "@/components/analysis/RiskPanel";
 
 function ReviewDetail() {
@@ -32,6 +45,14 @@ function ReviewDetail() {
   const [generatingReport, setGeneratingReport] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clauses, setClauses] = useState<ExtractedClause[]>([]);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [review, setReview] = useState<ClauseReview | null>(null);
+  const [pages, setPages] = useState<PageRow[] | null>(null);
+  const [reader, setReader] = useState<{
+    title: string;
+    spans: QuoteSpan[];
+  } | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const [riskScore, setRiskScore] = useState<number | null>(null);
   const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null);
   const [riskFlags, setRiskFlags] = useState<RiskFlag[]>([]);
@@ -56,8 +77,13 @@ function ReviewDetail() {
           try {
             const data = JSON.parse(latestExt.extracted_data) as {
               clauses?: ExtractedClause[];
+              coverage?: Coverage;
             };
             setClauses(data.clauses ?? []);
+            setCoverage(data.coverage ?? null);
+            setReview(
+              await getClauseReview(id, latestExt.id).catch(() => null),
+            );
           } catch {
             // extraction data not parseable
           }
@@ -96,8 +122,14 @@ function ReviewDetail() {
       const result: AnalysisResult = await analyzeDocument(id);
       const data = result.extraction_data as {
         clauses?: ExtractedClause[];
+        coverage?: Coverage;
       };
       setClauses(data.clauses ?? []);
+      setCoverage(data.coverage ?? null);
+      setReview(
+        await getClauseReview(id, result.extraction_id).catch(() => null),
+      );
+      setReader(null);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -114,6 +146,32 @@ function ReviewDetail() {
       setAnalyzing(false);
     }
   }, [id]);
+
+  const showInContract = useCallback(
+    async (index: number) => {
+      if (!id) return;
+      const check = review?.checks[index];
+      const clause = clauses[index];
+      if (!check || !clause) return;
+      opener.current = document.activeElement as HTMLElement | null;
+      try {
+        const loaded = pages ?? (await getDocumentPages(id));
+        setPages(loaded);
+        setReader({ title: clause.title, spans: check.spans });
+      } catch (err) {
+        toast.error(
+          `Could not open the contract text: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    },
+    [id, review, clauses, pages],
+  );
+
+  const closeReader = useCallback(() => {
+    setReader(null);
+    // Back to the button that opened it.
+    setTimeout(() => opener.current?.focus(), 0);
+  }, []);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -223,8 +281,8 @@ function ReviewDetail() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-6">
-        <div className="col-span-2 space-y-6">
+      <div className={`grid gap-6 ${reader ? "grid-cols-2" : "grid-cols-3"}`}>
+        <div className={`space-y-6 ${reader ? "" : "col-span-2"}`}>
           {/* Document metadata */}
           <div className="bg-white rounded-xl border border-gray-200 p-6">
             <h2 className="font-semibold mb-4">Document Details</h2>
@@ -259,8 +317,20 @@ function ReviewDetail() {
                 <h2 className="font-semibold">
                   Extracted Clauses ({clauses.length})
                 </h2>
+                <p
+                  className="text-xs text-gray-500 mt-1"
+                  data-testid="coverage-line"
+                >
+                  {coverageLine(coverage)}
+                </p>
               </div>
-              <ClauseTable clauses={clauses} />
+              <ClauseTable
+                clauses={clauses}
+                checks={review?.checks}
+                expectedTypes={review?.expected_types}
+                coverage={coverage}
+                onShowInContract={showInContract}
+              />
             </div>
           )}
 
@@ -325,6 +395,17 @@ function ReviewDetail() {
             </div>
           )}
         </div>
+
+        {reader && pages && (
+          <div className="col-start-2 row-start-1 row-span-2 sticky top-4 self-start">
+            <ContractReader
+              pages={pages}
+              spans={reader.spans}
+              title={reader.title}
+              onClose={closeReader}
+            />
+          </div>
+        )}
       </div>
     </div>
   );

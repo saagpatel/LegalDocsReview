@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:mock": "vite --mode mock",
     "dev:lean": "sh ./scripts/dev-lean.sh",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
