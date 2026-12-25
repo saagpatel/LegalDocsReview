@@ -1,7 +1,14 @@
+pub(crate) mod helper;
+
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct PdfExtractionResult {
     pub text: String,
     /// `None` when the page numbers cannot be trusted: no count is stored then.
@@ -18,20 +25,36 @@ pub struct PdfExtractionResult {
 /// checks the library version against Cargo.lock.
 pub const READER_VERSION: &str = "pdf-extract 0.7.12, page walk 1";
 
-/// Read a PDF on a blocking thread. The PDF library asserts on some files (a font with an unusual
-/// encoding, odd colour spaces, a page with no MediaBox); that panic ends this read and comes back
-/// as an ordinary error. It does not cover a file that makes the library recurse until the process
-/// aborts, or one that never finishes.
+/// What a person sees when the PDF library asserts on a file (a font with an unusual encoding, odd
+/// colour spaces, a page with no MediaBox).
+const CRASHED: &str = "The PDF reader crashed on this file. It may use features the reader does not support.";
+
+/// Read a PDF in a helper process, waiting for it on a blocking thread. A file that ends its reader,
+/// takes too long or takes too much memory comes back as an ordinary error. When this future is
+/// dropped, the helper is stopped.
 pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
-    match tauri::async_runtime::spawn_blocking(move || extract_text(&path)).await {
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let _stop = StopOnDrop(cancelled.clone());
+    match tauri::async_runtime::spawn_blocking(move || helper::read(&path, &cancelled)).await {
         Ok(result) => result,
-        Err(_) => Err(AppError::PdfExtraction(
-            "The PDF reader crashed on this file. It may use features the reader does not support.".into(),
-        )),
+        Err(_) => Err(AppError::PdfExtraction(CRASHED.into())),
     }
 }
 
+/// The same for tests that are not async.
+#[cfg(test)]
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
+    helper::read(path, &AtomicBool::new(false))
+}
+
+/// Only the helper calls this: a file can end the process that reads it.
+fn read_in_this_process(path: &Path) -> AppResult<PdfExtractionResult> {
     let bytes = std::fs::read(path)?;
     extract_from_bytes(&bytes)
 }
@@ -189,7 +212,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bad.pdf");
         std::fs::write(&path, &pdf).unwrap();
-        let err = tauri::async_runtime::block_on(read_blocking(path.clone())).err().expect("must fail, not panic");
+        let err = tauri::async_runtime::block_on(read_blocking(path.clone())).expect_err("must fail, not panic");
         assert!(err.to_string().contains("crashed"), "{err}");
         // A second read still works: nothing is left broken.
         assert!(tauri::async_runtime::block_on(read_blocking(path)).is_err());

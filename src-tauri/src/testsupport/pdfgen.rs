@@ -30,7 +30,27 @@ pub fn build_pdf_compact(pages: &[Vec<String>]) -> Vec<u8> {
     build(pages, true, false)
 }
 
+/// The same with one more object, which no page uses. The PDF library parses it all the same.
+pub fn build_pdf_with(pages: &[Vec<String>], extra_object: String) -> Vec<u8> {
+    let mut objects = page_objects(pages, false, false);
+    objects.push(extra_object);
+    assemble(&objects, "")
+}
+
+/// The same, locked with a password nobody knows.
+pub fn build_pdf_locked(pages: &[Vec<String>]) -> Vec<u8> {
+    let mut objects = page_objects(pages, false, false);
+    let key = "41".repeat(32);
+    objects.push(format!("<< /Filter /Standard /V 1 /R 2 /P -4 /O <{key}> /U <{key}> >>"));
+    let trailer = format!("/Encrypt {} 0 R /ID [<{key}> <{key}>]", objects.len());
+    assemble(&objects, &trailer)
+}
+
 fn build(pages: &[Vec<String>], compact: bool, nested: bool) -> Vec<u8> {
+    assemble(&page_objects(pages, compact, nested), "")
+}
+
+fn page_objects(pages: &[Vec<String>], compact: bool, nested: bool) -> Vec<String> {
     let n = pages.len();
     // Object numbering: 1 catalog, 2 pages, 3 font, then (page, content) pairs.
     let mut objects: Vec<String> = Vec::new();
@@ -54,10 +74,17 @@ fn build(pages: &[Vec<String>], compact: bool, nested: bool) -> Vec<u8> {
     if nested {
         objects.push(format!("<< /Type /Pages /Parent 2 0 R /Kids [{}] /Count {n} >>", kids.join(" ")));
     }
+    if compact {
+        objects = objects.iter().map(|body| body.replace("/Type /", "/Type/")).collect();
+    }
+    objects
+}
+
+/// Write numbered objects out as a file. `trailer` goes into the trailer dictionary.
+fn assemble(objects: &[String], trailer: &str) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
-        let body = if compact { body.replace("/Type /", "/Type/") } else { body.clone() };
         offsets.push(out.len());
         out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, body).as_bytes());
     }
@@ -67,7 +94,7 @@ fn build(pages: &[Vec<String>], compact: bool, nested: bool) -> Vec<u8> {
         out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
     }
     out.extend_from_slice(
-        format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", objects.len() + 1, xref).as_bytes(),
+        format!("trailer\n<< /Size {} /Root 1 0 R {trailer} >>\nstartxref\n{}\n%%EOF\n", objects.len() + 1, xref).as_bytes(),
     );
     out
 }
