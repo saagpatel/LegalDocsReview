@@ -9,7 +9,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction};
 
 use super::{compute_file_hash, get_file_size};
 use crate::db::documents::{self, CreateDocument, Document};
@@ -95,17 +95,31 @@ fn put_in_place(aside: &Path, stored: &Path) -> io::Result<()> {
 /// uploaded twice: it stays until the last of its documents goes. The disk decides what is one file,
 /// because on a Mac `Lease.pdf` and `lease.pdf` are.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
-    let stored = PathBuf::from(documents::get_by_id(conn, id)?.stored_path);
+    let tx = conn.unchecked_transaction()?;
+    let stored = delete_undecided(&tx, id)?;
+    tx.commit()?;
+    // An upload in another instance sees the row until the commit, and can have put its file in place.
+    remove_if_there(stored.as_deref())
+}
+
+/// Gives the stored file, unless another document uses it.
+fn delete_undecided(tx: &Transaction, id: &str) -> AppResult<Option<PathBuf>> {
+    let stored = PathBuf::from(documents::get_by_id(tx, id)?.stored_path);
     let real = fs::canonicalize(&stored).ok();
-    let shared = documents::other_stored_paths(conn, id)?.iter().map(Path::new).any(|other| {
+    let shared = documents::other_stored_paths(tx, id)?.iter().map(Path::new).any(|other| {
         other == stored || (real.is_some() && fs::canonicalize(other).ok() == real)
     });
-    if !shared && stored.exists() {
-        remove_file(&stored)?;
+    let stored = (!shared).then_some(stored);
+    remove_if_there(stored.as_deref())?;
+    documents::delete(tx, id)?;
+    Ok(stored)
+}
+
+fn remove_if_there(stored: Option<&Path>) -> AppResult<()> {
+    match stored {
+        Some(stored) if stored.exists() => Ok(remove_file(stored)?),
+        _ => Ok(()),
     }
-    let tx = conn.unchecked_transaction()?;
-    documents::delete(&tx, id)?;
-    Ok(tx.commit()?)
 }
 
 /// Removes a stored file. If that is refused, Finder's lock may be on it, because earlier versions
@@ -368,6 +382,35 @@ mod tests {
         assert!(still_wanted(&conn, &gone.id, Path::new(&gone.stored_path)).is_err());
         assert!(still_wanted(&conn, &kept.id, Path::new(&kept.stored_path)).is_ok());
         assert_eq!(app.files(), [format!("{}.pdf", kept.id)]);
+    }
+
+    #[test]
+    fn a_file_put_in_place_while_another_instance_deletes_its_document_goes_too() {
+        let app = app();
+        fs::create_dir(&app.docs).unwrap();
+        let path = app.dir.path().join("test.db");
+        let (uploader, deleter) = (Database::new(&path).unwrap(), Database::new(&path).unwrap());
+        let (uploader, deleter) = (uploader.conn.lock().unwrap(), deleter.conn.lock().unwrap());
+        let aside = copy_aside(&app.source("a contract"), &app.docs, "x").unwrap();
+        let stored = stored_path(&app.docs, "x");
+        let new = CreateDocument {
+            filename: "Lease.pdf".into(),
+            original_path: "/elsewhere/Lease.pdf".into(),
+            stored_path: stored.to_string_lossy().to_string(),
+            file_hash: "h".into(),
+            file_size: 10,
+            contract_type: "lease".into(),
+        };
+        documents::insert_as(&uploader, "x", &new).unwrap();
+
+        let tx = deleter.unchecked_transaction().unwrap();
+        let to_remove = delete_undecided(&tx, "x").unwrap();
+        // The delete is not decided yet, so the upload still sees its row and keeps the file.
+        put_in_place(&aside, &stored).unwrap();
+        assert!(still_wanted(&uploader, "x", &stored).is_ok() && stored.exists());
+        tx.commit().unwrap();
+        remove_if_there(to_remove.as_deref()).unwrap();
+        assert!(app.files().is_empty());
     }
 
     #[test]
