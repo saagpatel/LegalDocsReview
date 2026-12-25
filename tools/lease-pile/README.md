@@ -135,3 +135,16 @@ uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
 uv run python -m tests.odd_labels --count 2000 --seed 1
 ```
+
+The planted ten: ten odd clauses are hidden in ten plain made-up leases, one in each. At least nine
+have to come back as single, word for word, with at most five false finds.
+
+```bash
+uv run python -m tests.planted --count 200 --seed 1
+```
+
+The labels for it are written by hand, by whoever wrote the leases. So it proves that storing,
+counting and finding work. It does not prove that a model labels well, nor that real odd clauses
+are found. It also shows what happens when some labels use other words than the rest: the ordinary
+clauses behind them come back as false finds, unless each pair in `to-compare.jsonl` is really
+looked at.
