@@ -225,6 +225,26 @@ pub async fn run_risk_assessment(
     Ok(ra)
 }
 
+/// The clauses of one stored reading checked against the contract, with the text the ranges point
+/// into, so the screen can never highlight a range in another version of the text.
+#[derive(serde::Serialize)]
+pub struct ClauseChecks {
+    pub pages: Vec<pages::PageRow>,
+    pub checks: Vec<verify::ShownCheck>,
+}
+
+pub async fn clause_checks(db: &Database, extraction_id: &str) -> AppResult<ClauseChecks> {
+    let stored = extractions::get_by_id(&db.conn.lock().expect("db lock poisoned"), extraction_id)?;
+    let extraction: ExtractionResponse = serde_json::from_str(&stored.extracted_data)
+        .map_err(|e| AppError::AiProvider(format!("Failed to parse stored extraction: {e}")))?;
+    backfill_pages(db, &stored.document_id).await;
+    let (read_pages, _) = pages_to_read(&db.conn.lock().expect("db lock poisoned"), &stored.document_id)?;
+    Ok(ClauseChecks {
+        checks: verify::check_clauses(&read_pages, &extraction.clauses).into_iter().map(verify::ShownCheck::from).collect(),
+        pages: read_pages.into_iter().map(|p| pages::PageRow { page_number: p.number as i32, text: p.text }).collect(),
+    })
+}
+
 pub async fn run_full_analysis(
     db: &Database,
     provider: Arc<dyn AiProvider>,
