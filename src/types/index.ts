@@ -52,6 +52,38 @@ export interface ExtractedClause {
   importance: "high" | "medium" | "low";
 }
 
+/** A page of the contract as stored. Page number 0: text without page numbers. */
+export interface ContractPage {
+  page_number: number;
+  text: string;
+}
+
+/** A byte range (UTF-8) of one page's text. */
+export interface QuoteSpan {
+  page: number;
+  start: number;
+  end: number;
+}
+
+export interface ClauseCheck {
+  /** Found in the contract, looked for and missing, or too short to look for. */
+  state: "found" | "missing" | "too_short";
+  spans: QuoteSpan[];
+  /** The same words stand in more than one place. */
+  several: boolean;
+  /** Words just before and after the quote, unless a paragraph starts or ends there. */
+  before: string | null;
+  after: string | null;
+  /** Headers, footers and page numbers inside the quote that were skipped. */
+  skipped: string[];
+}
+
+/** One check per clause of a stored reading, and the text the ranges point into. */
+export interface ClauseChecks {
+  pages: ContractPage[];
+  checks: ClauseCheck[];
+}
+
 /** How much of the contract a reading covered. Absent on results made before it was recorded. */
 export interface Coverage {
   page_count: number;
@@ -77,6 +109,8 @@ export interface RiskAssessment {
   overall_score: number;
   risk_level: RiskLevel;
   flags: string;
+  /** How many clauses the score left out. Null: made before quotes were checked. */
+  unconfirmed_clauses?: number | null;
   summary: string | null;
   ai_provider: string;
   created_at: string;
@@ -88,6 +122,19 @@ export interface RiskFlag {
   description: string;
   clause_reference: string | null;
   suggestion: string | null;
+}
+
+/** One change between two contracts, with a few words around it. */
+export interface TextChange {
+  parts: { op: "same" | "removed" | "added"; text: string }[];
+  page_a: number | null;
+  page_b: number | null;
+}
+
+export interface ComparisonResult {
+  changes: TextChange[];
+  /** What was left out or could not be compared. */
+  notes: string[];
 }
 
 export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {
