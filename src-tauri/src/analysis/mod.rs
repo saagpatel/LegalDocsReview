@@ -173,8 +173,7 @@ pub async fn run_risk_assessment(
     }
 
     if unconfirmed > 0 {
-        let confirmed: Vec<&str> = seen.clauses.iter().map(|c| c.clause_type.as_str()).collect();
-        let left_out = risk_rules::leave_out_unconfirmed(&mut risk_result.flags, &seen.unconfirmed_types, &confirmed);
+        risk_rules::note_unconfirmed(&mut risk_result.flags, &seen.unconfirmed_types);
         let titles: Vec<String> = extraction
             .clauses
             .iter()
@@ -184,12 +183,10 @@ pub async fn run_risk_assessment(
             .collect();
         // A paragraph of its own, so that the report can tell it from the model's summary.
         risk_result.summary = format!(
-            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract or is too short to check): {}. The model did not see them when it gave the score.{}\n\n{}",
+            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract or is too short to check): {}. The model did not see them when it gave the score.\n\n{}",
             titles.join(", "),
-            if left_out.is_empty() { String::new() } else { format!(" {} flag(s) calling one of them missing were left out. The number was not worked out again after that.", left_out.len()) },
             risk_result.summary
         );
-        left_out_flags.extend(left_out);
     }
 
     // Apply rule-based risk checks. They look at every clause, confirmed or not.

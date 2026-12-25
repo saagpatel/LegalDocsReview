@@ -149,16 +149,6 @@ fn load_reading(
     Ok((ext.extracted_data, risk.clone()))
 }
 
-/// Why flags about something missing were left out.
-fn left_out_reason(extraction: &ExtractionResponse, checks: &[Lookup]) -> &'static str {
-    let part = !extraction.coverage.as_ref().is_some_and(|c| c.is_whole());
-    match (part, checks.iter().any(|c| !verify::is_confirmed(c))) {
-        (true, true) => "some of the contract could not be read, or the clause they are about is not confirmed",
-        (false, _) => "the clause they are about is not confirmed",
-        (true, false) => "some of the contract could not be read",
-    }
-}
-
 fn build_report_content(
     extraction: &ExtractionResponse,
     checks: &[Lookup],
@@ -269,8 +259,7 @@ fn build_report_content(
 
     if !left_out.is_empty() {
         content.push_str(&format!(
-            "\nNot counted, because {} ({}):\n",
-            left_out_reason(extraction, checks),
+            "\nNot counted, because some of the contract could not be read ({}):\n",
             left_out.len()
         ));
         for flag in left_out.iter() {
