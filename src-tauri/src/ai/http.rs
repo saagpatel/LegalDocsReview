@@ -336,7 +336,7 @@ mod tests {
             for mut stream in listener.incoming().flatten() {
                 let Some((path, _)) = read_request(&mut stream) else { break };
                 versions += usize::from(path == "/api/version");
-                parts += usize::from(path == "/api/generate");
+                parts += i32::from(path == "/api/generate");
                 let (status, body) = match path.as_str() {
                     "/api/version" if versions == 2 => ("503 X", "busy".to_string()),
                     "/api/version" => ("200 OK", r#"{"version": "0.0.0"}"#.to_string()),
