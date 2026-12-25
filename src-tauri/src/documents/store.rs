@@ -13,6 +13,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use unicode_normalization::UnicodeNormalization;
 
 use super::{compute_file_hash, get_file_size};
 use crate::db::documents::{self, CreateDocument, Document};
@@ -102,13 +103,18 @@ pub fn forget(conn: &Connection, id: &str) -> AppResult<Leftover> {
 }
 
 /// Whether two stored paths may lead to one file in the app's folder. Only names count: the app makes
-/// no links there. A disk may see no difference between "Lease" and "LEASE", or between two ways to
-/// write "ü", so two names with other letters than plain ones are one if their content is the same.
+/// no links there. Many disks see no difference between "Lease" and "LEASE", "sale" and "ſale", or two
+/// ways to write "ü". Taking two names for one keeps a file; telling them apart would remove it.
 fn may_be_one_file(a: &str, b: &str) -> bool {
-    let name = |path: &str| Path::new(path).file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let content = |name: &str| name.split('_').next().unwrap_or_default().to_string();
-    let (a, b) = (name(a), name(b));
-    !a.is_empty() && (a == b || (!a.is_ascii() && !b.is_ascii() && content(&a) == content(&b)))
+    let name = |path: &str| Path::new(path).file_name().map(|name| as_disks_compare(&name.to_string_lossy()));
+    name(a).is_some() && name(a) == name(b)
+}
+
+/// Without case, and with every accent as a sign of its own. The capital "ẞ" becomes "ss" only when it
+/// is made small first.
+fn as_disks_compare(name: &str) -> String {
+    let small = name.nfd().collect::<String>().to_lowercase().to_uppercase().to_lowercase();
+    small.nfd().collect()
 }
 
 impl Leftover {
@@ -122,7 +128,8 @@ impl Leftover {
         if is_shared {
             return Some("Its file was kept, because another document uses it.".into());
         }
-        // A link or a folder is not what the app has put there. `remove_file` never follows a link.
+        // A link or a folder is not what the app has put there. If one takes the place of the file right
+        // after this look, `remove_file` removes at most the link itself, and never what it leads to.
         let removed = match fs::symlink_metadata(&stored) {
             Ok(entry) if !entry.is_file() => return Some(format!("There is a link or a folder in place of its file, which was left alone: {stored}")),
             Ok(_) => fs::remove_file(&stored),
@@ -329,12 +336,16 @@ mod tests {
 
     #[test]
     fn a_file_that_two_old_uploads_share_stays_until_the_last_one_is_deleted() {
-        for (one, two) in [("3f1c9ab0_Lease.pdf", "3f1c9ab0_Lease.pdf"), ("3f1c9ab0_Lease.pdf", "3f1c9ab0_LEASE.pdf"), ("3f1c9ab0_B\u{fc}ro.pdf", "3f1c9ab0_Bu\u{308}ro.pdf")] {
+        let names = [
+            ["Lease", "Lease"], ["Lease", "LEASE"], ["B\u{fc}ro", "Bu\u{308}ro"], ["B\u{fc}ro", "BU\u{308}RO"], ["sale", "\u{17f}ale"],
+            ["Stra\u{df}e", "STRASSE"], ["Stra\u{df}e", "STRA\u{1e9e}E"], ["\u{212a}ing", "king"],
+        ];
+        for [one, two] in names.into_iter().flat_map(|[a, b]| [[a, b], [b, a]]).map(|pair| pair.map(|name| format!("3f1c9ab0_{name}.pdf"))) {
             let app = app();
             fs::create_dir_all(&app.docs).unwrap();
-            fs::write(app.docs.join(one), "a contract").unwrap();
+            fs::write(app.docs.join(&one), "a contract").unwrap();
             let conn = app.db.conn.lock().unwrap();
-            let [first, second] = [one, two].map(|name| old_row(&conn, &app.docs.join(name)));
+            let [first, second] = [&one, &two].map(|name| old_row(&conn, &app.docs.join(name)));
             let note = delete(&conn, &second.id).unwrap();
             assert_eq!(note.as_deref(), Some("Its file was kept, because another document uses it."), "{two}");
             assert_eq!(text(&first), "a contract");
@@ -348,15 +359,15 @@ mod tests {
     fn a_file_of_its_own_goes_whatever_else_is_there() {
         let app = app();
         let docs = ["one", "one", "two"].map(|content| app.upload(content).unwrap());
-        let old = app.docs.join("3f1c9ab0_L\u{e4}ufer.pdf");
-        fs::write(&old, "old").unwrap();
         let conn = app.db.conn.lock().unwrap();
-        for other in ["77aa00ff_L\u{e4}ufer.pdf", ""] {
-            old_row(&conn, Path::new(other));
-        }
-        let old = old_row(&conn, &old);
-        for id in [&docs[0].id, &old.id] {
-            assert_eq!(delete(&conn, id).unwrap(), None);
+        old_row(&conn, Path::new(""));
+        // The same content under two names, and one name for two contents.
+        let old = ["3f1c9ab0_B\u{fc}ro.pdf", "3f1c9ab0_M\u{e4}rz.pdf", "77aa00ff_B\u{fc}ro.pdf"].map(|name| {
+            fs::write(app.docs.join(name), "old").unwrap();
+            old_row(&conn, &app.docs.join(name))
+        });
+        for doc in [&docs[0], &old[0], &old[1], &old[2]] {
+            assert_eq!(delete(&conn, &doc.id).unwrap(), None);
         }
         drop(conn);
         assert_eq!(app.files().len(), 2);
