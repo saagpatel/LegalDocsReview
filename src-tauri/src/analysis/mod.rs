@@ -8,6 +8,8 @@ pub(crate) mod report;
 #[cfg(test)]
 mod verify_tests;
 #[cfg(test)]
+mod risk_parts_tests;
+#[cfg(test)]
 mod reading_flow_tests;
 
 use std::sync::Arc;
@@ -140,7 +142,7 @@ pub async fn run_risk_assessment(
     for_scoring.unconfirmed_types = unconfirmed.clone();
     for_scoring.raw_json = String::new();
 
-    let mut risk_result = provider.score_risk(&for_scoring, &contract_type).await?;
+    let mut risk_result = score_in_parts(&provider, &for_scoring, &contract_type).await?;
 
     if !complete {
         risk_result.flags.retain(|f| !risk_rules::claims_missing(&f.description));
@@ -177,6 +179,74 @@ pub async fn run_risk_assessment(
     documents::update_status(&conn, document_id, "analyzed", None)?;
 
     Ok(ra)
+}
+
+/// Score the clauses in parts when they do not fit one call, and merge the answers. A part saw
+/// only some of the clauses, so it is told not to call anything missing, and any flag that still
+/// claims a missing clause is dropped. Flags are merged without repeats; the score is the highest
+/// part score, so the riskiest part is never averaged away.
+async fn score_in_parts(
+    provider: &Arc<dyn AiProvider>,
+    scoring: &ExtractionResponse,
+    contract_type: &ContractType,
+) -> AppResult<crate::ai::RiskAssessmentResponse> {
+    let budget = provider.risk_budget_bytes().await?;
+    let parts = split_clauses(&scoring.clauses, budget);
+    if parts.len() <= 1 {
+        return provider.score_risk(scoring, contract_type).await;
+    }
+    let mut merged: Option<crate::ai::RiskAssessmentResponse> = None;
+    let mut summaries: Vec<String> = Vec::new();
+    for part in parts {
+        let mut piece = scoring.clone();
+        piece.clauses = part;
+        // The part is not the whole contract: the prompt tells the model not to report anything missing.
+        if let Some(c) = piece.coverage.as_mut() {
+            c.complete = false;
+        }
+        let mut r = provider.score_risk(&piece, contract_type).await?;
+        r.flags.retain(|f| !risk_rules::claims_missing(&f.description));
+        if !r.summary.trim().is_empty() {
+            summaries.push(r.summary.trim().to_string());
+        }
+        match merged.as_mut() {
+            None => merged = Some(r),
+            Some(m) => {
+                m.overall_score = m.overall_score.max(r.overall_score);
+                for f in r.flags {
+                    let dup = m.flags.iter().any(|x| x.description.to_lowercase() == f.description.to_lowercase());
+                    if !dup {
+                        m.flags.push(f);
+                    }
+                }
+            }
+        }
+    }
+    let mut m = merged.ok_or_else(|| AppError::AiProvider("No clauses to score".to_string()))?;
+    m.risk_level = if m.overall_score <= 33 { "low" } else if m.overall_score <= 66 { "medium" } else { "high" }.to_string();
+    m.summary = summaries.join(" ");
+    Ok(m)
+}
+
+/// Group clauses so that each group's JSON fits `budget` bytes. One oversize clause gets a group
+/// of its own and will be refused honestly by the guard.
+fn split_clauses(clauses: &[crate::ai::ExtractedClause], budget: Option<usize>) -> Vec<Vec<crate::ai::ExtractedClause>> {
+    let Some(budget) = budget else { return vec![clauses.to_vec()] };
+    let mut parts: Vec<Vec<crate::ai::ExtractedClause>> = Vec::new();
+    let mut used = 0usize;
+    for c in clauses {
+        let size = serde_json::to_string_pretty(c).map(|s| s.len()).unwrap_or(0) + 2;
+        if parts.last().is_none() || used + size > budget {
+            parts.push(Vec::new());
+            used = 0;
+        }
+        parts.last_mut().expect("a part exists").push(c.clone());
+        used += size;
+    }
+    if parts.is_empty() {
+        parts.push(Vec::new());
+    }
+    parts
 }
 
 /// What the review screen needs: a check for every stored clause, and the clause types the

@@ -13,6 +13,11 @@ pub trait AiProvider: Send + Sync {
         Ok(None)
     }
 
+    /// How many bytes of clauses one risk call can carry. `None` means no practical limit.
+    async fn risk_budget_bytes(&self) -> AppResult<Option<usize>> {
+        Ok(None)
+    }
+
     /// Extract clauses from one window of text.
     async fn extract_clauses(
         &self,
