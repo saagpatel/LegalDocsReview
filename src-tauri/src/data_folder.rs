@@ -233,6 +233,18 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
+    fn what_is_made_in_the_open_folder_does_not_go_by_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, away] = ["first", "away"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&first).unwrap();
+        let folder = DataFolder::open(&first).unwrap();
+        std::fs::rename(&first, &away).unwrap();
+        std::fs::create_dir(&first).unwrap();
+        folder.open_or_create("in-use.lock").unwrap();
+        assert!(away.join("in-use.lock").exists() && !first.join("in-use.lock").exists());
+    }
+
+    #[test]
     fn a_link_or_a_folder_is_not_removed() {
         let dir = tempfile::tempdir().unwrap();
         let docs = DataFolder::open(dir.path()).unwrap().folder_or_create("documents").unwrap();
