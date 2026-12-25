@@ -466,7 +466,7 @@ mod tests {
             (doc.processing_status, doc.error_message.unwrap_or_default())
         };
         let stored = || extractions::list_by_document(&db.conn.lock().unwrap(), &id).unwrap();
-        assert_eq!(stored().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), [whole.id.clone()]);
+        assert!(matches!(stored().as_slice(), [only] if only.id == whole.id), "the earlier reading is the only one");
         assert_eq!(status(), ("extracted".to_string(), "Stopped by the test.".to_string()));
 
         // Stopped after the whole contract was read: the reading is stored, and the message says why
