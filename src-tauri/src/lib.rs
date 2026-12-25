@@ -15,8 +15,6 @@ mod testsupport;
 pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
 
-use db::Database;
-
 use commands::baseline_commands::*;
 use commands::document_commands::*;
 use commands::settings_commands::*;
@@ -67,6 +65,7 @@ pub fn run() {
             get_document_pages,
             list_documents,
             mark_baseline,
+            unmark_baseline,
             delete_document,
             get_document_stats,
             // Settings
