@@ -92,7 +92,7 @@ function BaselineList({ baselines }: { baselines: Document[] }) {
             onClick={() => setAll(!all)}
             className="shrink-0 rounded-lg px-3 py-2 text-sm text-brand-600 hover:bg-gray-50"
           >
-            {all ? "Show fewer" : `Show all (${baselines.length})`}
+            {all ? "Show fewer" : `Show all baselines (${baselines.length})`}
           </button>
         )}
       </div>
@@ -175,9 +175,9 @@ function Dashboard() {
       <div className="bg-white rounded-xl border border-gray-200">
         <div className="px-4 py-3 border-b border-gray-200">
           <h2 className="font-semibold">Recent Documents</h2>
-          {baselines.length === 0 && documents.length > 0 && (
+          {baselines.length === 0 && documents.some((d) => d.raw_text) && (
             <p className="text-xs text-gray-600">
-              To compare others with one of them, open it and choose “Use as
+              To list a contract first in Comparison, open it and choose “Use as
               baseline”.
             </p>
           )}

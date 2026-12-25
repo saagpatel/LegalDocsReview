@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
   ArrowLeft,
@@ -69,12 +69,23 @@ function Review({ id }: { id: string | undefined }) {
       (generatingReport && "Writing the report"),
   );
 
+  // Counts the changes of the baseline mark. A read that began before the last one may still answer
+  // with the old mark, so then the mark on the screen stays.
+  const markChanges = useRef(0);
+  const readDocument = useCallback(async (documentId: string) => {
+    const before = markChanges.current;
+    const read = await getDocument(documentId);
+    const outdated = before !== markChanges.current;
+    setDoc((shown) =>
+      shown && outdated ? { ...read, is_baseline: shown.is_baseline } : read,
+    );
+  }, []);
+
   const loadDocument = useCallback(async () => {
     if (!id) return;
     try {
       setLoading(true);
-      const document = await getDocument(id);
-      setDoc(document);
+      await readDocument(id);
 
       // Load existing analysis if available
       const [exts, risks] = await Promise.all([
@@ -120,7 +131,7 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, readDocument]);
 
   useEffect(() => {
     loadDocument();
@@ -146,8 +157,7 @@ function Review({ id }: { id: string | undefined }) {
       setRiskSummary(result.summary);
       toast.success(`Analysis complete: ${doc?.filename ?? "document"}`);
       // Reload document to get updated status
-      const updated = await getDocument(id);
-      setDoc(updated);
+      await readDocument(id);
     } catch (err) {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -158,21 +168,25 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setAnalyzing(false);
     }
-  }, [id, doc?.filename, loadDocument]);
+  }, [id, doc?.filename, loadDocument, readDocument]);
 
   const isBaseline = !!doc?.is_baseline;
+  const filename = doc?.filename ?? "The document";
   const handleMarkBaseline = useCallback(async () => {
     if (!id || isBaseline) return;
     try {
       await markBaseline(id);
+      markChanges.current += 1;
       setDoc((d) => d && { ...d, is_baseline: true });
-      toast.success("Marked as a baseline. It is listed first in Comparison.");
+      toast.success(
+        `${filename} is a baseline now. Baselines are listed first in Comparison.`,
+      );
     } catch (err) {
       toast.error(
-        `Could not mark it: ${err instanceof Error ? err.message : String(err)}`,
+        `${filename} could not be marked: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-  }, [id, isBaseline]);
+  }, [id, isBaseline, filename]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;

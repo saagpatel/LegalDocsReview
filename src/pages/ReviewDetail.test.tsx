@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import toast from "react-hot-toast";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
@@ -97,4 +98,53 @@ it("marks a document as a baseline and says so", async () => {
   const asked = invoke.mock.calls.length;
   fireEvent.click(button);
   expect(invoke).toHaveBeenCalledTimes(asked);
+});
+
+it("keeps the button and says so when the mark is refused", async () => {
+  const refused = Promise.reject(new Error("disk full"));
+  refused.catch(() => {});
+  open({ mark_baseline: refused });
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  fireEvent.click(button);
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "one.pdf could not be marked: disk full",
+    ),
+  );
+  expect(button).toHaveTextContent("Use as baseline");
+  expect(screen.queryByText(/· Baseline$/)).not.toBeInTheDocument();
+});
+
+it("keeps a new mark when an older read of the document arrives after it", async () => {
+  const slow: Record<string, Promise<unknown>> = {
+    analyze_document: Promise.resolve({
+      extraction_id: "e2",
+      extraction_data: clauses("New"),
+      overall_score: 10,
+      risk_level: "low",
+      risk_flags: [],
+      summary: "",
+    }),
+  };
+  open(slow);
+  const analyze = await screen.findByRole("button", { name: /^Run AI/ });
+  let answer: (value: unknown) => void = () => {};
+  slow.get_document = new Promise((done) => (answer = done));
+  fireEvent.click(analyze);
+  await screen.findByText("New");
+  fireEvent.click(screen.getByRole("button", { name: "Use as baseline" }));
+  await screen.findByText(/· Baseline$/);
+  await act(async () =>
+    answer({
+      id: "one",
+      filename: "one.pdf",
+      file_size: 1,
+      contract_type: "lease",
+      raw_text: "text",
+      processing_status: "analyzed",
+      is_baseline: false,
+    }),
+  );
+  // The rest of the answer counts, only its mark is out of date.
+  expect(screen.getByText(/Analyzed · Baseline$/)).toBeInTheDocument();
 });
