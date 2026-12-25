@@ -11,7 +11,9 @@
     "src-tauri/src/ai/openai.rs": 2,
     "src-tauri/src/error.rs": 2
   },
-  "programs": {},
+  "programs": {
+    "src-tauri/src/documents/pdf/helper.rs": 1
+  },
   "links": {},
   "senders": {
     "client_for": {
@@ -26,7 +28,6 @@
     "create_provider": {
       "src/pages/Settings.tsx": 1,
       "src-tauri/src/commands/analysis_commands.rs": 2,
-      "src-tauri/src/commands/comparison_commands.rs": 2,
       "src-tauri/src/commands/report_commands.rs": 2
     },
     "extract_clauses": {
@@ -59,15 +60,6 @@
       "src-tauri/src/commands/analysis_commands.rs": 1,
       "src-tauri/src/lib.rs": 1
     },
-    "compare_documents": {
-      "src/lib/commands.ts": 1,
-      "src-tauri/src/ai/claude.rs": 1,
-      "src-tauri/src/ai/ollama.rs": 1,
-      "src-tauri/src/ai/openai.rs": 1,
-      "src-tauri/src/ai/provider.rs": 1,
-      "src-tauri/src/commands/comparison_commands.rs": 2,
-      "src-tauri/src/lib.rs": 1
-    },
     "generate_report": {
       "src/lib/commands.ts": 1,
       "src-tauri/src/commands/report_commands.rs": 1,
@@ -77,19 +69,12 @@
       "src/lib/commands.ts": 1,
       "src/pages/ReviewDetail.tsx": 2
     },
-    "compareDocuments": {
-      "src/lib/commands.ts": 1,
-      "src/pages/Comparison.tsx": 2
-    },
     "generateReport": {
       "src/lib/commands.ts": 1,
       "src/pages/ReviewDetail.tsx": 2
     },
     "handleAnalyze": {
       "src/pages/ReviewDetail.tsx": 2
-    },
-    "handleCompare": {
-      "src/pages/Comparison.tsx": 2
     },
     "handleGenerateReport": {
       "src/pages/ReviewDetail.tsx": 2
