@@ -16,10 +16,15 @@ those in than lose an amount, but it has limits:
 - Files that are neither UTF-8 nor Windows-1252 come out garbled.
 
 `lease_pile/split.py` cuts the paragraphs of a lease at its own clause numbers, with plain
-code and no model. It leaves out the table of contents, a numbered summary in front, and
-what stands behind the signatures, unless the numbers of the lease carry on there. Two
-styles are not understood: numbers without a stop ("1 PREMISES"), and articles whose
-sections each start at 1 again.
+code and no model. It tries to leave out the table of contents, a numbered summary in front,
+and what stands behind the signatures. Leases are numbered in many ways, and some come out
+wrong: numbers without a stop ("1 PREMISES"), "I. Title", "(1) Title", articles whose
+sections each start at 1 again, a jump of more than three numbers, exhibits behind a closing
+that it does not know.
+
+So it checks its result against the numbers that it did not use. `Split.doubts` names what
+does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that
+the clauses are right.
 
 ## Tests
 

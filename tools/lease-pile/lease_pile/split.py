@@ -1,10 +1,15 @@
 """Splits a lease at its own numbered headings, with plain code, not a model.
 
 The signature page and the exhibits behind it are not part of any clause.
+
+Leases are numbered in too many ways for rules like these to be right every time. So the result
+is checked against the numbers that were not used, and `Split.doubts` says what does not add up.
+Leave a lease with doubts out, or look at it.
 """
 
 import re
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from statistics import median
 
 NUMBER = re.compile(
@@ -22,6 +27,8 @@ BORDER = re.compile(
     re.IGNORECASE,
 )
 SHORT = 90
+LONGEST_LIST = 15
+"""More numbers than this inside one clause are perhaps the rules of an exhibit."""
 MOST_NUMBERS = 3000
 """Far more than any lease has. Keeps a page full of numbers from taking minutes."""
 
@@ -43,6 +50,13 @@ class Clause:
 
 
 @dataclass(frozen=True)
+class Split:
+    clauses: list[Clause]
+    doubts: list[str]
+    """Signs that the clauses are not the ones of the lease. Empty does not prove that they are."""
+
+
+@dataclass(frozen=True)
 class Candidate:
     """A line that opens with a number, which may or may not be a heading."""
 
@@ -53,6 +67,10 @@ class Candidate:
     weight: int
     after_border: int
     """How many borders stand before it."""
+    named: bool
+    """Whether a word such as "Section" stands in front, as in a cross reference."""
+    size: int
+    """The letters from here to the next number."""
 
 
 def _roman(value: str) -> int:
@@ -143,8 +161,7 @@ def _best_run(found: list[Candidate]) -> list[Candidate]:
     return run[::-1]
 
 
-def _clauses(run: list[Candidate], borders: list[int], lease: str) -> list[Clause]:
-    end = next((border for border in borders if border > run[-1].start), len(lease))
+def _clauses(run: list[Candidate], end: int, lease: str) -> list[Clause]:
     clauses = []
     article, title = 0, ""
     for at, one in enumerate(run):
@@ -164,10 +181,56 @@ def _has_text(clauses: list[Clause]) -> bool:
     return bool(clauses) and median(len(clause.text) for clause in clauses) >= 100
 
 
-def split(paragraphs: list[str]) -> list[Clause]:
+def _doubts(found: list[Candidate], run: list[Candidate], end: int, signed: bool) -> list[str]:
+    """What the numbers that open no clause say against this run."""
+    used = {one.start for one in run}
+    unused = [one for one in found if one.start not in used]
+    doubts = []
+    if any(one.start < run[0].start and one.size >= 100 for one in unused):
+        doubts.append("numbered text stands in front of the first clause")
+    behind = [one for one in unused if one.start >= end]
+    if not signed and any(_follows(one.parts, run[-1].parts) for one in behind):
+        doubts.append(f"the lease may go on behind clause {run[-1].number}")
+
+    chosen = {one.parts: one for one in run}
+    for one, following in zip(run, [*run[1:], None], strict=True):
+        until = following.start if following else end
+        lists: list[int] = []
+        items = 0
+        for other in unused:
+            if not one.start < other.start < until:
+                continue
+            twin = chosen.get(other.parts)
+            if twin and other.weight > twin.weight and not other.named:
+                doubts.append(f"another line in clause {one.number} looks more like the heading of {other.number}")
+            if other.named:
+                continue
+            if len(other.parts) > 1:
+                if twin:
+                    doubts.append(f"{other.number} stands twice")
+                # Not a rent such as 3.50.
+                if other.weight == 3 and other.parts[-1] <= 40 and other.parts > one.parts:
+                    doubts.append(f"{other.number} opens no clause")
+                continue
+            number = other.parts[0]
+            items += 1
+            if number == 1:
+                lists.append(1)
+            elif any(last + 1 == number for last in lists):
+                while lists[-1] + 1 != number:
+                    lists.pop()
+                lists[-1] = number
+            else:
+                doubts.append(f"{number} in clause {one.number} belongs to no list")
+        if items > LONGEST_LIST:
+            doubts.append(f"clause {one.number} holds {items} numbers, perhaps an exhibit")
+    return list(dict.fromkeys(doubts))
+
+
+def split(paragraphs: list[str]) -> Split:
     lease = "\n".join(paragraphs)
     found: list[Candidate] = []
-    borders: list[int] = []
+    borders: list[tuple[int, bool]] = []
     signed: int | None = None
     front_signed: int | None = None
     start = 0
@@ -179,10 +242,13 @@ def split(paragraphs: list[str]) -> list[Clause]:
             heading = _heading(line[match.end() :] or ("" if NUMBER.match(following) else following))
             in_a_list = len(line) <= SHORT and NUMBER.match(following)
             weight = 1 if in_a_list else 3 if _looks_like_a_title(heading) else 2
-            found.append(Candidate(start, _parts(value), value, heading, weight, len(borders)))
+            if found:
+                found[-1] = replace(found[-1], size=start - found[-1].start)
+            found.append(Candidate(start, _parts(value), value, heading, weight, len(borders), bool(match["word"]), len(lease) - start))
         elif BORDER.fullmatch(line) and not (at and re.fullmatch(NUMBER, paragraphs[at - 1])):
-            borders.append(start)
-            signature = re.match(r"in witness|executed", line, re.IGNORECASE)
+            signature = bool(re.match(r"in witness|executed|signature", line, re.IGNORECASE))
+            borders.append((start, signature))
+            signature = signature and not line.lower().startswith("signature")
             if signature and found and signed is None:
                 signed = start
             # Signatures before the first number belong to a page in front, unless exhibits follow.
@@ -192,6 +258,7 @@ def split(paragraphs: list[str]) -> list[Clause]:
                 front_signed = start if signature else None
         start += len(line) + 1
 
+    too_many = [f"only the first {MOST_NUMBERS} numbers were read"] if len(found) > MOST_NUMBERS else []
     found = found[:MOST_NUMBERS]
     begins = [
         at
@@ -199,27 +266,48 @@ def split(paragraphs: list[str]) -> list[Clause]:
         if one.parts[0] == 1
         and (signed is None or one.start < signed)
         and not (at and len(one.parts) > 1 and found[at - 1].parts[0] == 1)
-    ]
-    best: tuple[int, list[Clause]] = (0, [])
-    unsure = False
-    # The contents, or a summary in front, are numbered too, but have no text behind their numbers.
-    # The first run that has is the lease, even when an exhibit behind it is longer.
-    for begin in begins[:20]:
+    ][:20]
+    if not begins:
+        return Split([], ["no clause 1"] if found else ["no numbers"])
+
+    def reading(begin: int) -> tuple[list[Candidate], Split]:
         run = _best_run(_without_lists(found[begin:]))
         if len(run) > 1 and run[1].parts[0] == 1:
             # The title above 1.1 is the one right in front of it, not the one in the contents.
             nearest = found[found.index(run[1]) - 1]
             run[0] = nearest if nearest.parts == run[0].parts else run[0]
-        clauses = _clauses(run, borders, lease)
+        end, by_signature = next((border for border in borders if border[0] > run[-1].start), (len(lease), True))
+        clauses = _clauses(run, end, lease)
+        return run, Split(clauses, too_many + _doubts(found, run, end, by_signature))
+
+    first = _first_with_text(found, begins, reading)
+    if first.doubts:
+        # Another start may add up.
+        for begin in begins:
+            _, other = reading(begin)
+            if not other.doubts and _has_text(other.clauses):
+                return other
+    return first
+
+
+def _first_with_text(found: list[Candidate], begins: list[int], reading: Callable[[int], tuple[list[Candidate], Split]]) -> Split:
+    """The contents, or a summary in front, are numbered too, but have no text behind their numbers.
+
+    The first run that has is the lease, even when an exhibit behind it is longer.
+    """
+    best: tuple[int, Split] = (0, Split([], []))
+    unsure = False
+    for begin in begins:
+        run, one = reading(begin)
         # A numbered summary can run on into the lease, so its own part has to hold text as well.
-        again = next((one.start for one in found[begin + 1 :] if one.parts == found[begin].parts), len(lease))
-        front = [clause for clause in clauses if clause.start < again]
-        if _has_text(clauses):
+        again = next((other.start for other in found[begin + 1 :] if other.parts == found[begin].parts), None)
+        front = [clause for clause in one.clauses if again is None or clause.start < again]
+        if _has_text(one.clauses):
             if _has_text(front):
-                if not unsure or _has_text(clauses[:1]):
-                    return clauses
+                if not unsure or _has_text(one.clauses[:1]):
+                    return one
             else:
                 # Or the lease begins with short clauses. Then no better start follows.
                 unsure = True
-        best = max(best, (sum(one.weight for one in run), clauses), key=lambda one: one[0])
+        best = max(best, (sum(other.weight for other in run), one), key=lambda pair: pair[0])
     return best[1]
