@@ -4,7 +4,6 @@ import Dashboard from "./pages/Dashboard";
 import Upload from "./pages/Upload";
 import ReviewDetail from "./pages/ReviewDetail";
 import Comparison from "./pages/Comparison";
-import Templates from "./pages/Templates";
 import Reports from "./pages/Reports";
 import Settings from "./pages/Settings";
 
@@ -16,7 +15,6 @@ function App() {
         <Route path="/upload" element={<Upload />} />
         <Route path="/documents/:id" element={<ReviewDetail />} />
         <Route path="/compare" element={<Comparison />} />
-        <Route path="/templates" element={<Templates />} />
         <Route path="/reports/:id" element={<Reports />} />
         <Route path="/settings" element={<Settings />} />
       </Route>

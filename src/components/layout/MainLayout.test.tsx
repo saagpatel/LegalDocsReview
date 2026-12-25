@@ -25,7 +25,7 @@ describe("MainLayout", () => {
     expect(screen.getByText("Dashboard")).toBeInTheDocument();
     expect(screen.getByText("Upload")).toBeInTheDocument();
     expect(screen.getByText("Comparison")).toBeInTheDocument();
-    expect(screen.getByText("Templates")).toBeInTheDocument();
+    expect(screen.queryByText("Templates")).not.toBeInTheDocument();
     expect(screen.getByText("Settings")).toBeInTheDocument();
   });
 });

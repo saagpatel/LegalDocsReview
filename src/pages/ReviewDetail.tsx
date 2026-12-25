@@ -7,6 +7,7 @@ import {
   Brain,
   FileBarChart,
   Loader2,
+  BookMarked,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import {
@@ -18,6 +19,7 @@ import {
   getClauseReview,
   getDocumentPages,
   generateReport,
+  setBaseline,
 } from "@/lib/commands";
 import type { AnalysisResult } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
@@ -188,6 +190,23 @@ function ReviewDetail() {
     }
   }, [id]);
 
+  const handleBaseline = useCallback(async () => {
+    if (!id || !doc) return;
+    try {
+      const updated = await setBaseline(id, !doc.is_baseline);
+      setDoc(updated);
+      toast.success(
+        updated.is_baseline
+          ? "Marked as a baseline document"
+          : "Baseline mark removed",
+      );
+    } catch (err) {
+      toast.error(
+        `Could not change the baseline mark: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [id, doc]);
+
   const handleDelete = useCallback(async () => {
     if (!id) return;
     try {
@@ -271,6 +290,18 @@ function ReviewDetail() {
               Generate Report
             </button>
           )}
+          <button
+            onClick={handleBaseline}
+            aria-pressed={doc.is_baseline}
+            className={`flex items-center gap-2 px-3 py-2 rounded-lg border text-sm transition-colors ${
+              doc.is_baseline
+                ? "bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100"
+                : "text-gray-700 border-gray-300 hover:bg-gray-50"
+            }`}
+          >
+            <BookMarked className="h-4 w-4" aria-hidden="true" />
+            {doc.is_baseline ? "Baseline" : "Mark as baseline"}
+          </button>
           <button
             onClick={handleDelete}
             className="flex items-center gap-2 text-red-500 hover:text-red-700 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"

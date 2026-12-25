@@ -23,6 +23,8 @@ export interface Document {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  /** Marked as the standard other documents are compared with. */
+  is_baseline: boolean;
 }
 
 export interface DocumentStats {
@@ -108,6 +110,19 @@ export interface RiskFlag {
   description: string;
   clause_reference: string | null;
   suggestion: string | null;
+}
+
+/** One change found by the exact word comparison. */
+export interface Change {
+  kind: "replaced" | "added" | "removed";
+  segments: { op: "equal" | "delete" | "insert"; text: string }[];
+  text_a: string;
+  text_b: string;
+  page_a: number | null;
+  page_b: number | null;
+  passage_a: string;
+  passage_b: string;
+  explanation: string | null;
 }
 
 export const CONTRACT_TYPE_LABELS: Record<ContractType, string> = {

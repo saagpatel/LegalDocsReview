@@ -38,6 +38,13 @@ export async function getDocumentPages(documentId: string): Promise<PageRow[]> {
   return invoke<PageRow[]>("get_document_pages", { documentId });
 }
 
+export async function setBaseline(
+  documentId: string,
+  isBaseline: boolean,
+): Promise<Document> {
+  return invoke<Document>("set_baseline", { documentId, isBaseline });
+}
+
 export async function getDocumentStats(): Promise<DocumentStats> {
   return invoke<DocumentStats>("get_document_stats");
 }
@@ -108,40 +115,6 @@ export async function compareDocuments(
   documentBId: string,
 ): Promise<Comparison> {
   return invoke<Comparison>("compare_documents", { documentAId, documentBId });
-}
-
-// Templates
-export interface Template {
-  id: string;
-  name: string;
-  contract_type: string;
-  description: string | null;
-  raw_text: string;
-  extracted_data: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export async function createTemplate(
-  name: string,
-  contractType: string,
-  description: string | null,
-  rawText: string,
-): Promise<Template> {
-  return invoke<Template>("create_template", {
-    name,
-    contractType,
-    description,
-    rawText,
-  });
-}
-
-export async function listTemplates(): Promise<Template[]> {
-  return invoke<Template[]>("list_templates");
-}
-
-export async function deleteTemplate(templateId: string): Promise<void> {
-  return invoke<void>("delete_template", { templateId });
 }
 
 // Reports
