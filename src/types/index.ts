@@ -23,6 +23,8 @@ export interface Document {
   error_message: string | null;
   created_at: string;
   updated_at: string;
+  /** Marked as the standard that other contracts are compared with. */
+  is_baseline?: boolean;
 }
 
 export interface DocumentStats {

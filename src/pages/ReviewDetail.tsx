@@ -1,8 +1,9 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
   ArrowLeft,
   FileText,
+  Bookmark,
   Trash2,
   Brain,
   FileBarChart,
@@ -13,6 +14,7 @@ import { useStatus } from "@/components/Status";
 import Loading from "@/components/Loading";
 import {
   getDocument,
+  markBaseline,
   deleteDocument,
   analyzeDocument,
   getExtractions,
@@ -67,12 +69,23 @@ function Review({ id }: { id: string | undefined }) {
       (generatingReport && "Writing the report"),
   );
 
+  // Counts the changes of the baseline mark. A read that began before the last one may still answer
+  // with the old mark, so then the mark on the screen stays.
+  const markChanges = useRef(0);
+  const readDocument = useCallback(async (documentId: string) => {
+    const before = markChanges.current;
+    const read = await getDocument(documentId);
+    const outdated = before !== markChanges.current;
+    setDoc((shown) =>
+      shown && outdated ? { ...read, is_baseline: shown.is_baseline } : read,
+    );
+  }, []);
+
   const loadDocument = useCallback(async () => {
     if (!id) return;
     try {
       setLoading(true);
-      const document = await getDocument(id);
-      setDoc(document);
+      await readDocument(id);
 
       // Load existing analysis if available
       const [exts, risks] = await Promise.all([
@@ -118,7 +131,7 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setLoading(false);
     }
-  }, [id]);
+  }, [id, readDocument]);
 
   useEffect(() => {
     loadDocument();
@@ -144,8 +157,7 @@ function Review({ id }: { id: string | undefined }) {
       setRiskSummary(result.summary);
       toast.success(`Analysis complete: ${doc?.filename ?? "document"}`);
       // Reload document to get updated status
-      const updated = await getDocument(id);
-      setDoc(updated);
+      await readDocument(id);
     } catch (err) {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
@@ -156,7 +168,25 @@ function Review({ id }: { id: string | undefined }) {
     } finally {
       setAnalyzing(false);
     }
-  }, [id, doc?.filename, loadDocument]);
+  }, [id, doc?.filename, loadDocument, readDocument]);
+
+  const isBaseline = !!doc?.is_baseline;
+  const filename = doc?.filename ?? "The document";
+  const handleMarkBaseline = useCallback(async () => {
+    if (!id || isBaseline) return;
+    try {
+      await markBaseline(id);
+      markChanges.current += 1;
+      setDoc((d) => d && { ...d, is_baseline: true });
+      toast.success(
+        `${filename} is a baseline now. Baselines are listed first in Comparison.`,
+      );
+    } catch (err) {
+      toast.error(
+        `${filename} could not be marked: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }, [id, isBaseline, filename]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -207,8 +237,8 @@ function Review({ id }: { id: string | undefined }) {
 
   return (
     <div className="p-8 max-w-7xl">
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
+        <div className="flex min-w-0 items-center gap-4">
           <button
             onClick={() => navigate("/")}
             aria-label="Back to all documents"
@@ -216,15 +246,16 @@ function Review({ id }: { id: string | undefined }) {
           >
             <ArrowLeft className="h-5 w-5" aria-hidden="true" />
           </button>
-          <div>
-            <h1 className="text-2xl font-bold">{doc.filename}</h1>
+          <div className="min-w-0">
+            <h1 className="break-words text-2xl font-bold">{doc.filename}</h1>
             <p className="text-gray-500 text-sm">
               {CONTRACT_TYPE_LABELS[doc.contract_type]} &middot;{" "}
               {STATUS_LABELS[doc.processing_status]}
+              {doc.is_baseline && " · Baseline"}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
           {canAnalyze && (
             <button
               onClick={handleAnalyze}
@@ -251,6 +282,18 @@ function Review({ id }: { id: string | undefined }) {
                 <FileBarChart className="h-4 w-4" aria-hidden="true" />
               )}
               {generatingReport ? "Generating..." : "Generate Report"}
+            </button>
+          )}
+          {doc.raw_text && (
+            // Stays in place when it is done, so the keyboard keeps its place too.
+            <button
+              type="button"
+              onClick={handleMarkBaseline}
+              aria-disabled={!!doc.is_baseline}
+              className="flex items-center gap-2 text-gray-700 hover:bg-gray-100 px-3 py-2 rounded-lg transition-colors text-sm aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+            >
+              <Bookmark className="h-4 w-4" aria-hidden="true" />
+              {doc.is_baseline ? "Marked as baseline" : "Use as baseline"}
             </button>
           )}
           <button

@@ -18,6 +18,7 @@ pub struct Document {
     pub error_message: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    pub is_baseline: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -48,7 +49,8 @@ pub fn insert_as(conn: &Connection, id: &str, doc: &CreateDocument) -> AppResult
 pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<Document> {
     conn.query_row(
         "SELECT id, filename, original_path, stored_path, file_hash, file_size, contract_type,
-                raw_text, page_count, processing_status, error_message, created_at, updated_at
+                raw_text, page_count, processing_status, error_message, created_at, updated_at,
+                EXISTS (SELECT 1 FROM document_baselines b WHERE b.document_id = documents.id)
          FROM documents WHERE id = ?1",
         params![id],
         |row| {
@@ -66,6 +68,7 @@ pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<Document> {
                 error_message: row.get(10)?,
                 created_at: row.get(11)?,
                 updated_at: row.get(12)?,
+                is_baseline: row.get(13)?,
             })
         },
     )
@@ -78,7 +81,8 @@ pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<Document> {
 pub fn list_all(conn: &Connection) -> AppResult<Vec<Document>> {
     let mut stmt = conn.prepare(
         "SELECT id, filename, original_path, stored_path, file_hash, file_size, contract_type,
-                raw_text, page_count, processing_status, error_message, created_at, updated_at
+                raw_text, page_count, processing_status, error_message, created_at, updated_at,
+                EXISTS (SELECT 1 FROM document_baselines b WHERE b.document_id = documents.id)
          FROM documents ORDER BY created_at DESC",
     )?;
     let docs = stmt
@@ -97,6 +101,7 @@ pub fn list_all(conn: &Connection) -> AppResult<Vec<Document>> {
                 error_message: row.get(10)?,
                 created_at: row.get(11)?,
                 updated_at: row.get(12)?,
+                is_baseline: row.get(13)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

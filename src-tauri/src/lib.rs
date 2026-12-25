@@ -16,6 +16,7 @@ pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
+use commands::baseline_commands::*;
 use commands::document_commands::*;
 use commands::settings_commands::*;
 use commands::analysis_commands::*;
@@ -65,6 +66,7 @@ pub fn run() {
             get_document,
             get_document_pages,
             list_documents,
+            mark_baseline,
             delete_document,
             get_document_stats,
             // Settings
