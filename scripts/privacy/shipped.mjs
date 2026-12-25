@@ -45,7 +45,14 @@ export function readShipped(root) {
     if (!path.endsWith(".rs")) continue;
     if (/#\s*!?\s*\[[^\]]*\bpath\s*=/.test(text))
       throw new Error(`${path}: a module with its own path is not understood`);
-    files[path] = text.replace(RUST_TESTS, "");
+    if (/\binclude!\s*\(/.test(text))
+      throw new Error(`${path}: code taken in with include! is not understood`);
+    files[path] = text.replace(RUST_TESTS, (tests) => {
+      // An earlier end, such as "} // tests", would hide the code after it.
+      if (/^\}[^\n]/m.test(tests))
+        throw new Error(`${path}: the end of its tests is not understood`);
+      return "";
+    });
     const folder = path.replace(/(\/(lib|main|mod))?\.rs$/, "");
     for (const [, mark, name] of files[path].matchAll(RUST_MODULE)) {
       const module = `${folder}/${name}`;
@@ -81,7 +88,10 @@ export function packageNames(packageJson, cargoToml, files = {}) {
     const heading = line.match(/^\s*\[+\s*([^\]]*?)\s*\]/)?.[1];
     table = heading ?? table;
     // Better to stop than to miss something.
-    const known = /^((dev-|build-)?dependencies|package|lib)$/.test(table);
+    const known =
+      /^((dev-|build-)?dependencies|package|lib|features|lints(\.\w+)?|profile\..+)$/.test(
+        table,
+      );
     if (line.trim() && !known)
       throw new Error(`Cargo.toml: this line is not understood: ${line}`);
     if (table !== "dependencies" || heading !== undefined) continue;

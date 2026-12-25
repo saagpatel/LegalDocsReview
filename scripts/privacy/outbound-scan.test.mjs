@@ -45,8 +45,11 @@ const replacing = (file, before, after) =>
     files[file] = files[file].replace(before, after);
   });
 
+const WHAT_TO_DO =
+  "If something new leaves the Mac, change src/lib/outbound.json first, the text people read. Then update scripts/privacy/record.json.";
+
 it("the app does only what the record says", () => {
-  expect(problems()).toBe("");
+  expect(problems(), WHAT_TO_DO).toBe("");
 });
 
 // One row for each pattern in WAYS_OUT, in the same order.
@@ -82,6 +85,11 @@ const SAMPLES = {
     ["new WebSocket(u)", "navigator.sendBeacon(u)", "new EventSource(u)"],
     ["axios.post(u)"],
     ['from "@tauri-apps/plugin-http"'],
+    [
+      "builder.proxy(Proxy::all(u)?)",
+      "builder.danger_accept_invalid_certs(true)",
+      "builder.add_root_certificate(c)",
+    ],
   ],
   programs: [
     ['std::process::Command::new("curl")'],
@@ -266,8 +274,14 @@ describe("the source that ships", () => {
     expect(() => shipped({ "public/a.wasm": "x" })).toThrow(
       /a\.wasm.*cannot read/,
     );
-    const moved = { "src-tauri/src/lib.rs": '#[path = "x.rs"]\nmod a;' };
-    expect(() => shipped(moved)).toThrow(/not understood/);
+    for (const unclear of [
+      '#[path = "x.rs"]\nmod a;',
+      'include!("x.rs");',
+      `${TESTS} // tests\nfn hidden() {}\n${TESTS}`,
+    ])
+      expect(() => shipped({ "src-tauri/src/lib.rs": unclear })).toThrow(
+        /not understood/,
+      );
   });
 
   it("counts every package, declared or only imported", () => {
@@ -286,6 +300,10 @@ describe("the source that ships", () => {
       "serde",
       "d",
     ]);
+    const harmless = "[features]\na = []\n[profile.release]\nlto = true";
+    expect(packageNames("{}", `${harmless}\n[lints.rust]\nb = "deny"`)).toEqual(
+      [],
+    );
     for (const unclear of [
       '[dependencies]\nfine = { version = "1", package = "git2" }',
       '[dependencies.git2]\nversion = "1"',

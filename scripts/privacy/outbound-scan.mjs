@@ -30,6 +30,8 @@ export const WAYS_OUT = {
     /\b(XMLHttpRequest|WebSocket|EventSource|RTCPeerConnection|WebTransport|sendBeacon|importScripts)\b/g,
     /\baxios\b/g,
     /@tauri-apps\/plugin-(http|websocket|upload)\b/g,
+    // Who else could read what is sent.
+    /\.proxy\s*\(|\bdanger_accept_invalid_\w+|\badd_root_certificate\b/g,
   ],
   programs: [
     /\bCommand::new\b/g,
