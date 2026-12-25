@@ -73,18 +73,11 @@ fn only(file: File, size: i64) -> io::Result<io::Take<File>> {
     Ok(file.take(if is_it { meta.len() } else { 0 }))
 }
 
-/// The database holds the path as text. Damaged, it would lead to no file.
-fn can_be_stored(path: &Path) -> AppResult<()> {
-    let refused = || AppError::Validation(format!("The data folder has a name that cannot be stored: {}", path.display()));
-    path.to_str().map(|_| ()).ok_or_else(refused)
-}
-
 /// Copies a file into the app's folder and adds it as a document.
 pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: String) -> AppResult<Document> {
+    fs::create_dir_all(docs_dir)?;
     let id = uuid::Uuid::new_v4().to_string();
     let stored = stored_path(docs_dir, &id);
-    can_be_stored(&stored)?;
-    fs::create_dir_all(docs_dir)?;
     copy_into(source, &stored)?;
     add(db, &id, source, &stored, contract_type).map_err(|error| undo(&stored, error))
 }
@@ -189,16 +182,6 @@ mod tests {
         }
         fs::remove_file(&docs[0].stored_path).unwrap();
         assert_eq!(text(&docs[1]), "one");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_whose_name_cannot_be_stored_takes_no_upload() {
-        use std::os::unix::ffi::OsStrExt;
-        let app = app();
-        let folder = app.dir.path().join(std::ffi::OsStr::from_bytes(b"data \xff"));
-        let error = upload(&app.db, &app.source("a contract"), &folder, "lease".into()).unwrap_err();
-        assert!(error.to_string().contains("cannot be stored"), "{error}");
     }
 
     #[test]

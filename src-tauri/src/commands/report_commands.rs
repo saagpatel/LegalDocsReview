@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::ai::{create_provider, page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse};
 use crate::analysis::{self, verify};
@@ -15,12 +15,15 @@ use crate::quote_match::Lookup;
 pub async fn generate_report(
     db: State<'_, Database>,
     document_id: String,
+    app_handle: tauri::AppHandle,
 ) -> AppResult<reports::Report> {
     let provider = create_provider(&db)?;
     let report_content = compose_report(&db, provider, &document_id).await?;
 
+    let app_data = app_handle.path().app_data_dir()
+        .expect("failed to get app data dir");
     let conn = db.conn.lock().expect("db lock poisoned");
-    save_report(&conn, &db.folder().path.join("reports"), &document_id, &report_content)
+    save_report(&conn, &app_data.join("reports"), &document_id, &report_content)
 }
 
 /// Saves a report and writes its text file: after an error there is neither, or the message

@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A document whose reading was cut short, because the app was closed or for a reason that may pass, is read when it is opened. If its PDF is gone, the app says so
 - A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
-- On macOS and Linux the app opens its data folder once, at the start, and stays in it even if a link to it leads elsewhere later. It does not start when a link stands in place of the database or the lock, because that could lead to another installation
+- On macOS and Linux the app no longer starts when its data folder was moved or replaced by another one while it started
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
 - When an upload ends after you have gone to another page, the app stays there
