@@ -79,6 +79,11 @@ fn quote_lines(check: Option<&Lookup>, quote: &str) -> String {
     let place = match check {
         Some(Lookup::Found(place)) => place,
         Some(Lookup::TooShort) => return format!("Not checked: too short to confirm.\n  Text: {quote}"),
+        Some(Lookup::OtherMark(place)) => {
+            let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
+            let at = if pages.is_empty() { String::new() } else { format!(" (page {})", page_ranges(&pages)) };
+            return format!("Not confirmed. These words {}{at}\n  Text: {quote}", verify::OTHER_MARK);
+        }
         Some(Lookup::Missing) | None => return format!("Not confirmed. These words were not found in the contract.\n  Text: {quote}"),
     };
     let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
@@ -143,7 +148,7 @@ fn build_report_content(
     let left_out_clauses = checks.len() - confirmed;
     if !checks.is_empty() {
         content.push_str(&format!(
-            "Quotes found in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right, and it does not check parties and dates.\n\
+            "Quotes confirmed in the contract: {confirmed} of {}. The check compares words. It does not judge what a clause means or whether its type is right, and it does not check parties and dates.\n\
              A quote may leave out words before or after it, such as \"not\" or an exception. Read the page.\n",
             checks.len()
         ));
@@ -423,7 +428,7 @@ mod tests {
             ("Terms", "Net 30"),
         ];
         let report = report_with(&quotes, Some(2)).await;
-        assert!(report.contains("Quotes found in the contract: 2 of 4."), "{report}");
+        assert!(report.contains("Quotes confirmed in the contract: 2 of 4."), "{report}");
         assert!(report.contains("Quote: In the contract, pages 1-2\n  Text: Rent is due on the first day of each month.\n  Words just after it in the contract: \". No pets are allowed.\"\n"), "{report}");
         assert!(report.contains("Quote: In the contract, page 2\n  Words just before it in the contract: \"Rent is due on the first day of each month. No\"\n  Text: pets are allowed\n"), "{report}");
         assert_eq!(report.matches("Quote: Not confirmed.").count(), 1, "{report}");

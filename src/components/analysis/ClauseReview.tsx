@@ -68,7 +68,7 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
   const mismatch = result !== null && !checks;
 
   const line = checks
-    ? `${confirmed} of ${clauses.length} quotes found in the contract, ${clauses.length - confirmed} not confirmed.`
+    ? `${confirmed} of ${clauses.length} quotes confirmed in the contract, ${clauses.length - confirmed} not confirmed.`
     : failed || mismatch || !extractionId
       ? "The quotes could not be checked against the contract. Treat every clause as not confirmed."
       : "Checking the quotes against the contract.";
@@ -100,9 +100,9 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
           shown={shownCheck && shown?.index}
           onShow={(index, button, focus) => {
             opener.current = button;
-            // A clause that is not confirmed has no place in the contract to show.
+            // A clause whose words were not found has no place in the contract to show.
             setShown((s) =>
-              checks?.[index]?.state === "found"
+              checks?.[index]?.spans.length
                 ? { index, turn: (s?.turn ?? 0) + 1, focus }
                 : null,
             );

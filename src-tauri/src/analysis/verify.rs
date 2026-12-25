@@ -18,7 +18,11 @@ pub struct QuoteSpan {
     pub end: usize,
 }
 
-/// A lookup as the screen gets it. `state` is "found", "too_short" or "missing".
+/// What is said about words whose tick mark is another one in the contract. It holds for a mark that
+/// says "chosen", for one that says "not chosen" and for one that only the quote has.
+pub const OTHER_MARK: &str = "stand in the contract, but a mark beside them (such as ○, ☐, ☒ or ✓) is not the same in the quote. It may say whether they hold. Look there.";
+
+/// A lookup as the screen gets it. `state` is "found", "other_mark", "too_short" or "missing".
 #[derive(Serialize)]
 pub struct ShownCheck {
     pub state: &'static str,
@@ -32,17 +36,19 @@ pub struct ShownCheck {
 impl From<Lookup> for ShownCheck {
     fn from(check: Lookup) -> Self {
         let nowhere = |state| ShownCheck { state, spans: vec![], several: false, before: None, after: None, skipped: vec![] };
-        match check {
-            Lookup::TooShort => nowhere("too_short"),
-            Lookup::Missing => nowhere("missing"),
-            Lookup::Found(place) => ShownCheck {
-                state: "found",
-                spans: place.spans.iter().map(|s| QuoteSpan { page: s.page, start: s.start, end: s.end }).collect(),
-                several: place.several,
-                before: place.before,
-                after: place.after,
-                skipped: place.skipped,
-            },
+        let (state, place) = match check {
+            Lookup::TooShort => return nowhere("too_short"),
+            Lookup::Missing => return nowhere("missing"),
+            Lookup::OtherMark(place) => ("other_mark", place),
+            Lookup::Found(place) => ("found", place),
+        };
+        ShownCheck {
+            state,
+            spans: place.spans.iter().map(|s| QuoteSpan { page: s.page, start: s.start, end: s.end }).collect(),
+            several: place.several,
+            before: place.before,
+            after: place.after,
+            skipped: place.skipped,
         }
     }
 }
