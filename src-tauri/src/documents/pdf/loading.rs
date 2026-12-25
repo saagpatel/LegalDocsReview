@@ -99,6 +99,17 @@ mod tests {
     }
 
     #[test]
+    fn the_app_reads_every_pdf_this_way() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease.pdf");
+        std::fs::write(&path, build_pdf(&lease_lines(1, &[]))).unwrap();
+        let pdf = crate::documents::store::StoredPdf::at(&path);
+        LOADING.lock().unwrap().insert(path);
+        let refused = tauri::async_runtime::block_on(crate::documents::pdf::read_blocking(pdf)).unwrap_err();
+        assert!(refused.to_string().contains("does not answer"), "{refused}");
+    }
+
+    #[test]
     fn cancelling_ends_the_wait() {
         let (_answer, load) = stuck();
         let cancelled = Arc::new(AtomicBool::new(false));

@@ -127,7 +127,7 @@ where
     if failed_with.as_deref() == Some(crate::documents::pdf::READER_VERSION) {
         return none(NoPages::Unreadable);
     }
-    let result = read(store::pdf_of(&doc)).await;
+    let result = read(store::pdf_of(db, &doc)?).await;
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
