@@ -6,7 +6,8 @@ pub struct PdfExtractionResult {
     pub text: String,
     pub page_count: i32,
     /// Cleaned text of each page, in order. Page 1 is `pages[0]`. A page with no text (a scan inside
-    /// a normal PDF) is an empty string, so page numbers still match the PDF.
+    /// a normal PDF) is an empty string, so page numbers still match the PDF. Empty when the page
+    /// numbers cannot be trusted (see `walk_page_tree`): the text is still there, the pages are not.
     pub pages: Vec<String>,
 }
 
@@ -32,30 +33,72 @@ pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
     extract_from_bytes(&bytes)
 }
 
-/// The page count the PDF's own page tree declares.
-fn declared_page_count(doc: &pdf_extract::Document) -> Option<i64> {
-    let catalog = doc.catalog().ok()?;
-    let tree = catalog.get(b"Pages").ok()?.as_reference().ok()?;
-    doc.get_dictionary(tree).ok()?.get(b"Count").ok()?.as_i64().ok()
+/// Count the pages by walking the page tree from the root, following /Kids. `Err` means the page
+/// numbers cannot be trusted: a child that cannot be resolved, one that is neither a Page nor a
+/// Pages node (the PDF library skips a page without /Type and numbers the rest from 1, which would
+/// shift every later page), or a tree that loops or nests too deep. The /Count entries are not
+/// used: a wrong one does not make a healthy PDF unreadable.
+fn walk_page_tree(doc: &pdf_extract::Document) -> Result<usize, String> {
+    use pdf_extract::Object;
+    const MAX_DEPTH: usize = 64;
+    let catalog = doc.catalog().map_err(|_| "no catalog".to_string())?;
+    let root = catalog
+        .get(b"Pages")
+        .ok()
+        .and_then(|o| o.as_reference().ok())
+        .ok_or_else(|| "no page tree".to_string())?;
+    let mut seen = std::collections::HashSet::new();
+    let mut stack = vec![(root, 0usize)];
+    let mut pages = 0usize;
+    while let Some((id, depth)) = stack.pop() {
+        if depth > MAX_DEPTH || !seen.insert(id) {
+            return Err("the page tree loops or nests too deep".to_string());
+        }
+        let node = doc.get_dictionary(id).map_err(|_| "a page tree entry cannot be read".to_string())?;
+        let kind = node.get(b"Type").ok().and_then(|t| t.as_name().ok()).unwrap_or(&b""[..]);
+        match kind {
+            b"Page" => pages += 1,
+            b"Pages" => {
+                let kids = node
+                    .get(b"Kids")
+                    .ok()
+                    .and_then(|k| k.as_array().ok())
+                    .ok_or_else(|| "a page tree node has no list of children".to_string())?;
+                for kid in kids {
+                    match kid {
+                        Object::Reference(r) => stack.push((*r, depth + 1)),
+                        _ => return Err("a page tree child is not a reference".to_string()),
+                    }
+                }
+            }
+            _ => return Err("a page tree entry is neither a page nor a page tree".to_string()),
+        }
+    }
+    Ok(pages)
 }
 
 fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
     let raw_pages = pdf_extract::extract_text_from_mem_by_pages(bytes)
         .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
-
-    // The library drops objects it cannot read and numbers the pages it finds from 1, so a damaged
-    // page would shift every page after it. Only a read that matches the page tree is trusted.
     let doc = pdf_extract::Document::load_mem(bytes)
         .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
-    let found = doc.get_pages().len();
-    let declared = declared_page_count(&doc);
-    if raw_pages.len() != found || declared.is_some_and(|d| d != raw_pages.len() as i64) {
-        return Err(AppError::PdfExtraction(format!(
-            "Not every page of this PDF could be read ({} read, {} in the page tree, {} declared), so page numbers would be wrong.",
-            raw_pages.len(),
-            found,
-            declared.map_or("no".to_string(), |d| d.to_string())
-        )));
+
+    // Page numbers are trusted only when the library saw exactly the pages the page tree lists.
+    // Otherwise the document still gets its text, as before, but without pages.
+    let tree = walk_page_tree(&doc);
+    let trusted = tree.as_ref().is_ok_and(|n| *n == raw_pages.len());
+
+    if !trusted {
+        let full = pdf_extract::extract_text_from_mem(bytes)
+            .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
+        let text = clean_text(&full);
+        if text.trim().is_empty() {
+            return Err(AppError::PdfExtraction(
+                "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
+            ));
+        }
+        let page_count = tree.unwrap_or(raw_pages.len()).max(raw_pages.len()) as i32;
+        return Ok(PdfExtractionResult { text, page_count, pages: Vec::new() });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -150,17 +193,49 @@ mod tests {
         assert!(tauri::async_runtime::block_on(read_blocking(path)).is_err());
     }
 
+    fn three_pages() -> Vec<u8> {
+        crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), lines("Two", 2), lines("Three", 2)])
+    }
+
     #[test]
-    fn a_page_the_library_cannot_see_is_an_error_not_a_shift_of_page_numbers() {
-        let mut pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), lines("Two", 2), lines("Three", 2)]);
-        // Page 2 loses its /Type (same length, so the file stays valid): the page iterator skips
-        // it and would number "Three" as page 2.
+    fn a_page_without_type_gives_the_text_but_no_pages() {
+        let mut pdf = three_pages();
+        // Page 2 loses its /Type (same length, so the file stays valid): the library skips it and
+        // would number "Three" as page 2.
         let marker = b"/Type /Page /Parent";
         let first = pdf.windows(marker.len()).position(|w| w == marker).unwrap();
         let second = first + 1 + pdf[first + 1..].windows(marker.len()).position(|w| w == marker).unwrap();
         pdf[second..second + 5].copy_from_slice(b"/Tyxe");
-        let err = extract_from_bytes(&pdf).err().expect("must not return two pages for three");
-        assert!(err.to_string().contains("Not every page"), "{err}");
+        let got = extract_from_bytes(&pdf).unwrap();
+        assert!(got.pages.is_empty(), "page numbers cannot be trusted here");
+        assert!(got.text.contains("One line 0"));
+        assert!(got.page_count >= 2);
+    }
+
+    #[test]
+    fn a_wrong_count_does_not_make_a_healthy_pdf_unreadable() {
+        let mut pdf = three_pages();
+        let at = pdf.windows(8).position(|w| w == b"/Count 3").unwrap();
+        pdf[at + 7] = b'2';
+        let got = extract_from_bytes(&pdf).unwrap();
+        assert_eq!(got.pages.len(), 3);
+        assert_eq!(got.page_count, 3);
+    }
+
+    #[test]
+    fn a_missing_count_does_not_matter_either() {
+        let mut pdf = three_pages();
+        let at = pdf.windows(6).position(|w| w == b"/Count").unwrap();
+        pdf[at..at + 6].copy_from_slice(b"/Cxunt");
+        assert_eq!(extract_from_bytes(&pdf).unwrap().pages.len(), 3);
+    }
+
+    #[test]
+    fn a_nested_page_tree_is_walked() {
+        let pdf = crate::testsupport::pdfgen::build_pdf_nested(&[lines("One", 2), lines("Two", 2), lines("Three", 2)]);
+        let got = extract_from_bytes(&pdf).unwrap();
+        assert_eq!(got.pages.len(), 3);
+        assert_eq!(got.pages[2], "Three line 0\nThree line 1");
     }
 
     #[test]
