@@ -39,19 +39,25 @@ KINDS = {
 }  # fmt: skip
 """What the tags and their own style can call the numbers of a list. None shows no number."""
 LIST_PLACES = {"inside", "outside", "inherit", "initial", "unset"}
-GAP = re.compile(
-    r"(?:margin|padding)(?:-left|-right)?\s*:[^;]*?(?<![\d.])(?=[\d.]*[1-9])|display\s*:\s*(?:inline-|table-cell)|float\s*:\s*(?:left|right)",
-    re.IGNORECASE,
-)
+SIDES = re.compile(r"(?<![-\w])(margin|padding)(-left|-right)?\s*:\s*([^;]+)", re.IGNORECASE)
+APART = re.compile(r"display\s*:\s*(?:inline-|table-cell)|float\s*:\s*(?:left|right)", re.IGNORECASE)
 """Styles that set a piece of a line apart, where the text itself has no space."""
-SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]+(?:pt|px|em|rem|%))", re.IGNORECASE)
+SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]{1,12}(?:pt|px|em|rem|%))", re.IGNORECASE)
 HEIGHT = re.compile(r"(?<![-\w])(vertical-align|top|bottom)\s*:\s*([^;]+)", re.IGNORECASE)
-LEVEL = re.compile(r"baseline|auto|inherit|initial|unset|[-+]?0*\.?0*(pt|px|em|in|%)?", re.IGNORECASE)
-"""Values that leave a piece of a line at the height of the rest."""
+LENGTH = re.compile(r"([-+]?(?:\d{1,9}\.?\d{0,9}|\.\d{1,9}))(pt|px|in|pc|cm|mm|rem|em|ex|%)?", re.IGNORECASE)
+POINTS = {"pt": 1.0, "px": 0.75, "in": 72.0, "pc": 12.0, "cm": 28.35, "mm": 2.835, "rem": 12.0}
+USUAL_SIZE = 12.0
+NAMED_SIZES = {"xx-small": 6.75, "x-small": 7.5, "small": 9.75, "medium": 12.0, "large": 13.5, "x-large": 18.0, "xx-large": 24.0}
+FONT_SIZES = (7.5, 9.75, 12.0, 13.5, 18.0, 24.0, 36.0)
+"""What <font size=1> to <font size=7> stand for, in points."""
+UNKNOWN_SIZE = 0.0
+LEVEL = {"baseline", "auto", "inherit", "initial", "unset"}
+"""Values that leave a piece of a line at the height of what is around it."""
 OWN_LINE = re.compile(r"display\s*:\s*(?:block|flex|table|list-item)\b(?!-)", re.IGNORECASE)
 
-Look = tuple[str, str]
-"""The size and the height of a piece of a line. A digit that looks different is not part of the number beside it."""
+Look = tuple[float, float]
+"""The size of a piece of a line and how far it is raised, in points. A digit that looks different is not part
+of the number beside it."""
 Line = tuple[str, bool]
 """A line or a mark, and whether it stands in a table."""
 
@@ -87,20 +93,73 @@ def _list_kind(given: dict[str, str | None], usual: str | None) -> str | None:
     return KINDS.get(given.get("type") or "", usual)
 
 
-def _look(tag: str, given: dict[str, str | None], around: Look) -> Look:
-    size, height = around
-    style = given.get("style") or ""
+def _points(value: str, whole: float) -> float | None:
+    """A length in points. `whole` is what 1em and 100% stand for. None when it is not a plain length."""
+    found = LENGTH.fullmatch(value.strip())
+    if not found:
+        return None
+    unit = (found[2] or "px").lower()
+    return float(found[1]) * (POINTS[unit] if unit in POINTS else whole * {"em": 1, "ex": 0.5, "%": 0.01}[unit])
+
+
+def _size(tag: str, given: dict[str, str | None], around: float) -> float:
+    if found := SIZE.search(given.get("style") or ""):
+        value = (found[1] or found[2]).lower().replace("!important", "").strip()
+        if value in {"inherit", "unset"}:
+            return around
+        if value in {"smaller", "larger"}:
+            return around * (0.8 if value == "smaller" else 1.2)
+        points = NAMED_SIZES.get(value) or _points(value, around)
+        return points if points and points > 0 else UNKNOWN_SIZE
     if tag in {"small", "big"}:
-        size = tag + size
-    elif tag == "font" and given.get("size"):
-        size = f"size {given['size']}".strip()
-    if found := SIZE.search(style):
-        size = (found[1] or found[2]).strip().lower()
-    if tag in {"sub", "sup"}:
-        height = tag
-    for name, value in HEIGHT.findall(style):
-        height = "" if LEVEL.fullmatch(value.strip()) else f"{name} {value.strip()}".lower()
+        return around * (0.8 if tag == "small" else 1.2)
+    if tag == "font" and (named := re.fullmatch(r"\s*([-+]?)(\d)\s*", given.get("size") or "")):
+        step = int(named[2]) if not named[1] else 3 + int(named[1] + named[2])
+        return FONT_SIZES[min(max(step, 1), 7) - 1]
+    return around
+
+
+def _look(tag: str, given: dict[str, str | None], around: Look) -> Look:
+    """How the text in an element looks. Heights add up: what one element raises, another inside it can lower again."""
+    size, height = _size(tag, given, around[0]), around[1]
+    whole = size or USUAL_SIZE
+    moves = {name.lower(): value.lower().replace("!important", "").strip() for name, value in HEIGHT.findall(given.get("style") or "")}
+    if "vertical-align" not in moves and tag in {"sub", "sup"}:
+        moves["vertical-align"] = tag
+    if _points(moves.get("top", ""), whole) is not None:
+        # Where both are given, the browser follows the top.
+        moves.pop("bottom", None)
+    for name, value in moves.items():
+        points = _points(value, whole)
+        if points is None:
+            # A value that is not known here counts as raised, so that a digit in it stays apart.
+            points = 0.0 if value in LEVEL else -whole / 5 if value in {"sub", "bottom", "text-bottom"} else whole / 3
+        height += -points if name == "top" else points
     return size, height
+
+
+def _alike(one: Look, other: Look) -> bool:
+    """Whether two pieces look the same on paper. 10pt, 13px and <font size=2> are one size."""
+    return abs(one[1] - other[1]) <= 0.5 and abs(one[0] - other[0]) <= 0.07 * max(one[0], other[0])
+
+
+def _is_apart(style: str) -> bool:
+    """Whether a style leaves a gap in the line: a margin or padding at a side that is more than nothing, all told."""
+    if APART.search(style):
+        return True
+    sides: dict[tuple[str, str], float] = {}
+    for kind, side, value in SIDES.findall(style):
+        given = value.lower().replace("!important", "").split()
+        if not given:
+            continue
+        # One value is for all sides, two are for up and across, four go around from the top.
+        right = given[0] if side else given[min(1, len(given) - 1)]
+        across = {"-left": given[3] if len(given) > 3 else right, "-right": right}
+        for at in [side.lower()] if side else list(across):
+            points = _points(across[at], USUAL_SIZE)
+            # A length that cannot be read, such as calc(...), is more likely a gap than none.
+            sides[kind.lower(), at] = points if points is not None else 0.0 if across[at] in LEVEL else 1.0
+    return any(sides.get(("margin", at), 0.0) + sides.get(("padding", at), 0.0) > 0 for at in ("-left", "-right"))
 
 
 def _whole_number(text: str | None) -> int | None:
@@ -115,8 +174,8 @@ class _Text(HTMLParser):
         self.open: list[tuple[str, bool, str, Look]] = []
         """The elements around the current place, whether a new page follows each, what else does (a gap or a
         new line), and how the text in it looks."""
-        self.look: Look = ("", "")
-        """How the last piece of text looked."""
+        self.look: Look = (USUAL_SIZE, 0.0)
+        """How the text looked when it last changed."""
         self.depth: Counter[str] = Counter()
         """How many of each kind are open."""
         self.lists: list[tuple[int, str | None, int]] = []
@@ -142,14 +201,14 @@ class _Text(HTMLParser):
         style = given.get("style") or ""
         after = ""
         if tag not in BLOCKS | CELLS:
-            after = "\n" if OWN_LINE.search(style) else " " if GAP.search(style) else ""
+            after = "\n" if OWN_LINE.search(style) else " " if _is_apart(style) else ""
         if tag in BLOCKS - {"br", "table"}:
             self._close("p", not_through={"table"})
         # Many old pages never close a list item.
         if tag == "li":
             self._close("li", not_through={"table"} | LISTS)
         if tag not in EMPTY:
-            around = self.open[-1][3] if self.open else ("", "")
+            around = self.open[-1][3] if self.open else (USUAL_SIZE, 0.0)
             self.open.append((tag, bool(BREAK_AFTER.search(style)), after, _look(tag, given, around)))
             self.depth[tag] += 1
         if tag == "hr" or BREAK_BEFORE.search(style):
@@ -228,8 +287,8 @@ class _Text(HTMLParser):
         if data.strip():
             data = "".join(self.numbers) + data
             self.numbers.clear()
-        look = self.open[-1][3] if self.open else ("", "")
-        if look != self.look and data:
+        look = self.open[-1][3] if self.open else (USUAL_SIZE, 0.0)
+        if data and not _alike(look, self.look):
             data, self.look = RAISED + data, look
         # Outside <pre>, line breaks inside a tag are only how the file was typed.
         first, *more = data.split("\n") if self._inside("pre") else [data.replace("\n", " ")]
