@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use tauri::{Manager, State};
+use tauri::State;
 
 use crate::db::Database;
 use crate::db::documents::{self, Document, DocumentStats};
@@ -12,14 +12,8 @@ pub async fn upload_document(
     db: State<'_, Database>,
     file_path: String,
     contract_type: String,
-    app_handle: tauri::AppHandle,
 ) -> AppResult<Document> {
-    // Store document in app data directory
-    let app_data = app_handle
-        .path()
-        .app_data_dir()
-        .expect("failed to get app data dir");
-    store::upload(&db, Path::new(&file_path), &app_data.join("documents"), contract_type)
+    store::upload(&db, Path::new(&file_path), &db.folder().path.join("documents"), contract_type)
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The

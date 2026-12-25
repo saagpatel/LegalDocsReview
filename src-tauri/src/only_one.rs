@@ -13,12 +13,17 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
+use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::error::AppError;
 
-/// The lock. It is part of the open database, so nobody can have one without the other.
+/// The lock and the folder it is in. They are part of the open database, so nobody can have one
+/// without the other.
 #[derive(Debug)]
-pub struct InUse(#[allow(dead_code)] File);
+pub struct InUse {
+    _lock: File,
+    pub folder: DataFolder,
+}
 
 /// Why this copy of the app does not start. The words are for the person.
 #[derive(Debug, thiserror::Error)]
@@ -39,16 +44,16 @@ impl<E: Into<AppError>> From<E> for Refused {
 /// whatever the reason, nothing in the folder is opened.
 pub fn open(app_data: &Path) -> Result<Database, Refused> {
     fs::create_dir_all(app_data)?;
-    let in_use = lock(app_data)?;
-    Ok(Database::open(&app_data.join("legal_docs_review.db"), in_use)?)
+    Ok(Database::open(lock(app_data)?)?)
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
-    let file = File::options().create(true).truncate(false).write(true).open(app_data.join("in-use.lock"))?;
+    let folder = DataFolder::open(app_data)?;
+    let file = folder.open_or_create("in-use.lock")?;
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
-            Ok(()) => return Ok(InUse(file)),
+            Ok(()) => return Ok(InUse { _lock: file, folder }),
             Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
@@ -89,6 +94,10 @@ impl Drop for EndsTheApp {
 mod tests {
     use super::*;
     use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+    #[cfg(unix)]
+    use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
     const FOLDER: &str = "LEGAL_DOCS_TEST_FOLDER";
@@ -132,6 +141,106 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         let _first = open(&link).unwrap();
         assert!(matches!(open(&folder), Err(Refused::AlreadyOpen)));
+    }
+
+    /// Two installations, the second one with an analysis under way, and a link to the first.
+    #[cfg(unix)]
+    fn first_copy_and_link(dir: &Path) -> [PathBuf; 3] {
+        let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.join(name));
+        for folder in [&first, &copy] {
+            drop(open(folder).unwrap());
+        }
+        // Set back at every start, so it shows whether anybody has written there.
+        in_folder(&copy).execute_batch("INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
+            VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing');").unwrap();
+        symlink(&first, &link).unwrap();
+        [first, copy, link]
+    }
+
+    #[cfg(unix)]
+    fn in_folder(folder: &Path) -> rusqlite::Connection {
+        rusqlite::Connection::open(folder.join("legal_docs_review.db")).unwrap()
+    }
+
+    #[cfg(unix)]
+    fn is_untouched(copy: &Path) -> bool {
+        in_folder(copy).query_row("SELECT processing_status FROM documents", [], |row| row.get::<_, String>(0)).unwrap() == "analyzing"
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_to_a_copy_later_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, link] = first_copy_and_link(dir.path());
+        let in_use = lock(&link).unwrap();
+        fs::remove_file(&link).unwrap();
+        symlink(&copy, &link).unwrap();
+        let db = Database::open(in_use).unwrap();
+        assert_eq!(db.folder().path, fs::canonicalize(&first).unwrap());
+        assert!(is_untouched(&copy));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_the_place_of_the_locked_one_is_noticed_before_anything_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, _] = first_copy_and_link(dir.path());
+        let in_use = lock(&first).unwrap();
+        fs::rename(&first, dir.path().join("away")).unwrap();
+        fs::rename(&copy, &first).unwrap();
+        assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"));
+        assert!(is_untouched(&first));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_database_or_the_lock_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, _] = first_copy_and_link(dir.path());
+        for name in ["legal_docs_review.db", "in-use.lock"] {
+            let (own, away) = (first.join(name), dir.path().join("away"));
+            fs::rename(&own, &away).unwrap();
+            for target in [copy.join(name), dir.path().join("nothing there")] {
+                let is_there = target.exists();
+                symlink(&target, &own).unwrap();
+                assert!(matches!(open(&first), Err(Refused::Failed(_))), "{name}");
+                assert_eq!(target.exists(), is_there, "{name}");
+                fs::remove_file(&own).unwrap();
+            }
+            fs::rename(&away, &own).unwrap();
+        }
+        assert!(is_untouched(&copy));
+        open(&first).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_lock_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = std::ffi::CString::new(dir.path().join("in-use.lock").to_str().unwrap()).unwrap();
+        // SAFETY: `pipe` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
+        let (done, ended) = std::sync::mpsc::channel();
+        let folder = dir.path().to_path_buf();
+        thread::spawn(move || done.send(matches!(open(&folder), Err(Refused::Failed(_)))));
+        assert_eq!(ended.recv_timeout(Duration::from_secs(10)), Ok(true));
+        // Before anybody tries to lock it, which some systems refuse for a pipe and others do not.
+        let error = DataFolder::open(dir.path()).unwrap().open_or_create("in-use.lock").unwrap_err();
+        assert!(error.to_string().contains("not a file"), "{error}");
+        assert!(!has_database(dir.path()));
+    }
+
+    /// The disks of a Mac take no such name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_whose_name_is_not_utf_8_opens() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"data \xff"));
+        fs::create_dir(&folder).unwrap();
+        symlink(&folder, dir.path().join("link")).unwrap();
+        drop(open(&dir.path().join("link")).unwrap());
+        assert!(has_database(&folder));
     }
 
     #[test]
