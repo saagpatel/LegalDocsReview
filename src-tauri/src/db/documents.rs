@@ -31,6 +31,7 @@ pub struct CreateDocument {
     pub contract_type: String,
 }
 
+#[cfg(test)]
 pub fn insert(conn: &Connection, doc: &CreateDocument) -> AppResult<Document> {
     insert_as(conn, &uuid::Uuid::new_v4().to_string(), doc)
 }
