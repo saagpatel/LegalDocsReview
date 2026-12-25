@@ -18,7 +18,7 @@ use crate::db::Database;
 use crate::error::AppError;
 
 /// The file that is locked.
-pub const LOCK: &str = "in-use.lock";
+const LOCK: &str = "in-use.lock";
 
 /// The lock and the folder it is in. They are part of the open database, so nobody can have one
 /// without the other.
@@ -176,34 +176,61 @@ mod tests {
         let [first, copy] = two_installations(dir.path());
         let away = dir.path().join("away");
         let was_moved = |in_use| Database::open(in_use).err().unwrap().to_string().contains("was moved");
+        let files = |folder: &Path| fs::read_dir(folder).unwrap().count();
         let in_use = lock(&first).unwrap();
         fs::rename(&first, &away).unwrap();
         assert!(was_moved(in_use));
         assert!(!first.exists());
         let in_use = lock(&away).unwrap();
         fs::rename(&away, &first).unwrap();
-        fs::rename(&copy, &away).unwrap();
-        let files = || fs::read_dir(&away).unwrap().count();
-        let before = files();
+        fs::create_dir(&away).unwrap();
         assert!(was_moved(in_use));
-        assert_eq!((files(), status(&in_folder(&away)).as_str()), (before, "analyzing"));
+        assert_eq!(files(&away), 0);
+        fs::remove_dir(&away).unwrap();
+        let in_use = lock(&first).unwrap();
+        fs::rename(&first, &away).unwrap();
+        fs::rename(&copy, &first).unwrap();
+        let before = files(&first);
+        assert!(was_moved(in_use));
+        assert_eq!((files(&first), status(&in_folder(&first)).as_str()), (before, "analyzing"));
     }
 
-    /// SQLite has the other database open, and the path leads to the own one again.
+    /// Each time SQLite opens the database while another folder is there.
     #[cfg(unix)]
     #[test]
-    fn a_folder_that_is_back_after_sqlite_opened_another_database_stops_the_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let [first, copy] = two_installations(dir.path());
-        let folder = DataFolder::open(&first).unwrap();
-        let wrong = in_folder(&first);
-        assert!(crate::db::is_in_place(&folder, &wrong).unwrap());
-        fs::rename(&first, dir.path().join("away")).unwrap();
-        fs::rename(&copy, &first).unwrap();
-        let wrong = in_folder(&first);
-        fs::rename(&first, &copy).unwrap();
-        fs::rename(dir.path().join("away"), &first).unwrap();
-        assert!(!crate::db::is_in_place(&folder, &wrong).unwrap());
+    fn a_database_that_sqlite_did_not_open_in_the_locked_folder_is_noticed() {
+        for (by_link, is_back) in [(false, true), (true, true), (false, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let [first, copy] = two_installations(dir.path());
+            let [own, other] = [&first, &copy].map(|folder| folder.join("legal_docs_review.db"));
+            let away = dir.path().join("away");
+            let folder = DataFolder::open(&first).unwrap();
+            assert!(crate::db::is_in_place(&folder, &in_folder(&first)).unwrap());
+            if by_link {
+                let linked = dir.path().join("linked");
+                fs::create_dir(&linked).unwrap();
+                symlink(&other, linked.join("legal_docs_review.db")).unwrap();
+                fs::rename(&first, &away).unwrap();
+                fs::rename(&linked, &first).unwrap();
+            } else {
+                if !is_back {
+                    // The very same database, in a folder with a lock of its own.
+                    fs::remove_file(&other).unwrap();
+                    fs::hard_link(&own, &other).unwrap();
+                }
+                fs::rename(&first, &away).unwrap();
+                fs::rename(&copy, &first).unwrap();
+            }
+            let wrong = in_folder(&first);
+            if is_back {
+                fs::rename(&first, dir.path().join("gone")).unwrap();
+                fs::rename(&away, &first).unwrap();
+            }
+            if by_link {
+                assert!(other.exists());
+            }
+            assert!(!crate::db::is_in_place(&folder, &wrong).unwrap(), "by link: {by_link}, back: {is_back}");
+        }
     }
 
     #[test]
@@ -225,10 +252,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_folder_that_its_owner_may_not_list_opens() {
+    fn a_folder_that_may_not_be_listed_and_a_lock_that_may_not_be_read_are_enough() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let rights = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        drop(open(dir.path()).unwrap());
+        fs::set_permissions(dir.path().join(LOCK), fs::Permissions::from_mode(0o200)).unwrap();
         rights(0o300);
         let opened = open(dir.path()).map(drop);
         rights(0o700);
@@ -251,13 +280,16 @@ mod tests {
     fn a_pipe_in_place_of_the_lock_is_refused_at_once() {
         let dir = tempfile::tempdir().unwrap();
         let pipe = std::ffi::CString::new(dir.path().join("in-use.lock").to_str().unwrap()).unwrap();
+        use std::os::unix::fs::OpenOptionsExt;
         // SAFETY: `pipe` ends in a zero byte and lives through the call, which only reads it.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let (done, ended) = std::sync::mpsc::channel();
         let folder = dir.path().to_path_buf();
         thread::spawn(move || done.send(matches!(open(&folder), Err(Refused::Failed(_)))));
         assert_eq!(ended.recv_timeout(Duration::from_secs(10)), Ok(true));
-        // Before anybody tries to lock it, which some systems refuse for a pipe and others do not.
+        // Also when somebody reads there, and before anybody tries to lock it, which some systems refuse
+        // for a pipe and others do not.
+        let _reader = File::options().read(true).custom_flags(libc::O_NONBLOCK).open(dir.path().join(LOCK)).unwrap();
         let error = DataFolder::open(dir.path()).unwrap().open_or_create("in-use.lock").unwrap_err();
         assert!(error.to_string().contains("not a file"), "{error}");
         assert!(!has_database(dir.path()));

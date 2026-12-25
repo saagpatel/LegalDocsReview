@@ -42,6 +42,13 @@ mod unix {
         Ok(found)
     }
 
+    fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
+        match is_it {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            is_it => is_it,
+        }
+    }
+
     /// Opens a folder also when its owner may write in it but not list it.
     #[cfg(target_os = "macos")]
     const TO_WORK_IN: libc::c_int = libc::O_SEARCH;
@@ -59,7 +66,7 @@ mod unix {
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            let file = open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT).map_err(|error| {
+            let file = open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT).map_err(|error| {
                 match look(&self.open, &CString::new(name).unwrap_or_default(), libc::AT_SYMLINK_NOFOLLOW) {
                     Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
                         io::Error::other(format!("{} is a link. The app needs the real file in its place.", self.path.join(name).display()))
@@ -70,16 +77,20 @@ mod unix {
             if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
         }
 
-        /// Whether the path of this name leads to the file that has it in the open folder. The file is
-        /// not opened: to close it again would end the locks that SQLite has on it.
+        /// Whether the path still leads to the open folder.
+        pub fn is_in_place(&self) -> io::Result<bool> {
+            let own = self.open.metadata()?;
+            unless_gone(std::fs::metadata(&self.path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))
+        }
+
+        /// Whether the file at this path is the one that has this name in the open folder. It is not
+        /// opened: to close it again would end the locks that SQLite has on it.
         #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
-        pub fn holds(&self, name: &str) -> io::Result<bool> {
-            let looks = std::fs::metadata(self.path.join(name)).and_then(|by_path| Ok((by_path, look(&self.open, &CString::new(name)?, 0)?)));
-            match looks {
-                Ok((by_path, own)) => Ok((own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino())),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-                Err(error) => Err(error),
-            }
+        pub fn has(&self, name: &str, path: &Path) -> io::Result<bool> {
+            unless_gone(std::fs::metadata(path).and_then(|now| {
+                let own = look(&self.open, &CString::new(name)?, 0)?;
+                Ok((now.dev(), now.ino()) == (own.st_dev as u64, own.st_ino as u64))
+            }))
         }
     }
 }
@@ -95,28 +106,11 @@ impl DataFolder {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
     }
 
-    pub fn holds(&self, _name: &str) -> io::Result<bool> {
+    pub fn is_in_place(&self) -> io::Result<bool> {
         Ok(true)
     }
-}
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_is_held_while_its_path_leads_to_the_open_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let folder = DataFolder::open(&real).unwrap();
-        folder.open_or_create("file").unwrap();
-        assert!(folder.holds("file").unwrap() && !folder.holds("nothing").unwrap());
-        // The path leads to nothing, and then to another folder with a file of that name.
-        std::fs::rename(&real, dir.path().join("away")).unwrap();
-        assert!(!folder.holds("file").unwrap());
-        std::fs::create_dir(&real).unwrap();
-        std::fs::write(real.join("file"), "").unwrap();
-        assert!(!folder.holds("file").unwrap());
+    pub fn has(&self, _name: &str, _path: &Path) -> io::Result<bool> {
+        Ok(true)
     }
 }
