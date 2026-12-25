@@ -57,7 +57,7 @@ mod unix {
 
     fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
         match is_it {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
             is_it => is_it,
         }
     }
@@ -89,7 +89,7 @@ mod unix {
         pub fn remove(&self, name: &str) -> io::Result<()> {
             let name = CString::new(name)?;
             if look(&self.0, &name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT != libc::S_IFREG {
-                return Err(io::Error::other("there is a link or a folder in its place"));
+                return Err(io::Error::other("there is a link, a folder or something else in its place"));
             }
             // SAFETY: the folder stays open and the name lives through the call.
             checked(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
