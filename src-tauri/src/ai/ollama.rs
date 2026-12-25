@@ -430,7 +430,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     let by_score = level_of(score, "");
     let summary = match level_named(&word) {
         Some(named) if named != by_score => format!(
-            "The model contradicts itself: it gave the score {score}, which is {by_score}, and called the risk \"{}\". The worse of the two is shown. {summary}",
+            "The model contradicts itself: it gave the score {score}, which is {by_score}, and called the risk \"{}\". What is shown is not lower than the worse of the two. {summary}",
             word.trim()
         ),
         None if !word.trim().is_empty() => format!(

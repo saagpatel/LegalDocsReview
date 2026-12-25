@@ -386,6 +386,8 @@ mod tests {
         Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
     }
 
+    const RENT: &str = "The Tenant shall pay the rent on the first day of each month.";
+
     /// Tries to start a second analysis while it reads, and again while it scores. Then it fails.
     struct StartsAnother {
         db: Arc<Database>,
@@ -406,7 +408,8 @@ mod tests {
         async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
             self.start().await;
             Ok(serde_json::from_value(serde_json::json!({
-                "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+                "parties": [], "effective_date": null, "termination_date": null, "contract_type": "lease", "raw_json": "",
+                "clauses": [{"clause_type": "rent_and_payment", "title": "Rent", "text": RENT, "section_reference": null, "importance": "high"}],
             }))?)
         }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
@@ -420,6 +423,7 @@ mod tests {
     async fn a_contract_is_analyzed_once_at_a_time_and_again_after_a_failure() {
         let db = Arc::new(Database::in_memory().unwrap());
         let (doc, _) = stored_extraction(&db, None);
+        documents::update_text(&db.conn.lock().unwrap(), &doc, RENT, 1).unwrap();
         for _ in 0..2 {
             let provider = Arc::new(StartsAnother { db: db.clone(), doc: doc.clone(), refused: Mutex::default() });
             let error = run_full_analysis(&db, provider.clone(), &doc).await.unwrap_err();

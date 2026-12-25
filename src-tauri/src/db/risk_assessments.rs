@@ -1,7 +1,7 @@
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::ai::level_of;
+use crate::ai::{level_of, ExtractionResponse, RiskFlag};
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
         "SELECT id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses
          FROM risk_assessments WHERE document_id = ?1 ORDER BY created_at DESC",
     )?;
-    let results = stmt
+    let mut results = stmt
         .query_map(params![document_id], |row| {
             Ok(RiskAssessment {
                 id: row.get(0)?,
@@ -94,7 +94,29 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
+    for result in &mut results {
+        leave_out_what_a_failed_part_may_hold(conn, result)?;
+    }
     Ok(results)
+}
+
+/// An older app called a reading whole although a part of it had failed, and so it kept flags about
+/// something missing. They are left out like those of a new part reading.
+fn leave_out_what_a_failed_part_may_hold(conn: &Connection, result: &mut RiskAssessment) -> AppResult<()> {
+    let reading: Option<String> = conn
+        .query_row("SELECT extracted_data FROM extractions WHERE id = ?1", params![result.extraction_id], |row| row.get(0))
+        .optional()?;
+    let reading = reading.and_then(|data| serde_json::from_str::<ExtractionResponse>(&data).ok());
+    if result.left_out_flags.is_some() || reading.and_then(|r| r.coverage).is_none_or(|c| c.every_part_answered()) {
+        return Ok(());
+    }
+    let Ok(flags) = serde_json::from_str::<Vec<RiskFlag>>(&result.flags) else { return Ok(()) };
+    let (left_out, kept): (Vec<_>, Vec<_>) = flags.into_iter().partition(|flag| flag.about_absence == Some(true));
+    if !left_out.is_empty() {
+        result.flags = serde_json::to_string(&kept)?;
+        result.left_out_flags = Some(serde_json::to_string(&left_out)?);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -105,7 +127,8 @@ mod tests {
     fn a_level_stored_by_an_older_app_does_not_contradict_its_score() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
+            "CREATE TABLE extractions (id, extracted_data);
+             CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
              INSERT INTO risk_assessments VALUES ('r', 'd', 'e', 85, 'low', '[]', NULL, 'ollama', 'now', NULL, NULL);
              INSERT INTO risk_assessments VALUES ('t', 'g', 'e', 8, 'Very low risk', '[]', NULL, 'ollama', 'now', NULL, NULL);
              INSERT INTO risk_assessments VALUES ('s', 'f', 'e', 8, 'high', '[]', NULL, 'ollama', 'now', NULL, NULL);",
@@ -115,5 +138,32 @@ mod tests {
             assert_eq!(get_by_id(&conn, id).unwrap().risk_level, level);
             assert_eq!(get_by_document(&conn, document).unwrap()[0].risk_level, level);
         }
+    }
+
+    #[test]
+    fn what_an_older_app_called_missing_is_left_out_when_a_part_had_failed() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE extractions (id, extracted_data);
+             CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);",
+        )
+        .unwrap();
+        let flag = |text: &str, about_absence: Option<bool>| {
+            serde_json::json!({"category": "other", "severity": "high", "description": text, "clause_reference": null, "suggestion": null, "about_absence": about_absence})
+        };
+        let flags = serde_json::json!([flag("No repairs clause found.", Some(true)), flag("The late fee is high.", Some(false)), flag("Unclear.", None)]).to_string();
+        for (id, parts_read) in [("whole", 3), ("part", 2)] {
+            let reading = serde_json::json!({
+                "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+                "coverage": {"page_count": 6, "read_pages": [1, 2, 3, 4, 5, 6], "windows_total": 3, "windows_ok": parts_read, "paged": true, "complete": true},
+            });
+            conn.execute("INSERT INTO extractions VALUES (?1, ?2)", params![id, reading.to_string()]).unwrap();
+            conn.execute("INSERT INTO risk_assessments VALUES (?1, ?1, ?1, 70, 'high', ?2, NULL, 'ollama', 'now', NULL, NULL)", params![id, flags]).unwrap();
+        }
+        let whole = &get_by_document(&conn, "whole").unwrap()[0];
+        assert_eq!((&whole.flags, &whole.left_out_flags), (&flags, &None));
+        let part = &get_by_document(&conn, "part").unwrap()[0];
+        assert!(!part.flags.contains("No repairs clause") && part.flags.contains("late fee") && part.flags.contains("Unclear"), "{}", part.flags);
+        assert!(part.left_out_flags.as_ref().unwrap().contains("No repairs clause"));
     }
 }
