@@ -15,6 +15,7 @@ use tauri::Manager;
 
 use db::Database;
 
+use commands::baseline_commands::*;
 use commands::document_commands::*;
 use commands::settings_commands::*;
 use commands::analysis_commands::*;
@@ -56,6 +57,7 @@ pub fn run() {
             get_document,
             get_document_pages,
             list_documents,
+            mark_baseline,
             delete_document,
             get_document_stats,
             // Settings

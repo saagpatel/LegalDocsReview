@@ -83,3 +83,18 @@ it("takes the open contract and the clauses away with their document", async () 
   expect(screen.queryByText("Contract text")).not.toBeInTheDocument();
   expect(screen.queryByText("Stored")).not.toBeInTheDocument();
 });
+
+it("marks a document as a baseline and says so", async () => {
+  open({});
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  button.focus();
+  fireEvent.click(button);
+  expect(await screen.findByText(/· Baseline$/)).toBeInTheDocument();
+  expect(invoke).toHaveBeenCalledWith("mark_baseline", { documentId: "one" });
+  // The keyboard keeps its place, and a second press asks for nothing.
+  expect(button).toHaveFocus();
+  expect(button).toHaveTextContent("Marked as baseline");
+  const asked = invoke.mock.calls.length;
+  fireEvent.click(button);
+  expect(invoke).toHaveBeenCalledTimes(asked);
+});

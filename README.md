@@ -14,6 +14,7 @@ LegalDocsReview is a native desktop app built on Tauri + React + Rust. Upload PD
 - **Clause extraction** — key clauses and fields identified automatically
 - **Risk scoring** — risk distribution per document with visual breakdowns
 - **Document comparison** — compare two contracts word by word on this computer, without AI
+- **Baselines** — mark a contract as the standard to compare others with
 - **Analysis templates** — store, list, and delete contract-text templates for different document types
 - **Review reports** — exportable reports summarizing findings
 - **Tri-provider AI support** — OpenAI Chat Completions, Anthropic Claude Messages API, or Ollama (API keys are stored on your Mac, not encrypted). Settings shows what is sent, to whom and when
