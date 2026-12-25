@@ -1,4 +1,11 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import axe from "axe-core";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -353,4 +360,28 @@ describe.each([
     finish(null);
     await vi.waitFor(() => expect(opener).not.toBeInTheDocument());
   });
+});
+
+it("opens an uploaded document only while its upload page is still there", async () => {
+  let read = (_: unknown) => {};
+  const reading = () => new Promise((done) => (read = done));
+  show("/upload", { upload_document: doc, extract_document_text: reading() });
+  await uploadFile();
+  await waitFor(() =>
+    expect(invoke).toHaveBeenCalledWith("extract_document_text", {
+      documentId: "d1",
+    }),
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Templates" }));
+  await screen.findByText("Standard lease");
+  await act(async () => read(doc));
+  // Longer than the answers take.
+  await act(() => new Promise((done) => setTimeout(done, 50)));
+  expect(screen.getByText("Standard lease")).toBeInTheDocument();
+});
+
+it("opens the uploaded document when its text is read", async () => {
+  show("/upload", { upload_document: doc });
+  await uploadFile();
+  expect(await screen.findByText("Extracted Text")).toBeInTheDocument();
 });

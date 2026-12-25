@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
+- When an upload ends after you have gone to another page, the app stays there
 - Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another that was uploaded since
 - An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version
 - The same contract is analyzed only once at a time, so an older run no longer replaces a newer result
