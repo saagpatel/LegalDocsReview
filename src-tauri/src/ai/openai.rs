@@ -1,9 +1,10 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
-use super::http::client_for;
+use super::http::{client_for, error_message, request_failed, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -54,7 +55,7 @@ struct OpenAiMessageResponse {
 impl OpenAiProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: client_for(API_URL),
+            client: client_for(API_URL, ONLINE_ANSWER),
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o".to_string()),
         }
@@ -84,6 +85,7 @@ impl OpenAiProvider {
             },
         };
 
+        let since = Instant::now();
         let response = self
             .client
             .post(API_URL)
@@ -92,18 +94,18 @@ impl OpenAiProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| AppError::AiProvider(format!("OpenAI connection failed: {e}")))?;
+            .map_err(|e| request_failed("OpenAI connection failed", &e, since, ONLINE_ANSWER))?;
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = error_message("OpenAI", response, since, ONLINE_ANSWER).await?;
             return Err(AppError::AiProvider(format!(
                 "OpenAI returned {status}: {body}"
             )));
         }
 
         let oai_resp: OpenAiResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse OpenAI response: {e}")))?;
+            .map_err(|e| request_failed("Failed to parse OpenAI response", &e, since, ONLINE_ANSWER))?;
 
         oai_resp
             .choices

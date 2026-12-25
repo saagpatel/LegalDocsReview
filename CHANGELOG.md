@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version
+- The same contract is analyzed only once at a time, so an older run no longer replaces a newer result
+
 ## [0.1.0] - 2026-02-17
 
 ### Added
+
 - PDF ingestion and local text extraction (Rust backend)
 - Clause extraction and risk scoring with visual breakdowns
 - Side-by-side document comparison (file-level and section-level)

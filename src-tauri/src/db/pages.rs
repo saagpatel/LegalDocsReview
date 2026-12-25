@@ -185,6 +185,7 @@ pub(crate) fn error_kind(e: &crate::error::AppError) -> &'static str {
         Io(_) => "file",
         PdfExtraction(_) => "pdf",
         AiProvider(_) => "provider",
+        Stopped(_) => "stopped",
         Json(_) => "json",
         Http(_) => "http",
         Validation(_) => "validation",

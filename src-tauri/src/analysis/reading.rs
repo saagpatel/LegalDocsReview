@@ -295,6 +295,8 @@ pub async fn read_contract(
                     }
                 }
             }
+            // The parts that were read before a stop are not kept.
+            Err(e @ AppError::Stopped(_)) => return Err(e),
             Err(e) => {
                 ok_windows.push(false);
                 last_error = Some(e);
