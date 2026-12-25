@@ -19,9 +19,18 @@ import {
 } from "@/lib/commands";
 import type { AnalysisResult } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
-import type { Document, ExtractedClause, RiskFlag, RiskLevel } from "@/types";
+import type {
+  Coverage,
+  Document,
+  ExtractedClause,
+  RiskFlag,
+  RiskLevel,
+} from "@/types";
 import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
+import CoverageNotice from "@/components/analysis/CoverageNotice";
+import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
+import { isFromEarlierReading } from "@/lib/coverage";
 
 function ReviewDetail() {
   const { id } = useParams<{ id: string }>();
@@ -36,6 +45,9 @@ function ReviewDetail() {
   const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null);
   const [riskFlags, setRiskFlags] = useState<RiskFlag[]>([]);
   const [riskSummary, setRiskSummary] = useState<string | null>(null);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [extractionId, setExtractionId] = useState<string | null>(null);
+  const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
   const loadDocument = useCallback(async () => {
     if (!id) return;
@@ -56,8 +68,11 @@ function ReviewDetail() {
           try {
             const data = JSON.parse(latestExt.extracted_data) as {
               clauses?: ExtractedClause[];
+              coverage?: Coverage;
             };
             setClauses(data.clauses ?? []);
+            setCoverage(data.coverage ?? null);
+            setExtractionId(latestExt.id);
           } catch {
             // extraction data not parseable
           }
@@ -70,6 +85,7 @@ function ReviewDetail() {
           setRiskScore(latestRisk.overall_score);
           setRiskLevel(latestRisk.risk_level as RiskLevel);
           setRiskSummary(latestRisk.summary);
+          setRiskExtractionId(latestRisk.extraction_id);
           try {
             const flags = JSON.parse(latestRisk.flags) as RiskFlag[];
             setRiskFlags(flags);
@@ -96,8 +112,12 @@ function ReviewDetail() {
       const result: AnalysisResult = await analyzeDocument(id);
       const data = result.extraction_data as {
         clauses?: ExtractedClause[];
+        coverage?: Coverage;
       };
       setClauses(data.clauses ?? []);
+      setCoverage(data.coverage ?? null);
+      setExtractionId(result.extraction_id);
+      setRiskExtractionId(result.extraction_id);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -110,10 +130,13 @@ function ReviewDetail() {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      // A new extraction may have been stored before the risk step failed: show what is stored,
+      // with an older risk result marked as such.
+      await loadDocument();
     } finally {
       setAnalyzing(false);
     }
-  }, [id]);
+  }, [id, loadDocument]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -252,6 +275,12 @@ function ReviewDetail() {
             </dl>
           </div>
 
+          {/* How much of the contract the reading covered, above every result */}
+          <CoverageNotice
+            coverage={coverage}
+            show={clauses.length > 0 || riskScore !== null}
+          />
+
           {/* Extracted clauses */}
           {clauses.length > 0 && (
             <div className="bg-white rounded-xl border border-gray-200">
@@ -307,12 +336,17 @@ function ReviewDetail() {
 
           {/* Risk panel */}
           {riskScore !== null && riskLevel && (
-            <RiskPanel
-              score={riskScore}
-              level={riskLevel}
-              flags={riskFlags}
-              summary={riskSummary}
-            />
+            <>
+              {isFromEarlierReading(extractionId, riskExtractionId) && (
+                <EarlierReadingNote />
+              )}
+              <RiskPanel
+                score={riskScore}
+                level={riskLevel}
+                flags={riskFlags}
+                summary={riskSummary}
+              />
+            </>
           )}
 
           {/* Placeholder if no analysis yet */}

@@ -52,6 +52,24 @@ export interface ExtractedClause {
   importance: "high" | "medium" | "low";
 }
 
+/** How much of the contract a reading covered. Absent on results made before it was recorded. */
+export interface Coverage {
+  page_count: number;
+  read_pages: number[];
+  windows_total: number;
+  windows_ok: number;
+  paged: boolean;
+  complete: boolean;
+  /** Pages with no text (a scan inside a PDF). Never counted as read. */
+  empty_pages?: number[];
+  /** Pages with only a few letters (a stamp, a page number). */
+  thin_pages?: number[];
+  /** Page edges (page n into n + 1) where a clause may have been cut in two. */
+  split_edges?: number[];
+  /** Things the reading noticed, such as two dates that disagree. */
+  notes?: string[];
+}
+
 export interface RiskAssessment {
   id: string;
   document_id: string;
