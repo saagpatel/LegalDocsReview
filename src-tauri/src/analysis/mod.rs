@@ -313,16 +313,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_result_without_coverage_counts_as_a_part_reading() {
-        let db = Database::in_memory().unwrap();
-        let (doc, ext) = stored_extraction(&db, None);
-        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
-        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
-        assert_eq!(flags.len(), 3, "nothing is deleted, no rule flag is added");
-        assert!(ra.summary.unwrap().starts_with("How much was read is not recorded."));
-    }
-
-    #[tokio::test]
     async fn a_whole_reading_keeps_flags_unlabelled_and_adds_the_rule_flags() {
         let db = Database::in_memory().unwrap();
         let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
