@@ -35,12 +35,15 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
     return pages
 
 
-def decide(folder: Path, pile: Pile) -> None:
-    """Does what a person has decided in decisions.tsv, and says how much of the pile was decided by hand."""
+def decide(folder: Path, pile: Pile) -> list[str]:
+    """Does what a person has decided in decisions.tsv, says how much was decided by hand, and returns what could not be done."""
+    skipped: list[str] = []
     if (decisions := folder / "decisions.tsv").exists():
-        for undone in pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines()):
+        skipped = pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines())
+        for undone in skipped:
             print(f"decisions.tsv: {undone}")
     print(", ".join(f"{number} {how}" for how, number in pile.by_hand().items()))
+    return skipped
 
 
 def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
@@ -90,7 +93,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
         # An old file would pass for the one of this run if this run fails.
         (folder / name).unlink(missing_ok=True)
     pile = Pile(folder / "pile.sqlite")
-    decide(folder, pile)
+    skipped = decide(folder, pile)
     typed = folder / "labels.jsonl"
     # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
     found = reading.read(typed.read_text(encoding="utf-8").split("\n") if typed.exists() else [], pile)
@@ -99,7 +102,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     quotes = {key: demand.quote for group in groups for demand in reversed(group.demands) for key in [demand.key]}
     pairs = {(min(group.keys[0], other), max(group.keys[0], other)) for group in groups for other in group.compare}
     against = contradictions(groups, found)
-    done = bool(groups) and not (found.refused or found.open or pairs or against)
+    done = bool(groups) and not (skipped or found.refused or found.open or pairs or against)
     (folder / "to-label.jsonl").write_text(_lines(found.open), encoding="utf-8")
     (folder / "to-check.jsonl").write_text(_lines(found.look), encoding="utf-8")
     (folder / "to-compare.jsonl").write_text(
@@ -128,7 +131,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     if pairs:
         print(f"{len(pairs)} pairs of demands are still to be compared: see to-compare.jsonl")
     if not done:
-        print("There are open questions, so these counts can still change.")
+        print("There are open questions, so these counts can still change." + (" A decision was skipped." if skipped else ""))
     else:
         print("No open questions" + (", but look at the hints in to-check.jsonl." if found.look else "."))
     print(f"Single means: no twin found among its {NEIGHBORS} nearest. In quite different words a twin stays unseen.")

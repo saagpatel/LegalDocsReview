@@ -111,7 +111,8 @@ allows counts as a second lease, and makes a rare demand out of a single one. Th
 - `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels of a demand.
   This is only a hint: perhaps a demand in them was not named.
 
-The command ends with 0 when the first two are empty and no line is refused, else with 1. What
+The command ends with 0 when the first two are empty, no line is refused and no decision was
+skipped, else with 1. What
 nobody is asked about, even then:
 
 - one demand in two labels and quite different words. It counts as two. When this was tried on
