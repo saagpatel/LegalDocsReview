@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from lease_pile.clean import decode, paragraphs
@@ -76,6 +77,79 @@ class Cleaning(unittest.TestCase):
     def test_old_files_are_read_with_their_own_letters(self) -> None:
         self.assertEqual(decode(b"1.\xa0Use \x93office\x94"), "1.\u00a0Use \u201coffice\u201d")
         self.assertEqual(decode("\ufeffcaf\u00e9".encode()), "caf\u00e9")
+
+
+class NothingIsLost(unittest.TestCase):
+    """A page may be cleaned too little, but never silently lose what the lease says."""
+
+    def test_an_amount_in_a_table_beside_every_page_break(self) -> None:
+        page = "<p>Rent for the year</p><table><tr><td>450</td></tr></table><hr><p>Tenant pays.</p>"
+        self.assertEqual(paragraphs(page * 6).count("450"), 6)
+
+    def test_a_break_after_an_element_comes_after_its_text(self) -> None:
+        page = '<div style="page-break-after:always"><p>Rent</p><p>Tenant pays {n}.</p><p>Tenant stays {n}.</p></div><p>Tower Lease</p><p>Tenant moves.</p>'
+        lines = paragraphs("".join(page.replace("{n}", f"part {n}") for n in range(5)))
+        self.assertEqual((lines.count("Rent"), lines.count("Tower Lease")), (5, 0))
+
+    def test_an_open_paragraph_ends_where_the_next_begins(self) -> None:
+        page = '<p style="page-break-after:always">Tenant pays.<p>Tower Lease<p>Tenant moves.'
+        self.assertNotIn("Tower Lease", paragraphs(page * 5))
+        self.assertEqual(paragraphs("<p>One.<p>Two.<div>Three.</div>"), ["One.", "Two.", "Three."])
+        items = '<ul><li style="page-break-after:always">Tenant pays.<li>Tower Lease<li>One.<li>Two.<li>Three.</ul>'
+        self.assertNotIn("Tower Lease", paragraphs(items * 5))
+
+    def test_a_line_at_a_few_of_many_breaks_is_no_furniture(self) -> None:
+        pages = [f"<p>{'Rent' if n < 5 else f'Part {chr(65 + n)}'}</p><hr><p>Tenant pays.</p><p>Tenant stays.</p>" for n in range(20)]
+        self.assertEqual(paragraphs("".join(pages)).count("Rent"), 5)
+
+    def test_lines_around_a_single_break_are_no_furniture(self) -> None:
+        around = "<p>Reserved</p><p>Reserved</p>"
+        self.assertEqual(paragraphs(f"{around}<hr>{around}"), ["Reserved"] * 4)
+
+    def test_containers_end_a_line(self) -> None:
+        for tag in ("section", "article", "main", "header", "figcaption", "h6"):
+            self.assertEqual(paragraphs(f"<{tag}>Tenant pays.</{tag}><{tag}>Landlord agrees.</{tag}>")[-1], "Landlord agrees.", tag)
+
+    def test_the_numbers_of_a_list_are_part_of_the_text(self) -> None:
+        for page, wanted in {
+            '<ol start="4"><li>Pay rent</li><li>Pay tax</li></ol>': ["4. Pay rent", "5. Pay tax"],
+            "<ol><li>One<li value=7>Seven<li>Eight</ol>": ["1. One", "7. Seven", "8. Eight"],
+            '<ol type="a"><li>x</li></ol><ol type="A" start=27><li>y</li></ol>': ["a. x", "AA. y"],
+            '<ol type="i" start=4><li>x</li></ol><ol type="I" start=9><li>y</li></ol>': ["iv. x", "IX. y"],
+            "<ol><li><p>One</p><p>More</p><ol type=a><li>Inner</li></ol></li><li>Two</li></ol>": ["1. One", "More", "a. Inner", "2. Two"],
+            "<ul><li>Dot</li></ul><ol style='list-style:none'><li>7.1 Own</li></ol>": ["Dot", "7.1 Own"],
+            "<ol><li></li><li>Two</li></ol><p>After</p>": ["2. Two", "After"],
+            "<ol><li>One</li><li></li></ol><p>After</p>": ["1. One", "After"],
+        }.items():
+            self.assertEqual(paragraphs(page), wanted, page)
+
+    def test_what_follows_a_table_is_outside_it(self) -> None:
+        self.assertEqual(paragraphs("<table><tr><td>Lease</td></tr></table>12<p>Tenant pays.</p>"), ["Lease", "Tenant pays."])
+
+    def test_every_kind_of_line_end_counts_in_typed_text(self) -> None:
+        for end in ("\r", "\n", "\r\n"):
+            self.assertEqual(paragraphs(f"<pre>Term{end}Rent</pre><p>a{end}b</p>"), ["Term", "Rent", "a b"])
+
+    def test_signs_nobody_sees_do_not_split_words(self) -> None:
+        self.assertEqual(paragraphs("<p>Ten&shy;ant\u200b pays.</p>"), ["Tenant pays."])
+
+    def test_a_stray_end_in_a_cell_does_not_end_the_table(self) -> None:
+        page = "<div><table><tr><td>Rent</div></td><td>450</td></tr><tr><td>451</td></tr></table></div>"
+        self.assertEqual(paragraphs(page), ["Rent 450", "451"])
+        page = "<ol><li>Rent<table><tr><td><li>Year</td><td>450</td></tr></table></ol>"
+        self.assertEqual(paragraphs(page), ["1. Rent", "2. Year 450"])
+
+    def test_tables_and_lists_inside_each_other_keep_their_order(self) -> None:
+        page = "<table><tr><td>1.<td><table><tr><td>a<td>b<tr><td>c</table><tr><td>2.<td>Use</table><ol><li>x<ul><li>y<li>z</ul><li>w</ol>"
+        self.assertEqual(paragraphs(page), ["1.", "a b", "c", "2. Use", "1. x", "y", "z", "2. w"])
+
+    def test_a_page_that_closes_nothing_takes_no_minutes(self) -> None:
+        began = time.monotonic()
+        paragraphs("<font><b><td>Tenant pays.<li>x" * 40_000)
+        self.assertLess(time.monotonic() - began, 10)
+
+    def test_a_stray_end_changes_nothing(self) -> None:
+        self.assertEqual(paragraphs("</div><p>One.</td></p></table>Two."), ["One.", "Two."])
 
 
 if __name__ == "__main__":
