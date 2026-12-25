@@ -26,7 +26,7 @@ pub async fn list_templates(db: State<'_, Database>) -> AppResult<Vec<Template>>
 pub async fn delete_template(
     db: State<'_, Database>,
     template_id: String,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    templates::delete(&conn, &template_id)
+    templates::delete_for_good(&conn, &template_id)
 }

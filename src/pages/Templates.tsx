@@ -1,6 +1,7 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { FileCheck, Plus, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
+import { toastUntilClosed } from "@/lib/staying-toast";
 import ConfirmDelete from "@/components/ConfirmDelete";
 import Loading from "@/components/Loading";
 import { listTemplates, createTemplate, deleteTemplate } from "@/lib/commands";
@@ -66,8 +67,9 @@ function Templates() {
     async (id: string) => {
       deleting.current = true;
       try {
-        await deleteTemplate(id);
-        toast.success("Template deleted");
+        const note = await deleteTemplate(id);
+        if (note) toastUntilClosed(`Template deleted. ${note}`);
+        else toast.success("Template deleted");
         await refresh();
       } catch (err) {
         toast.error(
