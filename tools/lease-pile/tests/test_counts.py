@@ -9,7 +9,7 @@ from typing import Any
 from lease_pile import __main__ as tool
 from lease_pile.clean import paragraphs
 from lease_pile.count import Group, contradictions, count, rarity, told_apart
-from lease_pile.labels import Demand, Labels, read, sentences
+from lease_pile.labels import DUTY_WORDS, Demand, Labels, read, sentences
 from lease_pile.split import split
 from lease_pile.store import Pile
 from tests import odd_labels
@@ -129,6 +129,10 @@ class Reading(unittest.TestCase):
         self.assertEqual(([row["clause"] for row in whole.open if row["lease"].endswith("1")], whole.look[0]["sentences"]), (["2"], [long, long]))
         self.assertEqual(read(lines([label(1, 1, long), label(1, 1, long, "play the piano")]), made).look, [])
 
+    def test_words_of_duty(self) -> None:
+        for text, number in (("is not permitted to smoke", 1), ("covenants to pay the rent and is prohibited from dancing", 2), ("are not allowed or required", 1), ("is kind", 0), ("Covenant of Quiet Enjoyment", 0), ("Tenant covenants and agrees to pay", 2)):
+            self.assertEqual(len(DUTY_WORDS.findall(text)), number, text)
+
     def test_sentences(self) -> None:
         text = "7.1 Permitted Use. Sample Co. Inc. shall pay $1,000.50 to Suite No. 4. It may (if asked) stop here; Nothing else.\n(a) One and two; DOGS ARE FORBIDDEN. No cats."
         self.assertEqual([text[a:b] for a, b in sentences(text, "Permitted Use")], [
@@ -200,6 +204,12 @@ class Command(unittest.TestCase):
                 self.assertEqual(len((folder / "to-label.jsonl").read_text().splitlines()), to_label)
                 self.assertEqual(len((folder / "to-compare.jsonl").read_text().splitlines()), to_compare)
                 self.assertEqual(json.loads((folder / "rarity.json").read_text())["open questions"], not done)
+                if done:
+                    (folder / "decisions.tsv").write_text("drop\thttps://example.test/mistyped", encoding="utf-8")
+                    with contextlib.redirect_stdout(io.StringIO()) as said_then:
+                        self.assertFalse(tool.tally(folder)[2], "somebody wanted a lease out that is still counted")
+                    self.assertIn("A decision was skipped", said_then.getvalue())
+                    (folder / "decisions.tsv").unlink()
                 self.assertIn("No open questions" if done else "can still change", said.getvalue())
             self.assertIn("nothing can be rare", said.getvalue())
             self.assertIn("2 sentences were labelled as no demand", said.getvalue())

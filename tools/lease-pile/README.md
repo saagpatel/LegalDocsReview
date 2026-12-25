@@ -111,7 +111,8 @@ allows counts as a second lease, and makes a rare demand out of a single one. Th
 - `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels of a demand.
   This is only a hint: perhaps a demand in them was not named.
 
-The command ends with 0 when the first two are empty and no line is refused, else with 1. What
+The command ends with 0 when the first two are empty, no line is refused and no decision was
+skipped, else with 1. What
 nobody is asked about, even then:
 
 - one demand in two labels and quite different words. It counts as two. When this was tried on
@@ -143,3 +144,18 @@ uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
 uv run python -m tests.odd_labels --count 2000 --seed 1
 ```
+
+The planted ten: ten odd clauses are hidden in ten plain made-up leases, one in each. At least nine
+have to come back as single, word for word, with at most five false finds.
+
+```bash
+uv run python -m tests.planted --count 200 --seed 1
+```
+
+The labels for it are written by hand, by whoever wrote the leases. Each odd clause is a sentence of
+its own under a title that fits it, which is the easy case. So it proves that storing, counting and
+finding work. It does not prove that a model labels well, nor that real odd clauses are found.
+
+It also shows what happens when some labels of ordinary clauses use other words than the rest, as
+if by a slip: they come back as false finds, unless each pair in `to-compare.jsonl` is really looked
+at. The labels of the odd clauses never have such a slip, so nothing is shown about that.
