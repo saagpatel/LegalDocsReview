@@ -80,12 +80,14 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
 }
 
 /// Deletes a document and its stored file. Returns a sentence for the person when that file was not
-/// there, or is still there under another name. After an error nothing is deleted.
+/// there, or is still there under another name. The row goes first, but only for good once the file is
+/// gone: whatever fails before that, both stay.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
     let doc = documents::get_by_id(conn, id)?;
-    let note = if doc.stored_path.is_empty() { None } else { remove_unless_used(&doc, &documents::other_stored_files(conn, id)?)? };
     let tx = conn.unchecked_transaction()?;
+    let others = documents::other_stored_files(&tx, id)?;
     documents::delete(&tx, id)?;
+    let note = if doc.stored_path.is_empty() { None } else { remove_unless_used(&doc, &others)? };
     tx.commit()?;
     Ok(note)
 }
@@ -569,6 +571,18 @@ mod tests {
             assert_eq!(delete(&conn, &second.id).unwrap(), None);
             assert!(app.files().is_empty());
         }
+    }
+
+    #[test]
+    fn a_row_that_cannot_be_deleted_keeps_its_file() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        app.run("CREATE TRIGGER no BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;");
+        assert!(delete(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+        assert_eq!(text(&doc), "a contract");
+        app.run("DROP TRIGGER no;");
+        assert_eq!(delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
+        assert!(app.files().is_empty());
     }
 
     /// One lost file must not make every other contract stay on the disk.
