@@ -27,8 +27,51 @@
     "self.client": {
       "src-tauri/src/ai/ollama.rs": 1
     },
+    "generate_text": {
+      "src-tauri/src/ai/ollama.rs": 2
+    },
+    "generate_json": {
+      "src-tauri/src/ai/ollama.rs": 3
+    },
+    "ask_ollama": {
+      "src-tauri/src/ai/ollama.rs": 3
+    },
+    "call_api": {
+      "src-tauri/src/ai/claude.rs": 4,
+      "src-tauri/src/ai/openai.rs": 4
+    },
+    "read_contract": {
+      "src-tauri/src/analysis/mod.rs": 1,
+      "src-tauri/src/analysis/reading.rs": 1
+    },
+    "run_extraction": {
+      "src-tauri/src/analysis/mod.rs": 2
+    },
+    "run_extraction_with": {
+      "src-tauri/src/analysis/mod.rs": 2
+    },
+    "run_risk_assessment": {
+      "src-tauri/src/analysis/mod.rs": 2
+    },
+    "compose_report": {
+      "src-tauri/src/commands/report_commands.rs": 2
+    },
+    "settings::set": {
+      "src-tauri/src/commands/settings_commands.rs": 2
+    },
+    "save_choice": {
+      "src-tauri/src/commands/settings_commands.rs": 3
+    },
+    "save_provider_choice": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/settings_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "saveProviderChoice": {
+      "src/lib/commands.ts": 1,
+      "src/pages/Settings.tsx": 2
+    },
     "create_provider": {
-      "src/pages/Settings.tsx": 1,
       "src-tauri/src/ai/factory.rs": 1,
       "src-tauri/src/ai/mod.rs": 1,
       "src-tauri/src/commands/analysis_commands.rs": 2,
@@ -39,6 +82,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/analysis/reading.rs": 1
     },
     "score_risk": {
@@ -46,6 +90,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/analysis/mod.rs": 1
     },
     "generate_summary": {
@@ -53,6 +98,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/commands/report_commands.rs": 1
     },
     "run_full_analysis": {
@@ -82,6 +128,29 @@
     },
     "handleGenerateReport": {
       "src/pages/ReviewDetail.tsx": 2
+    },
+    "text_budget_bytes": {
+      "src-tauri/src/ai/context.rs": 1,
+      "src-tauri/src/ai/ollama.rs": 2,
+      "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
+      "src-tauri/src/analysis/reading.rs": 1
+    },
+    "check_version": {
+      "src-tauri/src/ai/ollama.rs": 2
+    },
+    "model_limit": {
+      "src-tauri/src/ai/context.rs": 6,
+      "src-tauri/src/ai/ollama.rs": 3
+    },
+    "set_setting": {
+      "src/lib/commands.ts": 1,
+      "src-tauri/src/commands/settings_commands.rs": 1,
+      "src-tauri/src/lib.rs": 1
+    },
+    "setSetting": {
+      "src/lib/commands.ts": 1,
+      "src/pages/Settings.tsx": 3
     }
   },
   "networkPackages": ["reqwest"],
@@ -106,7 +175,8 @@
     "sha2",
     "thiserror",
     "async-trait",
-    "libc"
+    "libc",
+    "tokio"
   ],
   "notContacted": [
     "https://schema.tauri.app/config/2",
@@ -120,6 +190,13 @@
     "src-tauri/src/lib.rs": [".plugin(navigation::guard())"],
     "src-tauri/src/navigation.rs": [
       ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
+    ],
+    "src-tauri/src/ai/factory.rs": [
+      "Ok(Arc::new(UntilChanged::new(provider, CHOICE.clone())))"
+    ],
+    "src-tauri/src/commands/settings_commands.rs": [
+      "save_choice(&db, &choice, &CHOICE)",
+      "if CHOSEN_TOGETHER.contains(&key) { return Err("
     ],
     "src-tauri/src/ai/http.rs": [
       "const ONLINE_ANSWER: Duration = Duration::from_secs(10 * 60);",

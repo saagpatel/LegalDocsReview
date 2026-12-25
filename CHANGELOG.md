@@ -24,5 +24,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Analysis templates for reusable review workflows
 - Exportable review reports
 - AI-assisted analysis via OpenAI, Anthropic Claude, and local Ollama
-- Local SQLite storage — documents and analysis never leave the machine
+- Local SQLite storage for documents and analysis. The AI provider you choose receives the contract's text; with Ollama on your own computer it stays there, unless you use one of Ollama's cloud models, and an Ollama address on another computer sends it to that one
 - Workspace cleanup and lean-mode developer scripts
