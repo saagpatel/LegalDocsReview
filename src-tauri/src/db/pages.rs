@@ -63,7 +63,8 @@ pub fn list(conn: &Connection, document_id: &str) -> AppResult<Vec<PageRow>> {
 }
 
 /// Why a document has no stored pages after [`ensure`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum NoPages {
     /// The row never finished extraction (`pending`) and needs a new extraction, not a backfill.
     Pending,
@@ -78,6 +79,7 @@ pub enum NoPages {
     TryAgain,
 }
 
+#[derive(Serialize)]
 pub struct PageSet {
     pub pages: Vec<PageRow>,
     pub missing: Option<NoPages>,
@@ -140,6 +142,14 @@ where
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
+        // The text was read but the page numbers cannot be trusted: store no pages, and do not try again.
+        Ok(extracted) if extracted.pages.is_empty() => {
+            conn.execute(
+                "INSERT OR REPLACE INTO page_backfill_failed (document_id, reader_version) VALUES (?1, ?2)",
+                params![document_id, crate::documents::pdf::READER_VERSION],
+            )?;
+            none(NoPages::Unreadable)
+        }
         Ok(extracted) => {
             let tx = conn.unchecked_transaction()?;
             write_pages(&tx, document_id, &extracted.pages)?;
@@ -403,5 +413,29 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(set.pages.len(), 1);
+    }
+
+    #[test]
+    fn a_pdf_whose_page_numbers_cannot_be_trusted_gets_no_pages_and_is_not_tried_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let path = dir.path().join("old.pdf");
+        let mut pdf = build_pdf(&[lines("A"), lines("B"), lines("C")]);
+        let marker_text = b"/Type /Page /Parent";
+        let first = pdf.windows(marker_text.len()).position(|w| w == marker_text).unwrap();
+        let second = first + 1 + pdf[first + 1..].windows(marker_text.len()).position(|w| w == marker_text).unwrap();
+        pdf[second..second + 5].copy_from_slice(b"/Tyxe");
+        std::fs::write(&path, &pdf).unwrap();
+        let hash = crate::documents::compute_file_hash(&path).unwrap();
+        let id = {
+            let conn = db.conn.lock().unwrap();
+            let id = doc_with(&conn, &path.to_string_lossy(), &hash);
+            documents::update_text(&conn, &id, "text", 3).unwrap();
+            id
+        };
+        let set = run(ensure(&db, &id)).unwrap();
+        assert!(set.pages.is_empty());
+        assert_eq!(set.missing, Some(NoPages::Unreadable));
+        assert!(marker(&db, &id).is_some());
     }
 }

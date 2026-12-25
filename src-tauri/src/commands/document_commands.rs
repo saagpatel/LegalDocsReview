@@ -3,7 +3,7 @@ use tauri::{Manager, State};
 
 use crate::db::Database;
 use crate::db::documents::{self, CreateDocument, Document, DocumentStats};
-use crate::db::pages::{self, PageRow};
+use crate::db::pages;
 use crate::documents::{compute_file_hash, get_file_size};
 use crate::documents::pdf;
 use crate::error::AppResult;
@@ -90,8 +90,9 @@ pub async fn open_document(db: &Database, document_id: &str) -> AppResult<Docume
     documents::get_by_id(&conn, document_id)
 }
 
-pub async fn document_pages(db: &Database, document_id: &str) -> AppResult<Vec<PageRow>> {
-    Ok(pages::ensure(db, document_id).await?.pages)
+/// The stored pages, and when there are none, why (so the screen can say so instead of showing nothing).
+pub async fn document_pages(db: &Database, document_id: &str) -> AppResult<pages::PageSet> {
+    pages::ensure(db, document_id).await
 }
 
 #[tauri::command]
@@ -114,7 +115,7 @@ pub async fn get_document(
 pub async fn get_document_pages(
     db: State<'_, Database>,
     document_id: String,
-) -> AppResult<Vec<PageRow>> {
+) -> AppResult<pages::PageSet> {
     document_pages(&db, &document_id).await
 }
 
@@ -223,7 +224,8 @@ mod tests {
         }
         let doc = tauri::async_runtime::block_on(open_document(&db, &id)).unwrap();
         assert_eq!(doc.page_count, Some(2));
-        assert_eq!(tauri::async_runtime::block_on(document_pages(&db, &id)).unwrap().len(), 2);
+        assert_eq!(tauri::async_runtime::block_on(document_pages(&db, &id)).unwrap().missing, None);
+        assert_eq!(tauri::async_runtime::block_on(document_pages(&db, &id)).unwrap().pages.len(), 2);
     }
 
     #[test]
@@ -241,5 +243,19 @@ mod tests {
         let doc = tauri::async_runtime::block_on(open_document(&db, &id)).expect("the document still opens");
         assert_eq!(doc.id, id);
         assert!(tauri::async_runtime::block_on(document_pages(&db, &id)).is_err(), "asking for the pages directly still reports the failure");
+    }
+
+    #[test]
+    fn the_pages_command_says_why_when_there_are_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let id = add_document(&db, &path);
+        // No text yet: pending, not "no pages" without a word.
+        let set = tauri::async_runtime::block_on(document_pages(&db, &id)).unwrap();
+        assert!(set.pages.is_empty());
+        assert_eq!(set.missing, Some(pages::NoPages::Pending));
+        assert_eq!(serde_json::to_value(&set).unwrap()["missing"], "pending");
     }
 }
