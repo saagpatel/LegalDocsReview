@@ -48,14 +48,15 @@ pub struct ExtractionResponse {
     pub unconfirmed_types: Vec<String>,
 }
 
-/// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
+/// How much of a contract a reading covered: the union of pages whose window named a clause.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Coverage {
     /// Pages in the contract. 0 when unknown.
     pub page_count: i32,
-    /// Page numbers (from 1) that a successful window contained.
+    /// Page numbers (from 1) in a window whose answer named at least one clause.
     pub read_pages: Vec<i32>,
     pub windows_total: i32,
+    /// Windows that answered with valid JSON, also those that named no clause.
     pub windows_ok: i32,
     /// False when the stored PDF is gone and only unpaged text exists.
     pub paged: bool,
@@ -168,6 +169,21 @@ pub struct ExtractedClause {
     pub importance: String,
 }
 
+/// What models write in the place of a quote when they found none.
+const FILLERS: [&str; 16] = [
+    "n/a", "na", "nil", "none", "null", "unspecified", "not applicable", "not available", "not found", "not included",
+    "not mentioned", "not present", "not provided", "not specified", "not stated", "no clause found",
+];
+
+impl ExtractedClause {
+    /// Whether the answer holds words of a clause. An empty text or a filler such as "Not specified."
+    /// does not show that the contract was read.
+    pub fn is_named(&self) -> bool {
+        let text = self.text.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        !text.is_empty() && !FILLERS.contains(&text.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskAssessmentResponse {
     pub overall_score: i32,
@@ -218,4 +234,22 @@ pub struct RiskFlag {
     pub description: String,
     pub clause_reference: Option<String>,
     pub suggestion: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filler_is_not_a_named_clause() {
+        let named = |text: &str| {
+            ExtractedClause { clause_type: "other".into(), title: "T".into(), text: text.into(), section_reference: None, importance: "low".into() }.is_named()
+        };
+        for filler in ["", " \n", "-", "Not specified.", "not found", "N/A", "None", "null", "[Not specified]", "\"n/a\""] {
+            assert!(!named(filler), "{filler:?}");
+        }
+        for clause in ["None of the pets may stay.", "Rent is not specified in this lease.", "No pets."] {
+            assert!(named(clause), "{clause:?}");
+        }
+    }
 }
