@@ -11,7 +11,9 @@ function EarlierReadingNote({ unchecked }: { unchecked?: "all" | "some" }) {
         unchecked === "all"
           ? "Quotes not checked for this score."
           : "Quotes checked by other rules for this score.",
-        "It was made by an older version and may count clauses that are not confirmed. Run the analysis again for a new one.",
+        unchecked === "all"
+          ? "It was made by an older version and may count clauses that are not confirmed. Run the analysis again for a new one."
+          : "It was made by an older version and may rest on other clauses than those confirmed now. Run the analysis again for a new one.",
       ]
     : [
         "From an earlier reading.",
