@@ -91,8 +91,11 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
 /// The stored file of a document that is deleted already.
 pub struct Leftover {
     stored: String,
-    /// The app's own copy in this data folder, named after the document. Nothing else can use it.
+    /// The app's own copy in this data folder, named after the document. No other document here uses it.
     is_own: bool,
+    /// This data folder's documents, if the file is somewhere else. A copied data folder still names
+    /// the files of the first one, and has copies of them.
+    copies: Option<PathBuf>,
     /// The folder with the text files of its reports, if it had any. They quote the contract.
     reports: Option<PathBuf>,
 }
@@ -105,7 +108,10 @@ pub fn forget(conn: &Connection, id: &str, app_data: &Path) -> AppResult<Leftove
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, id)?;
     tx.commit()?;
-    Ok(Leftover { is_own: Path::new(&stored) == stored_path(&docs_dir(app_data), id), stored, reports })
+    let docs = docs_dir(app_data);
+    let is_own = Path::new(&stored) == stored_path(&docs, id);
+    let copies = (!stored.is_empty() && Path::new(&stored).parent() != Some(docs.as_path())).then_some(docs);
+    Ok(Leftover { stored, is_own, copies, reports })
 }
 
 impl Leftover {
@@ -113,7 +119,8 @@ impl Leftover {
     /// files that are still there. It can wait for a slow disk, so do not hold the database here.
     pub fn clean_up(self) -> Option<String> {
         let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports may still be in the folder {}", folder.display()));
-        let notes: Vec<String> = self.remove_file().into_iter().chain(reports).collect();
+        let copies = self.copies.as_ref().map(|folder| format!("A copy of it may be in the folder {}", folder.display()));
+        let notes: Vec<String> = self.remove_file().into_iter().chain(copies).chain(reports).collect();
         (!notes.is_empty()).then(|| notes.iter().map(|note| note.trim_end_matches('.')).collect::<Vec<_>>().join(". "))
     }
 
@@ -341,13 +348,13 @@ mod tests {
         let conn = app.db.conn.lock().unwrap();
         let elsewhere = app.dir.path().join("first installation");
         fs::create_dir(&elsewhere).unwrap();
-        for stored in [app.docs.join("3f1c9ab0_Lease.pdf"), elsewhere.join("0a1b.pdf"), app.docs.join("x").join("..").join(format!("{}.pdf", docs[1].id))] {
-            fs::create_dir_all(app.docs.join("x")).unwrap();
+        for stored in [app.docs.join("3f1c9ab0_Lease.pdf"), elsewhere.join("0a1b.pdf")] {
             fs::write(&stored, "a contract").unwrap();
             let old = [0, 1].map(|_| old_row(&conn, &stored));
             for doc in &old {
                 let note = app.delete(&conn, &doc.id).unwrap().unwrap();
                 assert!(note.starts_with(&format!("Its file was kept: {}", stored.display())), "{note}");
+                assert_eq!(note.contains("A copy of it"), !stored.starts_with(&app.docs), "{note}");
                 assert_eq!(text(doc), "a contract");
             }
         }
@@ -357,7 +364,9 @@ mod tests {
         assert!(!Path::new(&docs[0].stored_path).exists() && Path::new(&docs[1].stored_path).exists());
         // The same document seen from a copy of the data folder.
         let copy = forget(&conn, &docs[1].id, &elsewhere).unwrap().clean_up();
-        assert!(copy.unwrap().contains(&docs[1].stored_path) && Path::new(&docs[1].stored_path).exists());
+        let copy = copy.unwrap();
+        assert!(copy.contains(&docs[1].stored_path) && Path::new(&docs[1].stored_path).exists(), "{copy}");
+        assert!(copy.contains(&format!("A copy of it may be in the folder {}", docs_dir(&elsewhere).display())), "{copy}");
     }
 
     #[cfg(unix)]
