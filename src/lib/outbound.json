@@ -13,7 +13,7 @@
       "sends": "The contract's text and type, the clauses and risks found in it, and your API key. A comparison sends both contracts in full."
     }
   ],
-  "proxy": "If your system uses a proxy, it sees this address but not the contract.",
+  "proxy": "If your system uses a proxy, it normally sees only this address. A company proxy that inspects encrypted traffic can also read the contract.",
   "ollama": {
     "sends": "The contract's text and type, and the clauses and risks found in it. A comparison sends both contracts in full.",
     "sendsNothing": "Nothing. The app gives the contract only to Ollama on this Mac.",
