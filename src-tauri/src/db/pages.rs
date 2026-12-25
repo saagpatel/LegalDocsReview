@@ -142,6 +142,8 @@ where
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
+        // Another file has taken its place since the look above.
+        Ok(extracted) if extracted.file_hash != doc.file_hash => none(NoPages::FileChanged),
         // The text was read but the page numbers cannot be trusted: store no pages, and do not try again.
         Ok(extracted) if extracted.pages.is_empty() => {
             conn.execute(
@@ -362,6 +364,29 @@ mod tests {
         let set = run(ensure(&db, &id)).unwrap();
         assert_eq!(set.pages.len(), 1);
         assert_eq!(marker(&db, &id), None, "a successful read clears the mark");
+    }
+
+    #[test]
+    fn a_file_that_changes_right_before_it_is_read_gives_no_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let id = old_document(&db, dir.path(), &[lines("A")], true);
+        let own = std::fs::read(dir.path().join("old.pdf")).unwrap();
+        for no_page_numbers in [false, true] {
+            let set = run(ensure_with(&db, &id, |path| async move {
+                std::fs::write(&path, build_pdf(&[lines("B"), lines("C")])).unwrap();
+                let mut read = crate::documents::pdf::extract_text(&path)?;
+                if no_page_numbers {
+                    read.pages.clear();
+                }
+                Ok(read)
+            }))
+            .unwrap();
+            assert_eq!((set.pages.len(), set.missing), (0, Some(NoPages::FileChanged)));
+            assert_eq!(marker(&db, &id), None);
+            std::fs::write(dir.path().join("old.pdf"), &own).unwrap();
+        }
+        assert_eq!(run(ensure(&db, &id)).unwrap().pages.len(), 1);
     }
 
     #[test]
