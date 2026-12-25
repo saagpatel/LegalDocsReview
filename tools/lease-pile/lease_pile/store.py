@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS clauses (
 );
 CREATE TABLE IF NOT EXISTS doubts (lease INTEGER NOT NULL REFERENCES leases(id), doubt TEXT NOT NULL);
 """
+KEPT, DROPPED = "kept by hand", "dropped by hand"
 FILINGS = "https://www.sec.gov/Archives/"
 
 
@@ -56,7 +57,11 @@ class Pile:
     def __init__(self, path: Path | str) -> None:
         self.db = sqlite3.connect(path)
         self.db.executescript(SCHEMA)
-        rows = self.db.execute("SELECT id, status, text FROM leases WHERE status != 'refused' ORDER BY id")
+        self._load()
+
+    def _load(self) -> None:
+        # A dropped lease stays in mind, so that no copy of it comes in.
+        rows = self.db.execute("SELECT id, status, text FROM leases WHERE status != 'refused' OR reason = ? ORDER BY id", (DROPPED,))
         self._seen = {lease: (status, shingles(text)) for lease, status, text in rows}
 
     def has(self, url: str) -> bool:
@@ -105,6 +110,31 @@ class Pile:
             "INSERT INTO leases (url, title, text, status, reason) VALUES (?, ?, ?, ?, ?) RETURNING id", (url, name[:200], text, status, reason)
         )
         return int(row.fetchone()[0])
+
+    def decide(self, lines: list[str]) -> None:
+        """Lets a person overrule the judge: "keep" or "drop", a tab, and the link of a lease that is kept or set apart."""
+        wanted: dict[str, str] = {}
+        for at, line in enumerate(lines, 1):
+            word, _, url = (part.strip() for part in line.partition("\t"))
+            if not line.strip():
+                continue
+            if word not in {"keep", "drop"} or wanted.get(url, word) != word:
+                raise ValueError(f"line {at} of decisions.tsv is not keep or drop, a tab and a link, or says the opposite of another line")
+            row = self.db.execute("SELECT status, reason FROM leases WHERE url = ?", (url,)).fetchone()
+            if row is None or (row[0] == "refused" and row[1] != DROPPED):
+                raise ValueError(f"line {at} of decisions.tsv: no lease with this link is kept or set apart")
+            wanted[url] = word
+        with self.db:
+            for url, word in wanted.items():
+                status, reason = ("kept", KEPT) if word == "keep" else ("refused", DROPPED)
+                self.db.execute("UPDATE leases SET status = ?, reason = ? WHERE url = ?", (status, reason, url))
+            kept = [(lease, shingles(text)) for lease, text in self.db.execute("SELECT id, text FROM leases WHERE status = 'kept'")]
+            by_hand = {lease for (lease,) in self.db.execute("SELECT id FROM leases WHERE reason = ?", (KEPT,))}
+            for lease, marks in kept:
+                for other, theirs in kept:
+                    if lease in by_hand and lease != other and similarity(marks, theirs) > SAME_LEASE:
+                        raise ValueError(f"decisions.tsv keeps lease {lease}, but it is nearly the same as lease {other}, which counts already")
+        self._load()
 
     def count(self, status: str) -> int:
         return int(self.db.execute("SELECT count(*) FROM leases WHERE status = ?", (status,)).fetchone()[0])

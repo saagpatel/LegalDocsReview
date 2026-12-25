@@ -33,10 +33,18 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
     return pages
 
 
+def opened(folder: Path) -> Pile:
+    """The pile, with what a person has decided in decisions.tsv."""
+    pile = Pile(folder / "pile.sqlite")
+    if (decisions := folder / "decisions.tsv").exists():
+        pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines())
+    return pile
+
+
 def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
     """0: enough clean leases. 1: go on with more candidates. 3: stop, too few of the first ones are any good."""
     pages = listed(folder)
-    pile = Pile(folder / "pile.sqlite")
+    pile = opened(folder)
     missing = 0
     for path, url in pages:
         if pile.failed(want, most):
@@ -78,7 +86,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     for name in ("rarity.json", "to-label.jsonl", "to-compare.jsonl", "to-check.jsonl"):
         # An old file would pass for the one of this run if this run fails.
         (folder / name).unlink(missing_ok=True)
-    pile = Pile(folder / "pile.sqlite")
+    pile = opened(folder)
     typed = folder / "labels.jsonl"
     # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
     found = reading.read(typed.read_text(encoding="utf-8").split("\n") if typed.exists() else [], pile)

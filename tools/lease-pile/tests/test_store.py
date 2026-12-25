@@ -99,6 +99,35 @@ class Storing(unittest.TestCase):
             self.pile.add("https://www.sec.gov/Archives/a.htm", lease(2, "plain")[0])
 
 
+class Deciding(unittest.TestCase):
+    def test_a_person_has_the_last_word(self) -> None:
+        pile = Pile(":memory:")
+        for name, page in (("a", lease(1, "plain")[0]), ("b", doubtful(2)), ("c", "<p>Dear Tenant</p>")):
+            pile.add(LINK.format(name), page)
+        pile.decide([f"drop\t{LINK.format('a')}", "", f"keep\t{LINK.format('b')}"])
+        self.assertEqual([row[0] for row in pile.db.execute("SELECT status FROM leases ORDER BY id")], ["refused", "kept", "refused"])
+        self.assertIn(("dropped by hand", 1), pile.reasons())
+        self.assertTrue(pile.db.execute("SELECT 1 FROM doubts WHERE lease = 2").fetchone(), "its doubts stay on record")
+        pile.decide([f"keep\t{LINK.format('a')}"])
+        self.assertEqual(pile.count("kept"), 2, "and a person can change their mind")
+        for wrong in ([f"keep\t{LINK.format('c')}"], [f"drop\t{LINK.format('x')}"], [f"maybe\t{LINK.format('a')}"], [f"keep\t{LINK.format('a')}", f"drop\t{LINK.format('a')}"]):
+            with self.assertRaises(ValueError, msg=wrong):
+                pile.decide([f"drop\t{LINK.format('b')}", *wrong])
+            self.assertEqual(pile.count("kept"), 2, "all lines are good, or none counts")
+
+    def test_a_decision_lets_no_copy_in(self) -> None:
+        pile = Pile(":memory:")
+        self.assertEqual(pile.add(LINK.format("a"), doubtful(1))[0], "doubtful")
+        self.assertEqual(pile.add(LINK.format("b"), lease(1, "plain")[0])[0], "kept")
+        with self.assertRaisesRegex(ValueError, "nearly the same as lease 2"):
+            pile.decide([f"keep\t{LINK.format('a')}"])
+        self.assertEqual((pile.count("kept"), pile.count("doubtful")), (1, 1))
+        pile.decide([f"drop\t{LINK.format('b')}", f"keep\t{LINK.format('a')}"])
+        self.assertEqual(pile.count("kept"), 1)
+        pile.decide([f"drop\t{LINK.format('a')}"])
+        self.assertEqual(pile.add(LINK.format("c"), lease(1, "plain")[0])[0], "refused", "a copy of a dropped lease")
+
+
 class Command(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -138,6 +167,14 @@ class Command(unittest.TestCase):
         self.assertIn("1 pages in links.tsv are missing or empty", self.said)
         (self.folder / "a").write_text(lease(1, "plain")[0], encoding="utf-8")
         self.assertEqual(self.run_on({}, want=1), 0)
+
+    def test_the_commands_read_the_decisions(self) -> None:
+        self.assertEqual(self.run_on({"a": lease(1, "plain")[0]}, want=1), 0)
+        (self.folder / "decisions.tsv").write_text(f"\ufeffdrop\t{LINK.format('a')}\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            tool.tally(self.folder)
+        self.assertIn("0 leases", said.getvalue())
+        self.assertEqual(self.run_on({}, want=1), 1)
 
     def test_the_list_is_checked_before_anything_is_stored(self) -> None:
         (self.folder / "a").write_text(lease(1, "plain")[0], encoding="utf-8")
