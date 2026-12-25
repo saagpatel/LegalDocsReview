@@ -152,8 +152,10 @@ have to come back as single, word for word, with at most five false finds.
 uv run python -m tests.planted --count 200 --seed 1
 ```
 
-The labels for it are written by hand, by whoever wrote the leases. So it proves that storing,
-counting and finding work. It does not prove that a model labels well, nor that real odd clauses
-are found. It also shows what happens when some labels use other words than the rest: the ordinary
-clauses behind them come back as false finds, unless each pair in `to-compare.jsonl` is really
-looked at.
+The labels for it are written by hand, by whoever wrote the leases. Each odd clause is a sentence of
+its own under a title that fits it, which is the easy case. So it proves that storing, counting and
+finding work. It does not prove that a model labels well, nor that real odd clauses are found.
+
+It also shows what happens when some labels of ordinary clauses use other words than the rest, as
+if by a slip: they come back as false finds, unless each pair in `to-compare.jsonl` is really looked
+at. The labels of the odd clauses never have such a slip, so nothing is shown about that.
