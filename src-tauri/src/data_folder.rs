@@ -52,8 +52,9 @@ mod unix {
         Ok(look(folder, name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT == kind)
     }
 
-    fn open_folder(parent: &File, name: &CStr, flags: libc::c_int) -> io::Result<OpenFolder> {
-        let flags = flags | libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    /// Not a link, because one may lead to the files of another installation.
+    fn open_folder(parent: &File, name: &CStr) -> io::Result<OpenFolder> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the name lives through the call, and nobody else owns the new descriptor.
         let folder = unsafe { File::from_raw_fd(checked(libc::openat(parent.as_raw_fd(), name.as_ptr(), flags))?) };
         Ok(OpenFolder(folder))
@@ -111,7 +112,7 @@ mod unix {
             // SAFETY: the name lives through the call.
             match checked(unsafe { libc::mkdirat(self.open.as_raw_fd(), folder.as_ptr(), 0o777) }) {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
-                _ => open_folder(&self.open, &folder, 0),
+                _ => open_folder(&self.open, &folder),
             }
         }
 
@@ -122,7 +123,7 @@ mod unix {
             if is(&self.open, &folder, libc::S_IFLNK)? {
                 return Ok(Removed::NotAPlainFile);
             }
-            open_folder(&self.open, &folder, libc::O_NOFOLLOW)?.remove(file)
+            open_folder(&self.open, &folder)?.remove(file)
         }
     }
 
@@ -173,7 +174,9 @@ impl DataFolder {
 
     pub fn to_write(&self, folder: &str) -> io::Result<OpenFolder> {
         let folder = self.path.join(folder);
-        std::fs::create_dir_all(&folder).map(|()| OpenFolder(folder))
+        std::fs::create_dir_all(&folder)?;
+        let is_folder = std::fs::symlink_metadata(&folder)?.is_dir();
+        is_folder.then_some(OpenFolder(folder)).ok_or(io::ErrorKind::NotADirectory.into())
     }
 
     /// Between a look and a delete the path could come to lead to another installation.

@@ -442,6 +442,8 @@ mod tests {
         let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
         assert!(note.contains("left alone"), "{note}");
         assert_eq!(text(&doc), "a contract");
+        assert!(app.upload("another").is_err());
+        assert_eq!(app.files().len(), 1);
     }
 
     /// The app is open while the link to its data folder is pointed at a copy of it.
