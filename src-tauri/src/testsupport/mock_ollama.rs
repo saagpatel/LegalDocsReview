@@ -22,6 +22,12 @@ impl MockOllama {
     /// `context_length` of `None` makes `/api/show` report nothing. `handler` gets the prompt
     /// (system and user text joined) and returns the model's reply text.
     pub fn start(context_length: Option<usize>, handler: Handler) -> Self {
+        Self::start_with_version(context_length, "0.13.0", handler)
+    }
+
+    /// Like `start`, with the version `/api/version` reports.
+    pub fn start_with_version(context_length: Option<usize>, version: &str, handler: Handler) -> Self {
+        let version = version.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
         let requests: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
@@ -33,8 +39,8 @@ impl MockOllama {
                     break;
                 }
                 let Ok(stream) = conn else { continue };
-                let (reqs, handler) = (reqs.clone(), handler.clone());
-                std::thread::spawn(move || serve(stream, context_length, reqs, handler));
+                let (reqs, handler, version) = (reqs.clone(), handler.clone(), version.clone());
+                std::thread::spawn(move || serve(stream, context_length, version, reqs, handler));
             }
         });
         Self { url: format!("http://{addr}"), requests, stop, addr }
@@ -98,6 +104,7 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str) {
 fn serve(
     mut stream: TcpStream,
     context_length: Option<usize>,
+    version: String,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     handler: Handler,
 ) {
@@ -105,6 +112,7 @@ fn serve(
     let value: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     requests.lock().unwrap().push((path.clone(), value.clone()));
     match path.as_str() {
+        "/api/version" => respond(&mut stream, 200, &json!({ "version": version }).to_string()),
         "/api/show" => {
             let info = match context_length {
                 Some(n) => json!({ "llama.context_length": n, "general.architecture": "llama" }),
@@ -126,10 +134,15 @@ fn serve(
                 return;
             }
             let reply = handler(&prompt);
+            // A reply that starts with CUT: stands for one the model cut at its length limit.
+            let (reply, reason) = match reply.strip_prefix("CUT:") {
+                Some(rest) => (rest.to_string(), "length"),
+                None => (reply, "stop"),
+            };
             respond(
                 &mut stream,
                 200,
-                &json!({ "response": reply, "prompt_eval_count": tokens, "done_reason": "stop" }).to_string(),
+                &json!({ "response": reply, "prompt_eval_count": tokens, "done_reason": reason }).to_string(),
             );
         }
         _ => respond(&mut stream, 404, "{}"),

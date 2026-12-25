@@ -33,6 +33,13 @@ pub fn plan(prompt_bytes: usize, num_predict: usize, model_limit: usize) -> Cont
     }
 }
 
+/// The plan when the model's limit is not known: nothing is refused here, and `num_ctx` follows
+/// the need. The reply check in `ollama.rs` catches a prompt that did not fit.
+pub fn plan_unknown(prompt_bytes: usize, num_predict: usize) -> ContextPlan {
+    let need = estimate_tokens(prompt_bytes) + num_predict;
+    ContextPlan { need, num_ctx: need.max(MIN_CTX), fits: true }
+}
+
 /// Bytes of contract text one window may carry, after the fixed prompt and the reply allowance.
 pub fn text_budget_bytes(model_limit: usize, num_predict: usize, scaffold_bytes: usize) -> usize {
     let fixed = estimate_tokens(scaffold_bytes) + num_predict;
