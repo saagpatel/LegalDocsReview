@@ -1,11 +1,8 @@
 import { useState, useCallback, useEffect } from "react";
 import { FileCheck, Plus, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
-import {
-  listTemplates,
-  createTemplate,
-  deleteTemplate,
-} from "@/lib/commands";
+import Loading from "@/components/Loading";
+import { listTemplates, createTemplate, deleteTemplate } from "@/lib/commands";
 import type { Template } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS } from "@/types";
 import type { ContractType } from "@/types";
@@ -41,12 +38,7 @@ function Templates() {
       return;
     }
     try {
-      await createTemplate(
-        name,
-        contractType,
-        description || null,
-        rawText,
-      );
+      await createTemplate(name, contractType, description || null, rawText);
       toast.success("Template created");
       setShowCreate(false);
       setName("");
@@ -76,11 +68,7 @@ function Templates() {
   );
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="animate-spin h-8 w-8 border-2 border-brand-600 border-t-transparent rounded-full" />
-      </div>
-    );
+    return <Loading label="Loading templates" />;
   }
 
   return (
@@ -96,7 +84,7 @@ function Templates() {
           onClick={() => setShowCreate(true)}
           className="flex items-center gap-2 bg-brand-600 text-white px-4 py-2 rounded-lg hover:bg-brand-700 transition-colors text-sm font-medium"
         >
-          <Plus className="h-4 w-4" />
+          <Plus className="h-4 w-4" aria-hidden="true" />
           New Template
         </button>
       </div>
@@ -107,17 +95,23 @@ function Templates() {
             <h2 className="font-semibold">Create Template</h2>
             <button
               onClick={() => setShowCreate(false)}
+              aria-label="Close the new template form"
               className="p-1 hover:bg-gray-100 rounded"
             >
-              <X className="h-4 w-4" />
+              <X className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>
           <div className="space-y-4">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="template-name"
+                className="block text-sm font-medium text-gray-700 mb-1"
+              >
                 Name
               </label>
               <input
+                id="template-name"
+                autoFocus
                 type="text"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
@@ -126,10 +120,14 @@ function Templates() {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="template-type"
+                className="block text-sm font-medium text-gray-700 mb-1"
+              >
                 Contract Type
               </label>
               <select
+                id="template-type"
                 value={contractType}
                 onChange={(e) =>
                   setContractType(e.target.value as ContractType)
@@ -149,10 +147,14 @@ function Templates() {
               </select>
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="template-description"
+                className="block text-sm font-medium text-gray-700 mb-1"
+              >
                 Description
               </label>
               <input
+                id="template-description"
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
@@ -161,10 +163,14 @@ function Templates() {
               />
             </div>
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
+              <label
+                htmlFor="template-text"
+                className="block text-sm font-medium text-gray-700 mb-1"
+              >
                 Contract Text
               </label>
               <textarea
+                id="template-text"
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
                 rows={8}
@@ -184,7 +190,10 @@ function Templates() {
 
       {templates.length === 0 && !showCreate ? (
         <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
-          <FileCheck className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+          <FileCheck
+            className="h-12 w-12 text-gray-300 mx-auto mb-4"
+            aria-hidden="true"
+          />
           <p className="text-gray-500">No templates yet</p>
           <button
             onClick={() => setShowCreate(true)}
@@ -211,9 +220,10 @@ function Templates() {
               </div>
               <button
                 onClick={() => handleDelete(tpl.id)}
-                className="p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                aria-label={`Delete template ${tpl.name}`}
+                className="p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
               >
-                <Trash2 className="h-4 w-4" />
+                <Trash2 className="h-4 w-4" aria-hidden="true" />
               </button>
             </div>
           ))}

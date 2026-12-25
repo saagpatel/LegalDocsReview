@@ -5,6 +5,7 @@ mod documents;
 mod quote_match;
 mod analysis;
 mod commands;
+mod navigation;
 #[cfg(test)]
 mod testsupport;
 
@@ -22,6 +23,7 @@ use commands::report_commands::*;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(navigation::guard())
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {

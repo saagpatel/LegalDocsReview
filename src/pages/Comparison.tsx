@@ -1,10 +1,8 @@
 import { useState, useCallback, useEffect } from "react";
 import { GitCompareArrows, Loader2, ArrowRight } from "lucide-react";
 import toast from "react-hot-toast";
-import {
-  listDocuments,
-  compareDocuments,
-} from "@/lib/commands";
+import { useStatus } from "@/components/Status";
+import { listDocuments, compareDocuments } from "@/lib/commands";
 import type { Comparison as ComparisonType } from "@/lib/commands";
 import type { Document } from "@/types";
 import { CONTRACT_TYPE_LABELS } from "@/types";
@@ -19,11 +17,12 @@ interface Difference {
 }
 
 function DiffCard({ diff }: { diff: Difference }) {
-  const sigColor = {
-    high: "border-red-200 bg-red-50",
-    medium: "border-yellow-200 bg-yellow-50",
-    low: "border-gray-200 bg-gray-50",
-  }[diff.significance] ?? "border-gray-200 bg-gray-50";
+  const sigColor =
+    {
+      high: "border-red-200 bg-red-50",
+      medium: "border-yellow-200 bg-yellow-50",
+      low: "border-gray-200 bg-gray-50",
+    }[diff.significance] ?? "border-gray-200 bg-gray-50";
 
   const typeBadge =
     diff.diff_type === "substantive"
@@ -33,13 +32,13 @@ function DiffCard({ diff }: { diff: Difference }) {
   return (
     <div className={`border rounded-lg p-4 ${sigColor}`}>
       <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs font-medium uppercase text-gray-500">
+        <span className="text-xs font-medium uppercase text-gray-600">
           {diff.category.replace(/_/g, " ")}
         </span>
         <span className={`text-xs px-1.5 py-0.5 rounded ${typeBadge}`}>
           {diff.diff_type}
         </span>
-        <span className="text-xs text-gray-400 ml-auto">
+        <span className="text-xs text-gray-600 ml-auto">
           {diff.significance} significance
         </span>
       </div>
@@ -56,7 +55,7 @@ function DiffCard({ diff }: { diff: Difference }) {
           )}
           {diff.text_b && (
             <div className="p-2 bg-white rounded border border-green-200">
-              <p className="text-xs text-green-600 font-medium mb-1">
+              <p className="text-xs text-green-700 font-medium mb-1">
                 Document B
               </p>
               <p className="text-xs text-gray-600">{diff.text_b}</p>
@@ -76,11 +75,11 @@ function Comparison() {
   const [result, setResult] = useState<ComparisonType | null>(null);
   const [differences, setDifferences] = useState<Difference[]>([]);
 
+  useStatus(comparing && "Comparing the two documents");
+
   useEffect(() => {
     listDocuments()
-      .then((docs) =>
-        setDocuments(docs.filter((d) => d.raw_text !== null)),
-      )
+      .then((docs) => setDocuments(docs.filter((d) => d.raw_text !== null)))
       .catch(() => toast.error("Failed to load documents"));
   }, []);
 
@@ -121,10 +120,14 @@ function Comparison() {
       <div className="bg-white rounded-xl border border-gray-200 p-6 mb-6">
         <div className="flex items-end gap-4">
           <div className="flex-1">
-            <label className="block text-sm font-medium text-gray-700 mb-2">
+            <label
+              htmlFor="document-a"
+              className="block text-sm font-medium text-gray-700 mb-2"
+            >
               Document A
             </label>
             <select
+              id="document-a"
               value={docAId}
               onChange={(e) => setDocAId(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
@@ -137,12 +140,19 @@ function Comparison() {
               ))}
             </select>
           </div>
-          <ArrowRight className="h-5 w-5 text-gray-400 mb-2" />
+          <ArrowRight
+            className="h-5 w-5 text-gray-400 mb-2"
+            aria-hidden="true"
+          />
           <div className="flex-1">
-            <label className="block text-sm font-medium text-gray-700 mb-2">
+            <label
+              htmlFor="document-b"
+              className="block text-sm font-medium text-gray-700 mb-2"
+            >
               Document B
             </label>
             <select
+              id="document-b"
               value={docBId}
               onChange={(e) => setDocBId(e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
@@ -161,9 +171,9 @@ function Comparison() {
             className="flex items-center gap-2 bg-brand-600 text-white px-6 py-2 rounded-lg hover:bg-brand-700 disabled:opacity-50 transition-colors text-sm font-medium whitespace-nowrap"
           >
             {comparing ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
             ) : (
-              <GitCompareArrows className="h-4 w-4" />
+              <GitCompareArrows className="h-4 w-4" aria-hidden="true" />
             )}
             {comparing ? "Comparing..." : "Compare"}
           </button>

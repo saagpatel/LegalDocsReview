@@ -12,10 +12,11 @@ export default {
           300: "#91a7ff",
           400: "#748ffc",
           500: "#5c7cfa",
-          600: "#4c6ef5",
-          700: "#4263eb",
-          800: "#3b5bdb",
-          900: "#364fc7",
+          // From 600 on, each reads at 4.5 to 1 or better with white and on 50.
+          600: "#4263eb",
+          700: "#3b5bdb",
+          800: "#364fc7",
+          900: "#2b3f9e",
         },
         risk: {
           low: "#40c057",

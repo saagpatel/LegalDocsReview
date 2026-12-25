@@ -3,12 +3,15 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use super::http::client_for;
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
 
+const API_URL: &str = "https://api.openai.com/v1/chat/completions";
+
 pub struct OpenAiProvider {
-    client: Client,
+    pub(super) client: Client,
     api_key: String,
     model: String,
 }
@@ -51,7 +54,7 @@ struct OpenAiMessageResponse {
 impl OpenAiProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: client_for(API_URL),
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o".to_string()),
         }
@@ -83,7 +86,7 @@ impl OpenAiProvider {
 
         let response = self
             .client
-            .post("https://api.openai.com/v1/chat/completions")
+            .post(API_URL)
             .header("Authorization", format!("Bearer {}", self.api_key))
             .header("Content-Type", "application/json")
             .json(&request)

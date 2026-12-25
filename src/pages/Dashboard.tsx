@@ -6,6 +6,8 @@ import {
   CheckCircle,
   Clock,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import Loading from "@/components/Loading";
 import { useDocuments } from "@/hooks/useDocuments";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
 import type { Document } from "@/types";
@@ -18,7 +20,7 @@ function StatCard({
 }: {
   label: string;
   value: number;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: LucideIcon;
   color: string;
 }) {
   return (
@@ -29,7 +31,7 @@ function StatCard({
           <p className="text-3xl font-bold mt-1">{value}</p>
         </div>
         <div className={`p-3 rounded-lg ${color}`}>
-          <Icon className="h-6 w-6" />
+          <Icon className="h-6 w-6" aria-hidden="true" />
         </div>
       </div>
     </div>
@@ -43,7 +45,7 @@ function DocumentRow({ doc }: { doc: Document }) {
       className="flex items-center justify-between px-4 py-3 hover:bg-gray-50 transition-colors"
     >
       <div className="flex items-center gap-3">
-        <FileText className="h-5 w-5 text-gray-400" />
+        <FileText className="h-5 w-5 text-gray-400" aria-hidden="true" />
         <div>
           <p className="text-sm font-medium text-gray-900">{doc.filename}</p>
           <p className="text-xs text-gray-500">
@@ -71,17 +73,13 @@ function Dashboard() {
   const { documents, stats, loading, error } = useDocuments();
 
   if (loading) {
-    return (
-      <div className="flex items-center justify-center h-full">
-        <div className="animate-spin h-8 w-8 border-2 border-brand-600 border-t-transparent rounded-full" />
-      </div>
-    );
+    return <Loading label="Loading documents" />;
   }
 
   if (error) {
     return (
       <div className="p-8">
-        <div className="bg-red-50 text-red-700 p-4 rounded-lg">
+        <div role="alert" className="bg-red-50 text-red-700 p-4 rounded-lg">
           Failed to load dashboard: {error}
         </div>
       </div>
@@ -101,7 +99,7 @@ function Dashboard() {
           to="/upload"
           className="flex items-center gap-2 bg-brand-600 text-white px-4 py-2 rounded-lg hover:bg-brand-700 transition-colors text-sm font-medium"
         >
-          <Upload className="h-4 w-4" />
+          <Upload className="h-4 w-4" aria-hidden="true" />
           Upload Document
         </Link>
       </div>
@@ -139,7 +137,10 @@ function Dashboard() {
         </div>
         {documents.length === 0 ? (
           <div className="p-12 text-center">
-            <FileText className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+            <FileText
+              className="h-12 w-12 text-gray-300 mx-auto mb-4"
+              aria-hidden="true"
+            />
             <p className="text-gray-500">No documents yet</p>
             <Link
               to="/upload"
