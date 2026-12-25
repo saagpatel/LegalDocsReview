@@ -78,6 +78,10 @@ mod unix {
             Ok(Self { path, open })
         }
 
+        pub fn try_clone(&self) -> io::Result<Self> {
+            Ok(Self { path: self.path.clone(), open: self.open.try_clone()? })
+        }
+
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
             plain(name, open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT)?)
@@ -141,6 +145,10 @@ impl DataFolder {
 
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self { path: path.into() })
+    }
+
+    pub fn try_clone(&self) -> io::Result<Self> {
+        Self::open(&self.path)
     }
 
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {

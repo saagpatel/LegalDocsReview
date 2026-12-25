@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use tauri::State;
 
 use crate::db::Database;
@@ -88,19 +88,11 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
-) -> AppResult<()> {
-    let conn = db.conn.lock().expect("db lock poisoned");
-    let doc = documents::get_by_id(&conn, &document_id)?;
-
-    // Remove stored file
-    let stored = PathBuf::from(&doc.stored_path);
-    if stored.exists() {
-        std::fs::remove_file(&stored)?;
-    }
-
-    let tx = conn.unchecked_transaction()?;
-    documents::delete(&tx, &document_id)?;
-    Ok(tx.commit()?)
+) -> AppResult<Option<String>> {
+    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id, db.folder())?;
+    // A disk that does not answer must not stop everything else that needs the database.
+    let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
+    Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))
 }
 
 #[tauri::command]

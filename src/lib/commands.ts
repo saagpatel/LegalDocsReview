@@ -38,8 +38,11 @@ export async function unmarkBaseline(documentId: string): Promise<void> {
   return invoke<void>("unmark_baseline", { documentId });
 }
 
-export async function deleteDocument(documentId: string): Promise<void> {
-  return invoke<void>("delete_document", { documentId });
+/** A sentence about the stored file, when it was not found or is still there. */
+export async function deleteDocument(
+  documentId: string,
+): Promise<string | null> {
+  return invoke<string | null>("delete_document", { documentId });
 }
 
 export async function getDocumentStats(): Promise<DocumentStats> {

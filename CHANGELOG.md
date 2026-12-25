@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A document is deleted before its PDF, and only the PDF that the app has named after it in its own folder goes along. A PDF from an earlier version, which two documents can share, is kept, and so is every PDF on Windows. The app says where they were stored
 - The app finds the PDF of an uploaded document by the document's id in its own data folder. So a copy of the data folder reads its own files, and an upload lands in the right folder even if that is moved meanwhile
 - The app opens its data folder once, at the start, and stays in it even if a link to it leads elsewhere later. It does not start when a link stands in place of the database or the lock, because that could lead to another installation
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
