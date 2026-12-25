@@ -8,3 +8,7 @@ overrides:
   lodash: 4.18.1
   tmp: 0.2.7
   uuid: 11.1.1
+  # GHSA-wp8c-jm64-5g84: jsdom 25 pins parse5 ^7, and no 7.x release has the fix; tests only.
+  parse5: 8.1.1
+  # GHSA-mrhx-c7xc-m3w5: chromium-bidi pins zod ^3, and no 3.x release has the fix; Lighthouse tooling only.
+  zod: 4.6.7

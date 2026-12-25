@@ -28,15 +28,23 @@ import type {
   RiskFlag,
   RiskLevel,
 } from "@/types";
-import ClauseTable from "@/components/analysis/ClauseTable";
+import ClauseReview from "@/components/analysis/ClauseReview";
 import RiskPanel from "@/components/analysis/RiskPanel";
 import CoverageNotice from "@/components/analysis/CoverageNotice";
 import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
 import { useFocusMain } from "@/lib/useFocusMain";
 import { isFromEarlierReading } from "@/lib/coverage";
 
+/**
+ * Another address starts a fresh page. Nothing of the document before can stay on it, and an answer
+ * that arrives late goes to the page that asked, which is gone.
+ */
 function ReviewDetail() {
   const { id } = useParams<{ id: string }>();
+  return <Review key={id} id={id} />;
+}
+
+function Review({ id }: { id: string | undefined }) {
   const navigate = useNavigate();
   const [doc, setDoc] = useState<Document | null>(null);
   const [loading, setLoading] = useState(true);
@@ -53,6 +61,7 @@ function ReviewDetail() {
   const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
   useFocusMain(loading);
+  const [scoreUnchecked, setScoreUnchecked] = useState(false);
   useStatus(
     (analyzing && "Analyzing the contract") ||
       (generatingReport && "Writing the report"),
@@ -95,6 +104,7 @@ function ReviewDetail() {
           setRiskLevel(latestRisk.risk_level as RiskLevel);
           setRiskSummary(latestRisk.summary);
           setRiskExtractionId(latestRisk.extraction_id);
+          setScoreUnchecked(latestRisk.unconfirmed_clauses == null);
           try {
             const flags = JSON.parse(latestRisk.flags) as RiskFlag[];
             setRiskFlags(flags);
@@ -127,11 +137,12 @@ function ReviewDetail() {
       setCoverage(data.coverage ?? null);
       setExtractionId(result.extraction_id);
       setRiskExtractionId(result.extraction_id);
+      setScoreUnchecked(false);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
       setRiskSummary(result.summary);
-      toast.success("Analysis complete");
+      toast.success(`Analysis complete: ${doc?.filename ?? "document"}`);
       // Reload document to get updated status
       const updated = await getDocument(id);
       setDoc(updated);
@@ -145,7 +156,7 @@ function ReviewDetail() {
     } finally {
       setAnalyzing(false);
     }
-  }, [id, loadDocument]);
+  }, [id, doc?.filename, loadDocument]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -289,14 +300,7 @@ function ReviewDetail() {
 
           {/* Extracted clauses */}
           {clauses.length > 0 && (
-            <div className="bg-white rounded-xl border border-gray-200">
-              <div className="px-4 py-3 border-b border-gray-200">
-                <h2 className="font-semibold">
-                  Extracted Clauses ({clauses.length})
-                </h2>
-              </div>
-              <ClauseTable clauses={clauses} />
-            </div>
+            <ClauseReview clauses={clauses} extractionId={extractionId} />
           )}
 
           {/* Extracted text preview */}
@@ -351,6 +355,7 @@ function ReviewDetail() {
               {isFromEarlierReading(extractionId, riskExtractionId) && (
                 <EarlierReadingNote />
               )}
+              {scoreUnchecked && <EarlierReadingNote unchecked />}
               <RiskPanel
                 score={riskScore}
                 level={riskLevel}
