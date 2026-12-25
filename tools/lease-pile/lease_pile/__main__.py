@@ -1,11 +1,16 @@
 """Sorts office leases that were saved as web pages. Nothing here asks the network."""
 
 import argparse
+import json
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
+from typing import Any
 
+from . import labels as reading
 from .clean import decode
+from .count import Group, contradictions, count
 from .store import Pile, made_up
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -61,13 +66,59 @@ def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
     return 1
 
 
+def _lines(rows: list[dict[str, Any]]) -> str:
+    return "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+
+
+def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
+    """Reads the labels, counts, and writes what is known and what is still to do. True when nothing is left to do."""
+    if not (folder / "pile.sqlite").exists():
+        raise ValueError(f"there is no pile in {folder}. Store some leases first")
+    pile = Pile(folder / "pile.sqlite")
+    typed = folder / "labels.jsonl"
+    # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
+    found = reading.read(typed.read_text(encoding="utf-8").split("\n") if typed.exists() else [], pile)
+    total = pile.count("kept")
+    groups = count(found, total)
+    quotes = {key: demand.quote for group in groups for demand in reversed(group.demands) for key in [demand.key]}
+    pairs = {(min(group.keys[0], other), max(group.keys[0], other)) for group in groups for other in group.compare}
+    against = contradictions(groups, found)
+    done = bool(groups) and not (found.refused or found.open or pairs or against)
+    (folder / "to-label.jsonl").write_text(_lines(found.open), encoding="utf-8")
+    (folder / "to-compare.jsonl").write_text(
+        _lines([{"one": a, "one says": quotes[a], "other": b, "other says": quotes[b]} for a, b in sorted(pairs)]), encoding="utf-8"
+    )
+    rows = [
+        {"mark": group.mark, "leases": len(group.leases), "checked": not group.compare, "keys": group.keys, "text": group.demands[0].quote[:400]}
+        for group in groups
+    ]
+    result = {"leases": total, "complete": done, "demands": rows}
+    (folder / "rarity.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    marks = Counter(group.mark for group in groups)
+    print(f"{total} leases, {len(groups)} demands: {marks['common']} common, {marks['rare']} rare, {marks['single']} single")
+    for at, reason in found.refused:
+        print(f"refused   line {at} of labels.jsonl: {reason}")
+    for a, b in against:
+        print(f"refused   called both the same and different: {a!r} and {b!r}")
+    if found.open:
+        print(f"{len(found.open)} clauses have sentences without a label: see to-label.jsonl")
+    if pairs:
+        print(f"{len(pairs)} pairs of demands are still to be compared: see to-compare.jsonl")
+    print("Nothing is left to do." if done else "These counts are not final.")
+    return found, groups, done
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="lease_pile", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     storing = commands.add_parser("store", help="clean, split, judge and store the pages listed in links.tsv")
     storing.add_argument("folder", type=Path, nargs="?", default=DATA)
+    counting = commands.add_parser("count", help="read labels.jsonl, count the demands, and list what is still to be labelled or compared")
+    counting.add_argument("folder", type=Path, nargs="?", default=DATA)
     options = parser.parse_args()
     try:
+        if options.command == "count":
+            return 0 if tally(options.folder)[2] else 1
         return store(options.folder)
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Stopped: {error}", file=sys.stderr)

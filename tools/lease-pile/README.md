@@ -64,6 +64,42 @@ The command ends with 0 when there are 20 clean leases, with 1 when more candida
 and with 3 when the first 200 candidates gave fewer than 20. Then stop: this way of finding leases
 does not work. Good leases added afterwards do not change that.
 
+## Counting demands
+
+```bash
+uv run python -m lease_pile count data
+```
+
+It reads `data/labels.jsonl`, which a person or a model writes. Nothing here calls a model. Each
+line is one label in a fixed form:
+
+```text
+{"lease": "https://...", "clause": "7.1", "quote": "Tenant shall ...", "who": "tenant", "duty": "must not", "what": "keep animals in the premises", "limit": "", "trigger": "", "odd": 2}
+```
+
+- `who` is tenant, landlord, both or nobody. `duty` is must, must not, may or states.
+- `what` says it in 2 to 14 plain words without names, amounts or dates, so that the same demand in
+  another lease gets the same phrase.
+- `limit` and `trigger` are copied from the quote, or empty.
+- `odd`, from 0 to 10, says how surprising the demand is. It can be left out.
+- A sentence that only defines or repeats something gets the words "no demand" as its `what`.
+
+A label is refused when its quote is not word for word in that clause, when its limit or trigger is
+not in the quote, or when it has another form. The command names each refused line.
+
+Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
+that) or **single** (one lease). The result is `data/rarity.json`. Two more files say what is
+still to be done:
+
+- `to-label.jsonl`: clauses with sentences that no label covers.
+- `to-compare.jsonl`: a rare or single demand and one of its five nearest neighbors by shared words.
+  The same demand under two labels would count as two rare ones. So each pair needs a line in
+  `labels.jsonl`, `{"same": ["tenant must: ...", "tenant must: ..."]}` or the same with `different`.
+
+The command ends with 0 when nothing is left to do, else with 1, and then the counts are not
+final. It cannot tell whether a label describes its quote well, and it can miss two demands that
+are the same and share hardly any words.
+
 ## Tests
 
 ```bash
@@ -73,7 +109,7 @@ uv run python -m unittest
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
 
-Three longer counts run by hand. They make odd but plausible leases, amounts and papers, know the truth
+Four longer counts run by hand. They make odd but plausible leases, amounts, papers and labels, know the truth
 about each, and print how many came out wrong. For leases, the number that matters is "wrong
 without a doubt".
 
@@ -81,4 +117,5 @@ without a doubt".
 uv run python -m tests.odd --count 2000 --seed 1
 uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
+uv run python -m tests.odd_labels --count 2000 --seed 1
 ```
