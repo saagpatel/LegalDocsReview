@@ -2,12 +2,14 @@ mod content;
 pub(crate) mod helper;
 mod unseen;
 
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use super::store::StoredPdf;
 use crate::error::{AppError, AppResult};
 pub use unseen::Unseen;
 
@@ -38,8 +40,8 @@ const CRASHED: &str = "The PDF reader crashed on this file. It may use features 
 
 /// Read a PDF in a helper process, waiting for it on a blocking thread. A file that ends its reader,
 /// takes too long or takes too much memory comes back as an ordinary error. When this future is
-/// dropped, the helper is stopped.
-pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
+/// dropped, the helper is stopped. The file is loaded there too, because a disk can be slow.
+pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     struct StopOnDrop(Arc<AtomicBool>);
     impl Drop for StopOnDrop {
         fn drop(&mut self) {
@@ -48,7 +50,7 @@ pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(cancelled.clone());
-    match tauri::async_runtime::spawn_blocking(move || helper::read(&path, &cancelled)).await {
+    match tauri::async_runtime::spawn_blocking(move || helper::read(|| pdf.load(), &cancelled)).await {
         Ok(result) => result,
         // The app's own side failed, not the file.
         Err(_) => Err(std::io::Error::other(helper::NOT_SAFE).into()),
@@ -58,13 +60,12 @@ pub async fn read_blocking(path: PathBuf) -> AppResult<PdfExtractionResult> {
 /// The same for tests that are not async.
 #[cfg(test)]
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
-    helper::read(path, &AtomicBool::new(false))
+    helper::read(|| Ok(std::fs::read(path)?), &AtomicBool::new(false))
 }
 
 /// Only the helper calls this: a file can end the process that reads it.
-fn read_in_this_process(path: &Path) -> AppResult<PdfExtractionResult> {
-    let bytes = std::fs::read(path)?;
-    extract_from_bytes(&bytes)
+fn read_in_this_process(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
+    extract_from_bytes(bytes)
 }
 
 /// Count the pages by walking the page tree from the root, following /Kids. `Err` means the page
@@ -222,10 +223,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("bad.pdf");
         std::fs::write(&path, &pdf).unwrap();
-        let err = tauri::async_runtime::block_on(read_blocking(path.clone())).expect_err("must fail, not panic");
+        let err = tauri::async_runtime::block_on(read_blocking(StoredPdf::at(&path))).expect_err("must fail, not panic");
         assert!(err.to_string().contains("crashed"), "{err}");
         // A second read still works: nothing is left broken.
-        assert!(tauri::async_runtime::block_on(read_blocking(path)).is_err());
+        assert!(tauri::async_runtime::block_on(read_blocking(StoredPdf::at(&path))).is_err());
     }
 
     fn three_pages() -> Vec<u8> {

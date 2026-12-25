@@ -2,13 +2,12 @@
 //! file that ends its reader (a stack that runs out cannot be caught) then ends the helper, and the
 //! app stays open.
 //!
-//! The helper gets the path through its stdin and answers through another pipe, so neither the file
-//! name nor any contract text reaches the disk, the arguments or a log. The app holds the stdin pipe
-//! open: when the app goes away for any reason it closes, and the helper ends itself.
+//! The helper gets the content of the file through its stdin and answers through another pipe, so it
+//! reads the very bytes that the app has checked, and no contract text reaches the disk, the arguments
+//! or a log. The app holds the stdin pipe open: when the app goes away for any reason it closes, and
+//! the helper ends itself.
 
-use std::ffi::OsString;
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Mutex};
@@ -59,6 +58,8 @@ enum Answer {
 /// Why there is no answer.
 #[derive(Debug)]
 enum Stop {
+    /// The app itself could not load the file.
+    NotLoaded(AppError),
     NotStarted(io::Error),
     /// The file made the reader run out of stack.
     Overflowed,
@@ -70,18 +71,21 @@ enum Stop {
     Cancelled,
 }
 
-pub(super) fn read(path: &Path, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
-    read_within(&LIMITS, path, cancelled)
+/// `load` gives the content of the file. It is asked when it is the turn of this one, so that those
+/// that wait do not each hold a whole file.
+pub(super) fn read(load: impl FnOnce() -> AppResult<Vec<u8>>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
+    read_within(&LIMITS, load, cancelled)
 }
 
 /// `AppError::PdfExtraction` stands only for what the file itself caused: the app remembers it and
 /// does not read the file again. Anything else may pass, so it is an `AppError::Io`.
-fn read_within(limits: &Limits, path: &Path, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
-    let why = match command().map_err(Stop::NotStarted).and_then(|c| run(c, path, limits, cancelled)) {
+fn read_within(limits: &Limits, load: impl FnOnce() -> AppResult<Vec<u8>>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
+    let why = match command().map_err(Stop::NotStarted).and_then(|c| run(c, load, limits, cancelled)) {
         Ok(Answer::Read(result)) => return Ok(result),
         Ok(Answer::Unreadable(words)) => return Err(AppError::PdfExtraction(words)),
         Ok(Answer::File(Some(number), _)) => return Err(io::Error::from_raw_os_error(number).into()),
         Ok(Answer::File(None, words)) => return Err(io::Error::other(words).into()),
+        Err(Stop::NotLoaded(error)) => return Err(error),
         Err(why) => why,
     };
     log::warn!("pdf helper: no answer ({why:?})");
@@ -125,7 +129,7 @@ impl Drop for Helper {
     }
 }
 
-fn run(mut command: Command, path: &Path, limits: &Limits, cancelled: &AtomicBool) -> Result<Answer, Stop> {
+fn run(mut command: Command, load: impl FnOnce() -> AppResult<Vec<u8>>, limits: &Limits, cancelled: &AtomicBool) -> Result<Answer, Stop> {
     // One helper at a time, so that the memory limit holds for all of them together, and none
     // inherits the pipes of another. The clock starts after the wait.
     static ONE: Mutex<()> = Mutex::new(());
@@ -133,6 +137,7 @@ fn run(mut command: Command, path: &Path, limits: &Limits, cancelled: &AtomicBoo
     if cancelled.load(Ordering::Relaxed) {
         return Err(Stop::Cancelled);
     }
+    let pdf = load().map_err(Stop::NotLoaded)?;
 
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).env_clear();
     // Where the system finds its own libraries: an AppImage on Linux, any program on Windows.
@@ -147,14 +152,21 @@ fn run(mut command: Command, path: &Path, limits: &Limits, cancelled: &AtomicBoo
     let (pid, pipes) = (child.id(), (child.stdin.take(), child.stderr.take()));
     let mut helper = Helper(Some(child));
     #[cfg(test)]
-    tests::note_start(path, pid);
+    tests::note_start(&pdf, pid);
     let (Some(mut to_helper), Some(pipe)) = pipes else {
         return Err(Stop::Died);
     };
-    // The path goes this way because other users can see arguments. A helper that is gone already
-    // shows below. `to_helper` stays open until the end of this function.
-    let name = path.as_os_str().as_encoded_bytes();
-    let _ = to_helper.write_all(&[&(name.len() as u64).to_le_bytes(), name].concat());
+    // Beside the clock, because a long file fills the pipe. A helper that is gone already shows below.
+    // The pipe stays open until the end of this function, when `stay` goes.
+    let (stay, over) = mpsc::channel::<()>();
+    thread::spawn(move || {
+        #[cfg(not(test))]
+        let length = pdf.len() as u64;
+        #[cfg(test)]
+        let length = tests::length_said(&pdf);
+        let _ = to_helper.write_all(&length.to_le_bytes()).and_then(|()| to_helper.write_all(&pdf));
+        let _ = over.recv();
+    });
 
     // Read while the helper runs, or a long answer would fill the pipe and block it.
     let (done, finished) = mpsc::channel();
@@ -187,6 +199,7 @@ fn run(mut command: Command, path: &Path, limits: &Limits, cancelled: &AtomicBoo
         };
     };
     let status = helper.end();
+    drop(stay);
 
     if bytes.len() as u64 > most {
         return Err(Stop::AnswerTooLong);
@@ -217,13 +230,13 @@ fn serve() -> ! {
     unsafe {
         system::signal(system::SIGABRT, end_quietly);
     }
-    let Ok(path) = path_from_the_app() else { system::end(1) };
+    let Ok(pdf) = pdf_from_the_app() else { system::end(1) };
     // The app writes nothing more. This returns when the app has closed the pipe, or is gone.
     thread::spawn(|| {
         let _ = io::copy(&mut io::stdin(), &mut io::sink());
         system::end(1);
     });
-    let reading = thread::Builder::new().stack_size(STACK).spawn(move || read_in_this_process(&path));
+    let reading = thread::Builder::new().stack_size(STACK).spawn(move || read_in_this_process(&pdf));
     let answer = match reading.map(|r| r.join()) {
         Ok(Ok(Ok(result))) => Answer::Read(result),
         Ok(Ok(Err(AppError::PdfExtraction(words)))) => Answer::Unreadable(words),
@@ -237,13 +250,12 @@ fn serve() -> ! {
     system::end(if sent { 0 } else { 1 })
 }
 
-fn path_from_the_app() -> io::Result<PathBuf> {
+fn pdf_from_the_app() -> io::Result<Vec<u8>> {
     let mut length = [0; 8];
     io::stdin().read_exact(&mut length)?;
-    let mut name = Vec::new();
-    io::stdin().take(u64::from_le_bytes(length)).read_to_end(&mut name)?;
-    // Sound: the same program took these bytes from a path.
-    Ok(unsafe { OsString::from_encoded_bytes_unchecked(name) }.into())
+    let mut pdf = Vec::new();
+    io::stdin().take(u64::from_le_bytes(length)).read_to_end(&mut pdf)?;
+    Ok(pdf)
 }
 
 #[cfg(unix)]

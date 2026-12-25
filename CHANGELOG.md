@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A document whose reading was cut short, because the app was closed, is read when it is opened. If its PDF is gone, the app says so
 - A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
