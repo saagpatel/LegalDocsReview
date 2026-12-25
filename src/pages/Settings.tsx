@@ -2,12 +2,20 @@ import { useEffect, useState, useCallback } from "react";
 import { Settings as SettingsIcon, Save } from "lucide-react";
 import toast from "react-hot-toast";
 import Loading from "@/components/Loading";
+import PrivacyBox from "@/components/settings/PrivacyBox";
 import { getSetting, setSetting } from "@/lib/commands";
+import type { ProviderChoice } from "@/lib/privacy";
 
 function Settings() {
   const [aiProvider, setAiProvider] = useState("ollama");
   const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
   const [ollamaModel, setOllamaModel] = useState("llama3");
+  const choice: ProviderChoice = {
+    provider: aiProvider,
+    ollamaUrl,
+    ollamaModel,
+  };
+  const [saved, setSaved] = useState(choice);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -21,6 +29,11 @@ function Settings() {
         if (provider) setAiProvider(provider);
         if (url) setOllamaUrl(url);
         if (model) setOllamaModel(model);
+        setSaved((defaults) => ({
+          provider: provider || defaults.provider,
+          ollamaUrl: url || defaults.ollamaUrl,
+          ollamaModel: model || defaults.ollamaModel,
+        }));
       } finally {
         setLoading(false);
       }
@@ -35,6 +48,7 @@ function Settings() {
         setSetting("ollama_url", ollamaUrl),
         setSetting("ollama_model", ollamaModel),
       ]);
+      setSaved({ provider: aiProvider, ollamaUrl, ollamaModel });
       toast.success("Settings saved");
     } catch (err) {
       toast.error(
@@ -68,7 +82,7 @@ function Settings() {
             onChange={(e) => setAiProvider(e.target.value)}
             className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-transparent"
           >
-            <option value="ollama">Ollama (Local)</option>
+            <option value="ollama">Ollama</option>
             <option value="claude">Claude API</option>
             <option value="openai">OpenAI API</option>
           </select>
@@ -128,7 +142,7 @@ function Settings() {
               onChange={(e) => setSetting("claude_api_key", e.target.value)}
             />
             <p id="claude-key-note" className="text-xs text-gray-500 mt-1">
-              Stored locally on your device only
+              Stored on this Mac, not encrypted
             </p>
           </div>
         )}
@@ -150,11 +164,13 @@ function Settings() {
               onChange={(e) => setSetting("openai_api_key", e.target.value)}
             />
             <p id="openai-key-note" className="text-xs text-gray-500 mt-1">
-              Stored locally on your device only
+              Stored on this Mac, not encrypted
             </p>
           </div>
         )}
       </div>
+
+      <PrivacyBox choice={choice} saved={saved} />
 
       <button
         onClick={handleSave}

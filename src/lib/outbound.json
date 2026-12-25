@@ -1,0 +1,27 @@
+{
+  "destinations": [
+    {
+      "provider": "claude",
+      "name": "Anthropic",
+      "host": "api.anthropic.com",
+      "sends": "The contract's text and type, the clauses and risks found in it, and your API key."
+    },
+    {
+      "provider": "openai",
+      "name": "OpenAI",
+      "host": "api.openai.com",
+      "sends": "The contract's text and type, the clauses and risks found in it, and your API key."
+    }
+  ],
+  "ollama": {
+    "sends": "The contract's text and type, and the clauses and risks found in it.",
+    "sendsNothing": "Nothing. The app gives the contract only to Ollama on this Mac.",
+    "sendsNothingYet": "Nothing yet.",
+    "toThisMac": "This Mac only",
+    "toAddress": "Contracts are sent to this address",
+    "proxy": "If your system uses a proxy, they go through it.",
+    "toCloud": "For a model whose name ends in \"cloud\", Ollama passes the contract on to its own servers, also when Ollama runs on this Mac.",
+    "toNowhere": "No full address yet. It must start with http:// or https://."
+  },
+  "when": "Only when you analyze, compare or make a report."
+}
