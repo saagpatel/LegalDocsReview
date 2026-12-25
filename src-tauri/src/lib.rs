@@ -10,6 +10,7 @@ mod navigation;
 #[cfg(test)]
 mod testsupport;
 
+pub use documents::pdf::helper::read_pdf_if_asked;
 use tauri::Manager;
 
 use db::Database;

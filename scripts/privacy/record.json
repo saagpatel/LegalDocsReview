@@ -11,7 +11,9 @@
     "src-tauri/src/ai/openai.rs": 2,
     "src-tauri/src/error.rs": 2
   },
-  "programs": {},
+  "programs": {
+    "src-tauri/src/documents/pdf/helper.rs": 1
+  },
   "links": {},
   "senders": {
     "client_for": {
