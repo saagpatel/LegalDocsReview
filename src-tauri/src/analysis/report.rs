@@ -46,6 +46,13 @@ pub async fn compose_report(
         .filter(|(_, k)| k.confirmed)
         .map(|(c, _)| c.clone())
         .collect();
+    // The summary needs the gist of each clause, not every word: clip long quotes so a long
+    // contract does not overflow the model.
+    for c in for_summary.clauses.iter_mut() {
+        if c.text.chars().count() > 240 {
+            c.text = c.text.chars().take(240).collect::<String>() + "...";
+        }
+    }
     let summary = provider.generate_summary(&for_summary, &risk).await?;
     Ok(build_report_content(&extraction, &checks, &risk, &summary))
 }
@@ -94,6 +101,13 @@ pub fn build_report_content(
         confirmed,
         extraction.clauses.len()
     ));
+
+    for note in &extraction.skipped {
+        content.push_str(&format!("Note: {note}\n"));
+    }
+    if !extraction.skipped.is_empty() {
+        content.push('\n');
+    }
 
     content.push_str("EXECUTIVE SUMMARY\n");
     content.push_str("─────────────────\n");
@@ -194,6 +208,7 @@ mod tests {
             contract_type: "lease".into(),
             coverage,
             unconfirmed_types: vec![],
+            skipped: vec![],
         }
     }
 

@@ -216,6 +216,7 @@ mod tests {
             contract_type: "nda".to_string(),
             coverage: None,
             unconfirmed_types: Vec::new(),
+            skipped: vec![],
         }
     }
 

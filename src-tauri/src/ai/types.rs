@@ -45,6 +45,10 @@ pub struct ExtractionResponse {
     /// copy handed to risk scoring, so the model counts them as present but not as evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unconfirmed_types: Vec<String>,
+    /// Things in the model's answer that could not be read and were left out, in plain words.
+    /// Shown with the result; never dropped silently.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 /// How much of a contract a reading covered: the union of pages whose window returned valid JSON.

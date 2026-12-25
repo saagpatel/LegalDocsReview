@@ -25,6 +25,7 @@ fn extraction_with(text: String) -> ExtractionResponse {
         contract_type: "lease".into(),
         coverage: None,
         unconfirmed_types: vec![],
+        skipped: vec![],
     }
 }
 

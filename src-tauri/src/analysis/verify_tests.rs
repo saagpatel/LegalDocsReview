@@ -110,6 +110,7 @@ impl AiProvider for Scripted {
             contract_type: format!("{ct:?}").to_lowercase(),
             coverage: None,
             unconfirmed_types: vec![],
+            skipped: vec![],
         })
     }
     async fn score_risk(&self, e: &ExtractionResponse, _ct: &ContractType) -> AppResult<RiskAssessmentResponse> {

@@ -86,6 +86,12 @@ struct OldAnswer {
 #[derive(Debug, Serialize, PartialEq)]
 pub struct OldScore {
     pub answered_with_valid_json: bool,
+    /// Tokens the model says it read, and why it stopped. A count at or near the default context
+    /// (4096) means the old request let Ollama cut the prompt.
+    pub prompt_eval_count: Option<u64>,
+    pub done_reason: Option<String>,
+    /// The model's own list, kept next to the score so the scoring can be checked by eye.
+    pub raw_differences: Vec<serde_json::Value>,
     pub differences_listed: usize,
     pub edits_found: usize,
     pub edits_total: usize,
@@ -132,6 +138,10 @@ fn anchor_of(paragraph_a: &str) -> String {
 
 pub fn score_old_answer(raw_json: &str) -> OldScore {
     let case = fifty();
+    let raw_differences: Vec<serde_json::Value> = serde_json::from_str::<serde_json::Value>(raw_json)
+        .ok()
+        .and_then(|v| v.get("differences").and_then(|d| d.as_array().cloned()))
+        .unwrap_or_default();
     let parsed: Option<OldAnswer> = serde_json::from_str(raw_json).ok();
     let valid = parsed.is_some();
     let diffs = parsed.and_then(|a| a.differences).unwrap_or_default();
@@ -149,6 +159,9 @@ pub fn score_old_answer(raw_json: &str) -> OldScore {
     }
     OldScore {
         answered_with_valid_json: valid,
+        prompt_eval_count: None,
+        done_reason: None,
+        raw_differences,
         differences_listed: diffs.len(),
         edits_found: found,
         edits_total: case.edits.len(),
@@ -179,7 +192,10 @@ pub async fn old_comparison_score(url: &str, model: &str) -> Result<OldScore, St
         return Err(format!("Ollama returned {}", resp.status()));
     }
     let v: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(score_old_answer(v["response"].as_str().unwrap_or("")))
+    let mut score = score_old_answer(v["response"].as_str().unwrap_or(""));
+    score.prompt_eval_count = v["prompt_eval_count"].as_u64();
+    score.done_reason = v["done_reason"].as_str().map(|s| s.to_string());
+    Ok(score)
 }
 
 /// How many of the fifty edits the new exact diff finds. Needs no model.
@@ -296,7 +312,10 @@ async fn live_forty_pages_windows_forced_to_one_says_read_part() {
 #[ignore = "needs a real Ollama and a long-context model: set LDR_LIVE_LONG_MODEL"]
 async fn live_forty_pages_long_model_brings_all_three_back() {
     let (url, _) = live_env().expect("set LDR_LIVE_OLLAMA_URL");
-    let model = std::env::var("LDR_LIVE_LONG_MODEL").expect("set LDR_LIVE_LONG_MODEL");
+    let Ok(model) = std::env::var("LDR_LIVE_LONG_MODEL") else {
+        println!("SKIPPED: LDR_LIVE_LONG_MODEL is not set, so the long-context check was not run.");
+        return;
+    };
     let r = forty_page_check(&url, &model, 12).await.unwrap();
     println!("{r:#?}");
     assert!(r.complete && r.first && r.middle && r.last, "{r:?}");
