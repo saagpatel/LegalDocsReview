@@ -79,11 +79,11 @@ class Fetching(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def _here(self, request):
-        request.full_url = request.full_url.replace("https://www.sec.gov", self.base)
+        request.full_url = request.full_url.replace("https://www.sec.gov", self.base).replace("https://efts.sec.gov", self.base)
         return request
 
-    def get(self, path: str, **how) -> bytes:
-        return self.fetcher.get(f"https://www.sec.gov{path}", **how)
+    def get(self, path: str) -> bytes:
+        return self.fetcher.get(f"https://www.sec.gov{path}")
 
     def kept(self) -> list[Path]:
         return [path for path in self.cache.iterdir() if path.name != "in-use.lock"]
@@ -95,11 +95,13 @@ class Fetching(unittest.TestCase):
         self.assertEqual(agent, f"lease-pile/0.1 ({CONTACT})")
         self.assertGreaterEqual(second - first, 0.09)
 
-    def test_a_page_that_is_not_kept_is_asked_for_again(self) -> None:
-        Site.answers = {"/search": page(b"{}")}
-        self.get("/search", keep=False)
-        self.get("/search", keep=False)
-        self.assertEqual((len(Site.asked), self.kept()), (2, []))
+    def test_a_search_is_made_every_time(self) -> None:
+        url = fetch.search_url(0)
+        path = url.removeprefix("https://efts.sec.gov")
+        for found in (b"old", b"new"):
+            Site.answers = {path: page(found)}
+            self.assertEqual(self.fetcher.get(url), found)
+        self.assertEqual(self.kept(), [])
 
     def test_a_redirect_is_not_followed(self) -> None:
         for status, for_good in ((301, True), (302, False), (303, False), (307, False), (308, True)):
@@ -134,25 +136,59 @@ class Fetching(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 1.5)
         self.assertEqual(self.kept(), [])
 
-    def test_refusals_stop_the_run_and_other_errors_only_cost_one_page(self) -> None:
-        for status in (403, 429):
-            Site.answers = {"/a": page(b"", status)}
+    def again(self) -> None:
+        """Like a new run on the same folder."""
+        opener = self.fetcher._open
+        self.fetcher.close()
+        self.fetcher = Fetcher(self.cache, CONTACT)
+        self.fetcher._open = opener
+        self.addCleanup(self.fetcher.close)
+
+    def test_a_refusal_ends_the_whole_run(self) -> None:
+        for refusal in (page(b"", 403), page(b"", 429), page(b"Undeclared Automated Tool"), page(b"request rate threshold exceeded")):
+            self.again()
+            Site.asked.clear()
+            Site.answers = {"/kept": page(b"K"), "/a": refusal, "/b": page(b"B")}
+            self.get("/kept")
+            with ThreadPoolExecutor(3) as pool:
+                calls = [pool.submit(self.get, path) for path in ("/a", "/a", "/a")]
+            for call in calls:
+                self.assertIsInstance(call.exception(), Refused)
+            with self.assertRaises(Refused):
+                self.get("/b")
+            self.assertEqual([path for _, path, _ in Site.asked if path != "/kept"], ["/a"])
+            self.assertEqual(self.get("/kept"), b"K", "what is here can still be read")
+
+    def test_a_block_notice_counts_wherever_it_stands(self) -> None:
+        notice = b"<h1>Request Rate Threshold Exceeded</h1>"
+
+        def halves(site: Site) -> None:
+            site.send_response(200)
+            site.end_headers()
+            for half in (b"x" * 9000 + notice[:20], notice[20:]):
+                site.wfile.write(half)
+                site.wfile.flush()
+                time.sleep(0.05)
+
+        for answer in (page(notice, 503), page(notice, 206), page(b"x" * 100_000 + notice), page(notice, 503, promised=9999), page(notice, 404), halves):
+            self.again()
+            Site.answers = {"/a": answer}
             with self.assertRaises(Refused):
                 self.get("/a")
-        for text in (b"Undeclared Automated Tool", b"Request Rate Threshold Exceeded"):
-            Site.answers = {"/a": page(b"<title>" + text + b"</title>")}
-            with self.assertRaises(Refused):
-                self.get("/a")
+            self.assertEqual(self.kept(), [])
+
+    def test_other_errors_only_cost_one_page(self) -> None:
         for answer in (b"not a web answer\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\nhi"):
             Site.answers = {"/a": raw(answer)}
             with self.assertRaises(Unusable):
                 self.get("/a")
         for status, for_good in ((404, True), (410, True), (500, False), (503, False)):
-            Site.answers = {"/a": page(b"", status)}
-            with self.assertRaises(Unusable) as caught:
-                self.get("/a")
-            self.assertEqual(caught.exception.for_good, for_good, status)
-            self.assertNotIn(CONTACT, str(caught.exception))
+            for answer in (page(b"", status), page(b"cut", status, promised=99)):
+                Site.answers = {"/a": answer}
+                with self.assertRaisesRegex(Unusable, str(status)) as caught:
+                    self.get("/a")
+                self.assertEqual(caught.exception.for_good, for_good, status)
+                self.assertNotIn(CONTACT, str(caught.exception))
         self.server.shutdown()
         self.server.server_close()
         with self.assertRaisesRegex(Unusable, "connection failed") as caught:
@@ -169,14 +205,6 @@ class Fetching(unittest.TestCase):
         self.assertEqual(self.kept(), [])
         Site.answers = {"/a": page(b"x" * 100)}
         self.assertEqual(len(self.get("/a")), 100)
-
-    def test_a_block_notice_counts_with_any_status(self) -> None:
-        Site.answers = {"/a": page(b"<h1>Request Rate Threshold Exceeded</h1>", 503)}
-        with self.assertRaises(Refused):
-            self.get("/a")
-        Site.answers = {"/a": page(b"cut", 503, promised=99)}
-        with self.assertRaisesRegex(Unusable, "503"):
-            self.get("/a")
 
     def test_a_late_end_is_too_late(self) -> None:
         def late(site: Site) -> None:
@@ -203,8 +231,30 @@ class Fetching(unittest.TestCase):
     def test_a_second_run_on_the_same_folder_is_refused(self) -> None:
         with self.assertRaisesRegex(Refused, "Another run"):
             Fetcher(self.cache, CONTACT)
-        self.fetcher.close()
+
+        def slow(site: Site) -> None:
+            time.sleep(0.3)
+            page(b"whole")(site)
+
+        Site.answers = {"/a": slow}
+        with ThreadPoolExecutor(1) as pool:
+            call = pool.submit(self.get, "/a")
+            while not Site.asked:
+                time.sleep(0.01)
+            self.fetcher.close()
+            self.assertEqual(len(self.kept()), 1, "closing waits for the page that is on its way")
+        self.assertEqual(call.result(), b"whole")
         Fetcher(self.cache, CONTACT).close()
+        with self.assertRaisesRegex(Refused, "closed"):
+            self.get("/a")
+
+    def test_the_next_run_keeps_the_pace_too(self) -> None:
+        Site.answers = {"/a": page(b"A"), "/b": page(b"B")}
+        self.get("/a")
+        self.again()
+        self.get("/b")
+        (first, _, _), (second, _, _) = Site.asked
+        self.assertGreaterEqual(second - first, 0.09)
 
     def test_it_visits_nobody_else(self) -> None:
         for url in ("https://example.test/a", "http://www.sec.gov/a", "https://www.sec.gov.example.test/a", "file:///etc/hosts"):
@@ -233,9 +283,9 @@ def answer(*rows: dict) -> bytes:
 
 class Searching(unittest.TestCase):
     def test_contracts_become_links(self) -> None:
-        got = fetch.results(answer(hit("a.htm", "EX-10.2"), hit("b.pdf", "EX-10.3"), hit("c.htm", "EX-99"), hit("../d.htm", "EX-10"), hit("leas\u00e9.htm", "EX-10"), hit("x.htm", "EX-101.INS"), {**hit("y.htm", "EX-10"), "_id": "a/b:y.htm"}))
+        got = fetch.results(answer(hit("a.htm", "EX-10.2"), hit("b.pdf", "EX-10.3"), hit("c.htm", "EX-99"), hit("../d.htm", "EX-10"), hit("leas\u00e9.htm", "EX-10"), hit("x.htm", "EX-101.INS")))
         self.assertEqual(got.links, [(f"{fetch.ARCHIVE}/12345/000123456720000123/a.htm", "OFFICE LEASE")])
-        self.assertEqual(len(got.rows), 7)
+        self.assertEqual(len(got.rows), 6)
 
     def test_a_page_without_contracts_is_not_the_end(self) -> None:
         got = fetch.results(answer(hit("c.htm", "EX-99.1")))
@@ -249,6 +299,11 @@ class Searching(unittest.TestCase):
             row["_source"]["ciks"] = ciks
             with self.assertRaises(ValueError):
                 fetch.results(answer(row))
+        for name, value in (("file_type", ["EX-10.1"]), ("file_type", None), ("_id", "a/b:y.htm"), ("_id", "0001234567-20-000123")):
+            row = hit("a.htm", "EX-10.1")
+            (row if name == "_id" else row["_source"])[name] = value
+            with self.assertRaises(ValueError):
+                fetch.results(answer(hit("k.htm", "10-K"), row))
         number = {"_id": 7, "_source": {"file_type": "EX-10", "ciks": ["1"]}}
         for changed in (b"<html>", b"{}", b'{"hits": {"hits": {}}}', answer({"_id": "x"}), answer(number), answer(hit("a.htm", "Exhibit 10.1"))):
             with self.assertRaises(ValueError):
