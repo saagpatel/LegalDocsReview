@@ -2,6 +2,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::ai::{level_of, ExtractionResponse, RiskFlag};
+use crate::analysis::risk_rules::UNCHECKED_NOTE;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,27 +96,26 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
         })?
         .collect::<Result<Vec<_>, _>>()?;
     for result in &mut results {
-        leave_out_what_a_failed_part_may_hold(conn, result)?;
+        label_what_a_failed_part_may_hold(conn, result)?;
     }
     Ok(results)
 }
 
-/// An older app called a reading whole although a part of it had failed, and so it kept flags about
-/// something missing. They are left out like those of a new part reading.
-fn leave_out_what_a_failed_part_may_hold(conn: &Connection, result: &mut RiskAssessment) -> AppResult<()> {
+/// An older app called a reading whole although a part of it had failed. Its score counted flags
+/// about something missing, so they stay, but they say what they are worth.
+fn label_what_a_failed_part_may_hold(conn: &Connection, result: &mut RiskAssessment) -> AppResult<()> {
     let reading: Option<String> = conn
         .query_row("SELECT extracted_data FROM extractions WHERE id = ?1", params![result.extraction_id], |row| row.get(0))
         .optional()?;
-    let reading = reading.and_then(|data| serde_json::from_str::<ExtractionResponse>(&data).ok());
-    if result.left_out_flags.is_some() || reading.and_then(|r| r.coverage).is_none_or(|c| c.every_part_answered()) {
+    let coverage = reading.and_then(|data| serde_json::from_str::<ExtractionResponse>(&data).ok()?.coverage);
+    if coverage.is_none_or(|c| !c.complete || c.every_part_answered()) {
         return Ok(());
     }
-    let Ok(flags) = serde_json::from_str::<Vec<RiskFlag>>(&result.flags) else { return Ok(()) };
-    let (left_out, kept): (Vec<_>, Vec<_>) = flags.into_iter().partition(|flag| flag.about_absence == Some(true));
-    if !left_out.is_empty() {
-        result.flags = serde_json::to_string(&kept)?;
-        result.left_out_flags = Some(serde_json::to_string(&left_out)?);
+    let Ok(mut flags) = serde_json::from_str::<Vec<RiskFlag>>(&result.flags) else { return Ok(()) };
+    for flag in flags.iter_mut().filter(|f| f.about_absence != Some(false) && !f.description.ends_with(UNCHECKED_NOTE)) {
+        flag.description.push_str(UNCHECKED_NOTE);
     }
+    result.flags = serde_json::to_string(&flags)?;
     Ok(())
 }
 
@@ -141,7 +141,7 @@ mod tests {
     }
 
     #[test]
-    fn what_an_older_app_called_missing_is_left_out_when_a_part_had_failed() {
+    fn what_an_older_app_called_missing_is_labelled_when_a_part_had_failed() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
             "CREATE TABLE extractions (id, extracted_data);
@@ -163,7 +163,8 @@ mod tests {
         let whole = &get_by_document(&conn, "whole").unwrap()[0];
         assert_eq!((&whole.flags, &whole.left_out_flags), (&flags, &None));
         let part = &get_by_document(&conn, "part").unwrap()[0];
-        assert!(!part.flags.contains("No repairs clause") && part.flags.contains("late fee") && part.flags.contains("Unclear"), "{}", part.flags);
-        assert!(part.left_out_flags.as_ref().unwrap().contains("No repairs clause"));
+        let said: Vec<RiskFlag> = serde_json::from_str(&part.flags).unwrap();
+        let labelled = said.iter().map(|f| f.description.ends_with(UNCHECKED_NOTE)).collect::<Vec<_>>();
+        assert_eq!((labelled, &part.left_out_flags), (vec![true, false, true], &None));
     }
 }

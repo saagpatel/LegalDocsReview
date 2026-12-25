@@ -114,6 +114,13 @@ fn mark(c: char) -> char {
     LISTED.iter().find(|(listed, _)| *listed == c).map_or(c, |(_, plain)| *plain)
 }
 
+/// Marks belong to the words in front of them when the line ends with one and does not begin with one.
+fn marks_are_behind(line: &str, marks: &[(usize, usize)]) -> bool {
+    let begins = marks.iter().any(|(from, _)| line[..*from].trim().is_empty());
+    let ends = marks.iter().any(|(_, to)| line[*to..].trim_matches([' ', '.', '\r']).is_empty());
+    ends && !begins
+}
+
 /// One page of a contract. `page` 0 means the page number is not known.
 #[derive(Clone, Copy)]
 pub struct PageText<'a> {
@@ -189,8 +196,9 @@ impl<'a> Contract<'a> {
     }
 
     pub fn find(&self, quote: &str) -> Lookup {
-        let with_marks = fold_quote(quote, self.marks, false);
-        let words = with_marks.split(|c| *c == ' ').filter(|w| w.iter().any(|c| c.is_alphanumeric())).count();
+        let (with_marks, without) = (fold_quote(quote, self.marks, false), fold_quote(quote, self.marks, true));
+        // The x of a mark is no word.
+        let words = without.split(|c| *c == ' ').filter(|w| w.iter().any(|c| c.is_alphanumeric())).count();
         if words < MIN_WORDS {
             return Lookup::TooShort;
         }
@@ -198,7 +206,7 @@ impl<'a> Contract<'a> {
             return Lookup::Found(place);
         }
         let [whole, without_edges] = &self.bare;
-        self.place([whole, without_edges], &fold_quote(quote, self.marks, true), false).map_or(Lookup::Missing, Lookup::OtherMark)
+        self.place([whole, without_edges], &without, false).map_or(Lookup::Missing, Lookup::OtherMark)
     }
 
     /// The first place of a quote in the whole text, or in the one without edge lines. With
@@ -249,16 +257,15 @@ impl<'a> Contract<'a> {
             marks
         };
         let marks = marks_of(line);
-        if marks.iter().any(|(from, _)| *from == at) {
+        if marks.iter().any(|(from, _)| *from == at) || marks_are_behind(line, &marks) {
             return false;
         }
         let previous = lines.trim_end().rsplit('\n').next().unwrap_or("");
         let alone = || marks_of(previous).iter().any(|(from, to)| previous[*from..*to] == *previous.trim());
-        marks.iter().any(|(from, _)| *from < at) || (line[..at].trim().is_empty() && alone())
+        marks.iter().any(|(from, _)| *from < at) || alone()
     }
 
-    /// Whether the tick mark of the quote stands behind it: "The Tenant agrees ☐", "Yes ☐ No ☑". Marks
-    /// belong to the words in front of them when the line ends with one and does not begin with one.
+    /// Whether the tick mark of the quote stands behind it: "The Tenant agrees ☐", "Yes ☐ No ☑".
     fn leaves_out_a_tick_behind(&self, text: &Folded, end: usize) -> bool {
         let last = text.origin[end - 1];
         let page = self.pages[last.page].text;
@@ -266,10 +273,8 @@ impl<'a> Contract<'a> {
         let line = page[from..].split('\n').next().unwrap_or("");
         let at = last.start - from;
         let marks = self.marks.in_line(line);
-        let begins = marks.iter().any(|(from, _)| line[..*from].trim().is_empty());
-        let ends = marks.iter().any(|(_, to)| line[*to..].trim_matches([' ', '.', '\r']).is_empty());
-        let has_its_own = marks.iter().any(|(from, to)| (*from..*to).contains(&at));
-        ends && !begins && !has_its_own && marks.iter().any(|(from, _)| *from > at)
+        let ends_with_one = marks.iter().any(|(from, to)| (*from..*to).contains(&at));
+        marks_are_behind(line, &marks) && !ends_with_one && marks.iter().any(|(from, _)| *from > at)
     }
 
     /// The edge lines between the pages of a quote: what follows it on a page it leaves, and what
@@ -889,7 +894,20 @@ mod tests {
         }
         let both = "Pets are allowed \u{2610} Pets are forbidden \u{2611}";
         assert!(other_mark(&[both], "Pets are allowed").is_some());
-        assert_eq!(found(&[both], "Pets are allowed \u{2610}").len(), 1);
+        assert!(other_mark(&[both], "Pets are forbidden").is_some());
+        for own in ["Pets are allowed \u{2610}", "Pets are forbidden \u{2611}", both] {
+            assert_eq!(found(&[both], own).len(), 1, "{own}");
+        }
+        // A mark on a line of its own is that of the whole next line.
+        for quote in ["Option A: The Landlord pays for repairs", "The Landlord pays for repairs"] {
+            assert!(other_mark(&["\u{2610}\nOption A: The Landlord pays for repairs"], quote).is_some(), "{quote}");
+        }
+        // Marks alone are no words.
+        for marks in ["[x] [x] [x]", "(x) (x) (x) rent", "\u{2610} \u{2611} \u{2612}"] {
+            for text in ["The Tenant pays the rent on time.", "[x] The Tenant pays the rent on time."] {
+                assert!(found(&[text], marks).is_empty() && other_mark(&[text], marks).is_none(), "{marks}");
+            }
+        }
         // The tenth point of a list is no mark.
         assert_eq!(found(&["(ix) The Tenant pays.\n(x) The Landlord repairs the roof."], "The Landlord repairs the roof").len(), 1);
         assert_eq!(found(&["the greater of (x) five percent of the rent and (y) ten dollars"], "five percent of the rent").len(), 1);

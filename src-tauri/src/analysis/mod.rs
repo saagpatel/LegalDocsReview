@@ -1,4 +1,4 @@
-mod risk_rules;
+pub(crate) mod risk_rules;
 pub(crate) mod reading;
 pub(crate) mod compare;
 pub(crate) mod verify;
