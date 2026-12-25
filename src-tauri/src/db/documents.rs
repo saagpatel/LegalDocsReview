@@ -155,11 +155,11 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
-/// The stored files of every other document, each with the hash of what was uploaded.
-pub fn other_stored_files(conn: &Connection, id: &str) -> AppResult<Vec<(String, String)>> {
-    let mut stmt = conn.prepare("SELECT stored_path, file_hash FROM documents WHERE id <> ?1")?;
-    let files = stmt.query_map(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<Vec<_>, _>>()?;
-    Ok(files)
+/// The stored files of every other document.
+pub fn other_stored_paths(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT stored_path FROM documents WHERE id <> ?1")?;
+    let paths = stmt.query_map(params![id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(paths)
 }
 
 /// Deletes a document with everything read from it. Foreign keys take most of it along. A

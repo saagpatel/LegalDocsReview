@@ -1,7 +1,8 @@
 //! The app's own copies of uploaded contracts. Each document has a file of its own, named after the
 //! document, so two uploads never share or replace one.
 //!
-//! If the app is killed between writing the file and inserting the row, a file without a row stays.
+//! If the app is killed between writing the file and inserting the row, or between deleting the row
+//! and removing the file, a file without a row stays.
 //! Nothing looks for such a file at the start: a file without a row need not be the app's own.
 
 use std::fs::{self, File};
@@ -79,47 +80,53 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
     Ok(saved)
 }
 
-/// Deletes a document and its stored file. Returns a sentence for the person when that file was not
-/// there, or is still there under another name. The row goes first, but only for good once the file is
-/// gone: whatever fails before that, both stay.
+/// Deletes a document, and then its stored file. Returns a sentence for the person when that file was
+/// not there or is still there. The row is gone for good before the file is touched, so no error and
+/// no crash can leave a document without its file.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<Option<String>> {
-    let doc = documents::get_by_id(conn, id)?;
+    let stored = documents::get_by_id(conn, id)?.stored_path;
     let tx = conn.unchecked_transaction()?;
-    let others = documents::other_stored_files(&tx, id)?;
+    let others = documents::other_stored_paths(&tx, id)?;
     documents::delete(&tx, id)?;
-    let note = if doc.stored_path.is_empty() { None } else { remove_unless_used(&doc, &others)? };
     tx.commit()?;
-    Ok(note)
+    if stored.is_empty() {
+        return Ok(None);
+    }
+    Ok(remove_unless_used(&stored, &others)
+        .unwrap_or_else(|error| Some(format!("Its file could not be removed ({error}). It is still there: {stored}"))))
 }
 
 /// Earlier versions kept one file for a contract that was uploaded twice, and a person may have put
 /// links into the folder. So as long as another document reaches the same file, however it does,
-/// nothing on the disk is touched. The same if another one of the same contract cannot be asked now.
-fn remove_unless_used(doc: &Document, others: &[(String, String)]) -> AppResult<Option<String>> {
-    let stored = Path::new(&doc.stored_path);
-    let path = &doc.stored_path;
+/// nothing on the disk is touched. The same if nobody can tell now where another one leads.
+fn remove_unless_used(path: &str, others: &[String]) -> io::Result<Option<String>> {
+    let stored = Path::new(path);
     let Some(file) = which_file(stored)? else {
         return Ok(Some(format!("Its file was not found: {path}. If it is on a disk that is not connected, it is still there.")));
     };
     let mut unsure = None;
-    for (other, hash) in others {
+    for other in others.iter().filter(|other| !other.is_empty()) {
         match which_file(Path::new(other)) {
-            Ok(Some(same)) if same == file => return Ok(None),
+            Ok(Some(same)) if same == file => return Ok(Some("Its file was kept, because another document uses it.".into())),
             Ok(Some(_)) => {}
-            // It may be the same file on a path that is closed or away. What was uploaded was the same.
-            _ if *hash == doc.file_hash => unsure = Some(other),
-            _ => {}
+            _ if is_gone(Path::new(other)) => {}
+            _ => unsure = Some(other),
         }
     }
     if let Some(other) = unsure {
-        return Ok(Some(format!(
-            "Its file was kept: {path}. Another document of the same contract may need it, and the file of that one cannot be reached now: {other}"
-        )));
+        return Ok(Some(format!("Its file was kept: {path}. Another document may need it, because the file of that one cannot be reached now: {other}")));
     }
     let entry = fs::symlink_metadata(stored)?;
     remove_file(stored)?;
     let has_another_name = entry.is_symlink() || names_of(&entry) > 1;
     Ok(has_another_name.then(|| format!("Its file is still there under another name. Only this one was removed: {path}")))
+}
+
+/// Whether nothing is at this path, not even a link that leads nowhere, although its folder is there.
+/// Then it needs no file.
+fn is_gone(path: &Path) -> bool {
+    let nothing = fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound);
+    nothing && path.parent().is_some_and(Path::is_dir)
 }
 
 /// What stands for a file, whatever path leads to it.
@@ -373,6 +380,8 @@ mod tests {
         assert!(error.contains(&doc.stored_path), "{error}");
     }
 
+    const KEPT: Option<&str> = Some("Its file was kept, because another document uses it.");
+
     fn old_row(conn: &Connection, stored_path: &str) -> Document {
         documents::insert(conn, &CreateDocument {
             filename: "Lease.pdf".into(),
@@ -395,7 +404,7 @@ mod tests {
             let second_path = app.docs.join(other_path).to_string_lossy().into_owned();
             let first = old_row(&conn, &first_path);
             let second = old_row(&conn, &second_path);
-            delete(&conn, &first.id).unwrap();
+            assert_eq!(delete(&conn, &first.id).unwrap().as_deref(), KEPT);
             assert_eq!(text(&second), "a contract");
             delete(&conn, &second.id).unwrap();
             assert!(!Path::new(&second.stored_path).exists());
@@ -408,7 +417,7 @@ mod tests {
     #[test]
     fn no_link_or_second_name_makes_a_document_lose_its_file_or_hides_what_is_left() {
         use std::os::unix::fs::symlink;
-        for way in ["a second name", "a link", "a link to a link", "a link of another upload"] {
+        for way in ["a second name", "a link", "a link to a link"] {
             for file_goes_first in [true, false] {
                 let app = app();
                 fs::create_dir_all(&app.docs).unwrap();
@@ -423,12 +432,9 @@ mod tests {
                     }
                     _ => symlink(&file, &other).unwrap(),
                 }
-                if way == "a link of another upload" {
-                    app.run("UPDATE documents SET file_hash = id");
-                }
                 let conn = app.db.conn.lock().unwrap();
                 let [first, last] = if file_goes_first { [&rows[0], &rows[1]] } else { [&rows[1], &rows[0]] };
-                assert_eq!(delete(&conn, &first.id).unwrap(), None, "{way}");
+                assert_eq!(delete(&conn, &first.id).unwrap().as_deref(), KEPT, "{way}");
                 assert_eq!(text(last), "a contract", "{way}");
                 let note = delete(&conn, &last.id).unwrap();
                 let left = file.exists();
@@ -439,15 +445,14 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_locked_file_with_another_name_keeps_its_lock_and_its_document() {
+    fn a_locked_file_with_another_name_keeps_its_lock() {
         let app = app();
         let doc = app.upload("a contract").unwrap();
         let other = app.dir.path().join("other.pdf");
         fs::hard_link(&doc.stored_path, &other).unwrap();
         let _lock = Locked::new(&other);
         let conn = app.db.conn.lock().unwrap();
-        assert!(delete(&conn, &doc.id).is_err());
-        assert!(documents::get_by_id(&conn, &doc.id).is_ok());
+        assert!(delete(&conn, &doc.id).unwrap().unwrap().contains(&format!("still there: {}", doc.stored_path)));
         assert!(fs::remove_file(&other).is_err(), "still locked");
         assert_eq!(text(&doc), "a contract");
     }
@@ -463,7 +468,7 @@ mod tests {
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
         let deleted = delete(&app.db.conn.lock().unwrap(), &doc.id);
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(deleted.is_err());
+        assert!(deleted.unwrap().unwrap().contains("could not be removed"));
         assert_ne!(fs::metadata(&doc.stored_path).unwrap().st_flags() & libc::UF_IMMUTABLE, 0);
     }
 
@@ -494,7 +499,7 @@ mod tests {
             let conn = app.db.conn.lock().unwrap();
             let first = old_row(&conn, &stored.to_string_lossy());
             let second = old_row(&conn, &other.to_string_lossy());
-            assert_eq!(delete(&conn, &first.id).unwrap(), None);
+            assert_eq!(delete(&conn, &first.id).unwrap().as_deref(), KEPT);
             assert_eq!(text(&second), "a contract");
             assert_eq!(delete(&conn, &second.id).unwrap(), None);
             assert!(app.files().is_empty());
@@ -522,15 +527,16 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_file_that_cannot_be_removed_keeps_the_document() {
+    fn a_file_that_cannot_be_removed_is_named() {
         use std::os::unix::fs::PermissionsExt;
         let app = app();
         let doc = app.upload("a contract").unwrap();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
-        let err = delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap_err();
+        let note = delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(matches!(err, AppError::Io(_)), "{err}");
-        assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_ok());
+        assert!(note.contains("could not be removed") && note.contains(&doc.stored_path), "{note}");
+        assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+        assert_eq!(text(&doc), "a contract");
     }
 
     #[cfg(target_os = "macos")]
@@ -547,7 +553,7 @@ mod tests {
     /// The way of the other document to the file is closed, or its disk is away.
     #[cfg(unix)]
     #[test]
-    fn a_file_is_kept_while_another_document_of_the_same_contract_cannot_be_asked() {
+    fn a_file_is_kept_while_nobody_can_tell_where_another_document_leads() {
         use std::os::unix::fs::{symlink, PermissionsExt};
         for away in [true, false] {
             let app = app();
@@ -560,6 +566,8 @@ mod tests {
             let conn = app.db.conn.lock().unwrap();
             let first = old_row(&conn, &stored.to_string_lossy());
             let second = old_row(&conn, &disk.join("link/3f1c9ab0_Lease.pdf").to_string_lossy());
+            // Uploaded as another contract, and replaced by a link since.
+            conn.execute("UPDATE documents SET file_hash = 'other' WHERE id = ?1", [&second.id]).unwrap();
             let elsewhere = app.dir.path().join("elsewhere");
             let set = |mode| fs::set_permissions(&disk, fs::Permissions::from_mode(mode)).unwrap();
             if away { fs::rename(&disk, &elsewhere).unwrap() } else { set(0o000) }
@@ -573,23 +581,36 @@ mod tests {
         }
     }
 
+    /// Refused at once, and only when everything is written for good.
     #[test]
     fn a_row_that_cannot_be_deleted_keeps_its_file() {
-        let app = app();
-        let doc = app.upload("a contract").unwrap();
-        app.run("CREATE TRIGGER no BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;");
-        assert!(delete(&app.db.conn.lock().unwrap(), &doc.id).is_err());
-        assert_eq!(text(&doc), "a contract");
-        app.run("DROP TRIGGER no;");
-        assert_eq!(delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
-        assert!(app.files().is_empty());
+        for (breaks, mended) in [
+            ("CREATE TRIGGER no BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;", "DROP TRIGGER no;"),
+            (
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE late (id TEXT REFERENCES documents(id) DEFERRABLE INITIALLY DEFERRED);
+                 CREATE TRIGGER no AFTER DELETE ON documents BEGIN INSERT INTO late VALUES ('nobody'); END;",
+                "DROP TRIGGER no; DROP TABLE late;",
+            ),
+        ] {
+            let app = app();
+            let doc = app.upload("a contract").unwrap();
+            app.run(breaks);
+            assert!(delete(&app.db.conn.lock().unwrap(), &doc.id).is_err(), "{breaks}");
+            app.run(mended);
+            assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_ok());
+            assert_eq!(text(&doc), "a contract");
+            assert_eq!(delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
+            assert!(app.files().is_empty());
+        }
     }
 
     /// One lost file must not make every other contract stay on the disk.
     #[test]
-    fn a_lost_file_of_another_contract_keeps_nothing() {
+    fn a_lost_file_of_another_document_keeps_nothing() {
         let app = app();
-        let lost = app.upload("another contract").unwrap();
+        old_row(&app.db.conn.lock().unwrap(), "");
+        let lost = app.upload("a contract").unwrap();
         fs::remove_file(&lost.stored_path).unwrap();
         let doc = app.upload("a contract").unwrap();
         assert_eq!(delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
