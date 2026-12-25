@@ -1,3 +1,5 @@
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use tauri::{Manager, State};
 
@@ -6,6 +8,7 @@ use crate::analysis::{self, verify};
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments};
 use crate::error::{AppError, AppResult};
+use crate::private_file;
 use crate::quote_match::Lookup;
 
 #[tauri::command]
@@ -17,20 +20,29 @@ pub async fn generate_report(
     let provider = create_provider(&db)?;
     let report_content = compose_report(&db, provider, &document_id).await?;
 
-    // Save report
-    let conn = db.conn.lock().expect("db lock poisoned");
-    let report = reports::insert(&conn, &document_id, "full_analysis", &report_content, "text")?;
-
-    // Also export as text file
     let app_data = app_handle.path().app_data_dir()
         .expect("failed to get app data dir");
-    let reports_dir = app_data.join("reports");
-    std::fs::create_dir_all(&reports_dir)?;
-    let filename = format!("report_{}.txt", &report.id[..8]);
-    let export_path = reports_dir.join(&filename);
-    std::fs::write(&export_path, &report_content)?;
+    let conn = db.conn.lock().expect("db lock poisoned");
+    save_report(&conn, &app_data.join("reports"), &document_id, &report_content)
+}
 
-    Ok(report)
+/// Saves a report and writes its text file: after an error there is neither. The file is named after
+/// the whole report id, and an existing file is never replaced.
+fn save_report(conn: &rusqlite::Connection, folder: &Path, document_id: &str, content: &str) -> AppResult<reports::Report> {
+    std::fs::create_dir_all(folder)?;
+    let tx = conn.unchecked_transaction()?;
+    let report = reports::insert(&tx, document_id, "full_analysis", content, "text")?;
+    let path = folder.join(format!("report_{}.txt", report.id));
+    let mut file = private_file::create_new(&path)?;
+    let saved = file.write_all(content.as_bytes()).map_err(AppError::from).and_then(|()| Ok(tx.commit()?));
+    drop(file);
+    match saved {
+        Ok(()) => Ok(report),
+        Err(error) => Err(match std::fs::remove_file(&path) {
+            Ok(()) => error,
+            Err(left) => AppError::Validation(format!("{error}. The report file could not be removed: {} ({left})", path.display())),
+        }),
+    }
 }
 
 /// The text of a report: one stored reading, its quotes checked against the contract, and a summary
@@ -284,6 +296,42 @@ mod tests {
 
     fn risk() -> RiskAssessmentResponse {
         RiskAssessmentResponse { overall_score: 10, risk_level: "low".into(), flags: vec![], summary: String::new() }
+    }
+
+    #[test]
+    fn a_report_file_has_the_whole_id_in_its_name_and_only_its_owner_can_read_it() {
+        let (db, doc) = two_readings();
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("reports");
+        let report = save_report(&db.conn.lock().unwrap(), &folder, &doc, "The rent is due.").unwrap();
+        let path = folder.join(format!("report_{}.txt", report.id));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "The rent is due.");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_saved_leaves_neither_a_file_nor_a_row() {
+        let (db, doc) = two_readings();
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db.conn.lock().unwrap();
+        // The commit is refused, after the file was written.
+        conn.execute_batch(
+            "CREATE TABLE late (id TEXT REFERENCES documents(id) DEFERRABLE INITIALLY DEFERRED);
+             CREATE TRIGGER no AFTER INSERT ON reports BEGIN INSERT INTO late VALUES ('nobody'); END;",
+        )
+        .unwrap();
+        assert!(save_report(&conn, dir.path(), &doc, "The rent is due.").is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        conn.execute_batch("DROP TRIGGER no;").unwrap();
+        // The folder cannot be made, because a file has its name.
+        let taken = dir.path().join("reports");
+        std::fs::write(&taken, "").unwrap();
+        assert!(save_report(&conn, &taken, &doc, "The rent is due.").is_err());
+        assert!(reports::list_by_document(&conn, &doc).unwrap().is_empty());
     }
 
     #[test]
