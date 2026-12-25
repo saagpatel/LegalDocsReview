@@ -26,8 +26,9 @@ pub async fn generate_report(
     save_report(&conn, &app_data.join("reports"), &document_id, &report_content)
 }
 
-/// Saves a report and writes its text file: after an error there is neither. The file is named after
-/// the whole report id, and an existing file is never replaced.
+/// Saves a report and writes its text file: after an error there is neither, or the message
+/// names the file that could not be removed. The file is named after the whole report id, and an
+/// existing file is never replaced.
 fn save_report(conn: &rusqlite::Connection, folder: &Path, document_id: &str, content: &str) -> AppResult<reports::Report> {
     std::fs::create_dir_all(folder)?;
     let tx = conn.unchecked_transaction()?;
