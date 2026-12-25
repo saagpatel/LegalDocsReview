@@ -75,6 +75,9 @@ importers:
       autoprefixer:
         specifier: ^10.4.20
         version: 10.4.24(postcss@8.5.23)
+      axe-core:
+        specifier: 4.11.4
+        version: 4.11.4
       commitizen:
         specifier: ^4.3.1
         version: 4.3.1(@types/node@25.8.0)(typescript@5.9.3)
