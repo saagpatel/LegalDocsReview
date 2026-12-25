@@ -16,6 +16,9 @@ const PLANTS: &[(&str, &str)] = &[
     (PLANT_LAST, "governing_law"),
 ];
 
+/// Stands on every page, so that every window has a clause to name.
+const EVERYWHERE: &str = "Example Lease Agreement";
+
 /// Extraction replies quote whichever planted sentences are in the prompt. Risk replies always
 /// claim a missing indemnification clause, to see what the app does with it.
 fn handler() -> Handler {
@@ -23,6 +26,7 @@ fn handler() -> Handler {
         if prompt.contains("DOCUMENT TEXT:") {
             let clauses: Vec<Value> = PLANTS
                 .iter()
+                .chain(&[(EVERYWHERE, "other")])
                 .filter(|(s, _)| prompt.contains(s))
                 .map(|(s, t)| json!({"clause_type": t, "title": t, "text": s, "section_reference": null, "importance": "high"}))
                 .collect();
