@@ -62,11 +62,12 @@ fn columns(conn: &Connection, table: &str) -> Vec<String> {
         .collect()
 }
 
-/// Reads only the given columns, so a column added later changes nothing here.
+/// Reads only the given columns, so a column added later changes nothing here, in the order of
+/// the first one, which is the key in every table, so the order of insertion does not matter.
 fn fingerprint(conn: &Connection, table: &str, columns: &[String]) -> TableFingerprint {
     let list = columns.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
     let mut stmt = conn
-        .prepare(&format!("SELECT {list} FROM \"{table}\" ORDER BY rowid"))
+        .prepare(&format!("SELECT {list} FROM \"{table}\" ORDER BY 1"))
         .unwrap();
     let mut rows = stmt.query([]).unwrap();
     let mut hasher = Sha256::new();
@@ -101,10 +102,9 @@ fn old_fixture_opens_with_same_tables_counts_and_contents() {
     let expected: Manifest =
         serde_json::from_str(&std::fs::read_to_string(manifest_path()).unwrap()).unwrap();
 
-    // Work on a copy so the committed file is never touched.
-    let dir = std::env::temp_dir().join(format!("ldr-old-fixture-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let copy = dir.join("legal_docs_review.sqlite");
+    // Work on a copy, in a fresh private folder, so the committed file is never touched.
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("legal_docs_review.sqlite");
     std::fs::copy(fixture_path(), &copy).unwrap();
 
     let db = Database::new(&copy).expect("old database must open and migrate");
@@ -119,9 +119,6 @@ fn old_fixture_opens_with_same_tables_counts_and_contents() {
         }
         assert_eq!(&fingerprint(&conn, table, &want.columns), want, "{table} changed");
     }
-    drop(conn);
-    drop(db);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
