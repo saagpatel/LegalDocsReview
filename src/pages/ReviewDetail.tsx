@@ -10,6 +10,7 @@ import {
   Loader2,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { toastUntilClosed } from "@/lib/staying-toast";
 import { useStatus } from "@/components/Status";
 import Loading from "@/components/Loading";
 import {
@@ -244,8 +245,9 @@ function Review({ id }: { id: string | undefined }) {
   const handleDelete = useCallback(async () => {
     if (!id) return;
     try {
-      await deleteDocument(id);
-      toast.success("Document deleted");
+      const note = await deleteDocument(id);
+      if (note) toastUntilClosed(`Document deleted. ${note}`);
+      else toast.success("Document deleted");
       navigate("/");
     } catch (err) {
       toast.error(

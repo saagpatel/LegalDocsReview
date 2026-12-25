@@ -38,8 +38,11 @@ export async function unmarkBaseline(documentId: string): Promise<void> {
   return invoke<void>("unmark_baseline", { documentId });
 }
 
-export async function deleteDocument(documentId: string): Promise<void> {
-  return invoke<void>("delete_document", { documentId });
+/** A sentence for the person, when something of the document stays for now. */
+export async function deleteDocument(
+  documentId: string,
+): Promise<string | null> {
+  return invoke<string | null>("delete_document", { documentId });
 }
 
 export async function getDocumentStats(): Promise<DocumentStats> {
@@ -147,8 +150,11 @@ export async function listTemplates(): Promise<Template[]> {
   return invoke<Template[]>("list_templates");
 }
 
-export async function deleteTemplate(templateId: string): Promise<void> {
-  return invoke<void>("delete_template", { templateId });
+/** A sentence for the person, when something of the template stays for now. */
+export async function deleteTemplate(
+  templateId: string,
+): Promise<string | null> {
+  return invoke<string | null>("delete_template", { templateId });
 }
 
 // Reports
