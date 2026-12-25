@@ -66,7 +66,7 @@ impl UntilChanged {
                 return work.as_mut().poll(context);
             }
             Poll::Ready(Err(AppError::Stopped(
-                "Stopped, because another AI provider, address or model was chosen in Settings. Nothing more is sent to the one before. Start again to use the new one.".to_string(),
+                "Stopped, because another AI provider, address or model was chosen in Settings, or the choice could not be read. Nothing more is sent to the one before. Start again to use the one in Settings.".to_string(),
             )))
         })
         .await

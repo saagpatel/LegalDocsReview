@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
 use super::context;
@@ -251,7 +252,8 @@ impl OllamaProvider {
                     None => reason,
                 })
             };
-            let lost = |what: &str, e: reqwest::Error| match request_failed(what, &e, OLLAMA_ANSWER) {
+            let since = Instant::now();
+            let lost = |what: &str, e: reqwest::Error| match request_failed(what, &e, since, OLLAMA_ANSWER) {
                 AppError::AiProvider(words) => fail(words),
                 stopped => stopped,
             };

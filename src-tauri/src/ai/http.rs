@@ -2,7 +2,7 @@
 
 use reqwest::{header::LOCATION, redirect::Policy, Client, Response, Url};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{AppError, AppResult};
 
@@ -29,21 +29,30 @@ pub(super) const OLLAMA_ANSWER: Duration = Duration::from_secs(60 * 60);
 /// For questions that need no model, such as the version.
 pub(super) const QUICK_ANSWER: Duration = Duration::from_secs(30);
 
-/// The error for a request that failed. When `limit` was up, the next request would most likely wait
-/// as long, so that ends the whole work.
-pub(super) fn request_failed(what: &str, e: &reqwest::Error, limit: Duration) -> AppError {
+/// The error for a request that was started at `since` and failed. After a timeout the next request
+/// would most likely wait as long, so that ends the whole work.
+pub(super) fn request_failed(what: &str, e: &reqwest::Error, since: Instant, limit: Duration) -> AppError {
     if !e.is_timeout() || e.is_connect() {
         return AppError::AiProvider(format!("{what}: {e}"));
     }
-    AppError::Stopped(format!(
-        "Stopped, because no full answer came within {} minutes, the limit for each answer. Nothing more is sent. A smaller or faster model may answer in time.",
-        limit.as_secs() / 60
-    ))
+    AppError::Stopped(timed_out(since.elapsed(), limit))
 }
 
-/// The client for requests to `address`, which waits at most `limit` for an answer. It never follows a redirect, which would take the contract
-/// to an address nobody chose. A server on this Mac is also asked without the system's proxy, and
-/// its name is not looked up, so that nothing on the way there leaves the Mac.
+/// The system also calls it a timeout when the network is gone, long before `limit`.
+fn timed_out(waited: Duration, limit: Duration) -> String {
+    if waited < limit {
+        return "Stopped, because the connection timed out. Nothing more is sent.".to_string();
+    }
+    format!(
+        "Stopped, because no full answer came within {} minutes, the limit for each answer. Nothing more is sent. A smaller or faster model may answer in time.",
+        limit.as_secs() / 60
+    )
+}
+
+/// The client for requests to `address`, which waits at most `limit` for an answer. It never follows
+/// a redirect, which would take the contract to an address nobody chose. A server on this Mac is also
+/// asked without the system's proxy, and its name is not looked up, so that nothing on the way there
+/// leaves the Mac.
 pub(super) fn client_for(address: &str, limit: Duration) -> Client {
     let mut builder = Client::builder().redirect(Policy::none()).timeout(limit);
     let url = Url::parse(address).ok();
@@ -209,13 +218,30 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         let _open = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
-        let asked = client_for(&url, Duration::from_millis(300)).post(&url).body("a contract").send();
-        let error = request_failed("It failed", &asked.await.unwrap_err(), OLLAMA_ANSWER);
-        assert!(matches!(&error, AppError::Stopped(words) if words.contains("within 60 minutes")), "{error:?}");
+        let since = Instant::now();
+        let given_up = client_for(&url, Duration::from_millis(300)).post(&url).body("a contract").send().await.unwrap_err();
+        let error = request_failed("It failed", &given_up, since, Duration::from_millis(300));
+        assert!(matches!(&error, AppError::Stopped(words) if words.contains("the limit for each answer")), "{error:?}");
+        let early = request_failed("It failed", &given_up, since, OLLAMA_ANSWER);
+        assert!(matches!(&early, AppError::Stopped(words) if words.contains("the connection timed out")), "{early:?}");
         // One that is refused has nothing to do with the time.
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let refused = client_for("http://127.0.0.1", QUICK_ANSWER).get(format!("http://{gone}")).send().await.unwrap_err();
-        assert!(matches!(request_failed("It failed", &refused, QUICK_ANSWER), AppError::AiProvider(_)), "{refused:?}");
+        assert!(matches!(request_failed("It failed", &refused, since, QUICK_ANSWER), AppError::AiProvider(_)), "{refused:?}");
+    }
+
+    #[test]
+    fn the_limit_is_named_only_when_it_was_reached() {
+        for (waited, limit, named) in [
+            (Duration::from_secs(60), OLLAMA_ANSWER, None),
+            (OLLAMA_ANSWER - Duration::from_millis(1), OLLAMA_ANSWER, None),
+            (OLLAMA_ANSWER, OLLAMA_ANSWER, Some("within 60 minutes")),
+            (ONLINE_ANSWER + Duration::from_secs(1), ONLINE_ANSWER, Some("within 10 minutes")),
+        ] {
+            let words = timed_out(waited, limit);
+            assert_eq!(words.contains("minutes") || words.contains("model"), named.is_some(), "{words}");
+            assert!(words.contains(named.unwrap_or("the connection timed out")) && words.contains("Nothing more is sent"), "{words}");
+        }
     }
 
     #[tokio::test]

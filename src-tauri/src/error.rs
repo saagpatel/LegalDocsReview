@@ -14,7 +14,8 @@ pub enum AppError {
     #[error("AI provider error: {0}")]
     AiProvider(String),
 
-    /// The work ended early for a reason that also holds for the rest of it. Nothing of it counts.
+    /// The work ended early for a reason that also holds for the rest of it. Stopped while reading, it
+    /// stores only the message. Stopped at the score, the finished reading is kept without a score.
     #[error("{0}")]
     Stopped(String),
 

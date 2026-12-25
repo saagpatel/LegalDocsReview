@@ -295,7 +295,7 @@ pub async fn read_contract(
                     }
                 }
             }
-            // Nothing of a stopped reading counts, not even the parts that were read.
+            // The parts that were read before a stop are not kept.
             Err(e @ AppError::Stopped(_)) => return Err(e),
             Err(e) => {
                 ok_windows.push(false);

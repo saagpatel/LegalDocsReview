@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
 use super::http::{client_for, request_failed, ONLINE_ANSWER};
@@ -60,6 +61,7 @@ impl ClaudeProvider {
             }],
         };
 
+        let since = Instant::now();
         let response = self
             .client
             .post(API_URL)
@@ -69,7 +71,7 @@ impl ClaudeProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| request_failed("Claude API connection failed", &e, ONLINE_ANSWER))?;
+            .map_err(|e| request_failed("Claude API connection failed", &e, since, ONLINE_ANSWER))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -80,7 +82,7 @@ impl ClaudeProvider {
         }
 
         let claude_resp: ClaudeResponse = response.json().await
-            .map_err(|e| request_failed("Failed to parse Claude response", &e, ONLINE_ANSWER))?;
+            .map_err(|e| request_failed("Failed to parse Claude response", &e, since, ONLINE_ANSWER))?;
 
         claude_resp
             .content
