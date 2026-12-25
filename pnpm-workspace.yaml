@@ -3,7 +3,8 @@ allowBuilds:
 overrides:
   "@babel/core": 7.29.6
   form-data: 4.0.6
-  js-yaml: 4.2.0
+  js-yaml: 4.3.2
+  get-uri>basic-ftp: 6.2.4
   lodash: 4.18.1
   tmp: 0.2.7
   uuid: 11.1.1
