@@ -99,11 +99,13 @@ impl OllamaProvider {
         }
     }
 
-    /// Refuse an Ollama older than 0.12.6. If the server does not answer or the answer is not a
-    /// version, nothing is blocked here: the call itself will fail or succeed on its own.
-    async fn check_version(&self) -> AppResult<()> {
+    /// Refuse an Ollama older than 0.12.6. `Ok(true)` means the server is known to understand
+    /// `truncate`, so its own error and `done_reason` can be relied on. `Ok(false)` means the version
+    /// is not known (the server did not answer, or a source build reports 0.0.0): nothing is blocked,
+    /// but the model's own prompt count is checked after the reply.
+    async fn check_version(&self) -> AppResult<bool> {
         if *self.version_ok.lock().expect("version lock poisoned") {
-            return Ok(());
+            return Ok(true);
         }
         let url = format!("{}/api/version", self.base_url);
         let version = async {
@@ -111,17 +113,18 @@ impl OllamaProvider {
             body.get("version")?.as_str().map(|s| s.to_string())
         }
         .await;
-        if let Some(text) = version {
-            if let Some(v) = parse_version(&text) {
-                if v < MIN_OLLAMA {
-                    return Err(AppError::AiProvider(format!(
-                        "This Ollama is version {text}. Versions before 0.12.6 can cut a long contract without saying so, so it is not used. Please update Ollama."
-                    )));
-                }
+        let Some(text) = version else { return Ok(false) };
+        match parse_version(&text) {
+            // A build from source reports 0.0.0: it is not "too old", it is unknown.
+            Some((0, 0, 0)) | None => Ok(false),
+            Some(v) if v < MIN_OLLAMA => Err(AppError::AiProvider(format!(
+                "This Ollama is version {text}. Versions before 0.12.6 can cut a long contract without saying so, so it is not used. Please update Ollama."
+            ))),
+            Some(_) => {
                 *self.version_ok.lock().expect("version lock poisoned") = true;
+                Ok(true)
             }
         }
-        Ok(())
     }
 
     /// The model's context limit, or `None` when `/api/show` did not say. Only a limit that was
@@ -163,7 +166,7 @@ impl OllamaProvider {
         temperature: f64,
         num_predict: usize,
     ) -> AppResult<String> {
-        self.check_version().await?;
+        let truncate_known = self.check_version().await?;
         let limit = self.model_limit().await;
         let prompt_bytes = system.len() + prompt.len();
         let plan = match limit {
@@ -218,7 +221,11 @@ impl OllamaProvider {
         let ollama_resp: OllamaResponse = response.json().await
             .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
 
-        check_counts(ollama_resp.prompt_eval_count, plan.num_ctx, num_predict)?;
+        // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false). Only
+        // where the version is unknown is the model's own count checked.
+        if !truncate_known {
+            check_counts(ollama_resp.prompt_eval_count, plan.num_ctx, num_predict)?;
+        }
         if ollama_resp.done_reason.as_deref() == Some("length") {
             return Err(AppError::AiProvider(
                 "The model stopped at its length limit, so its answer is incomplete.".to_string(),
@@ -375,13 +382,6 @@ fn parse_comparison_response(json_str: &str) -> AppResult<ComparisonResponse> {
 impl AiProvider for OllamaProvider {
     fn name(&self) -> &str {
         "ollama"
-    }
-
-    async fn text_budget_bytes(&self, contract_type: &ContractType) -> AppResult<Option<usize>> {
-        let limit = self.model_limit().await.unwrap_or(context::FALLBACK_LIMIT);
-        let scaffold = prompts::extraction_system_prompt(contract_type).len()
-            + prompts::extraction_user_prompt("", contract_type).len();
-        Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
     }
 
     async fn extract_clauses(
