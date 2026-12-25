@@ -11,7 +11,7 @@ use super::types::*;
 const API_URL: &str = "https://api.openai.com/v1/chat/completions";
 
 pub struct OpenAiProvider {
-    client: Client,
+    pub(super) client: Client,
     api_key: String,
     model: String,
 }

@@ -11,7 +11,7 @@ use super::types::*;
 const API_URL: &str = "https://api.anthropic.com/v1/messages";
 
 pub struct ClaudeProvider {
-    client: Client,
+    pub(super) client: Client,
     api_key: String,
     model: String,
 }

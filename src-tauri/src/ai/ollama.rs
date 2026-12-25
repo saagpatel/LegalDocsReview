@@ -1,17 +1,17 @@
 use async_trait::async_trait;
-use reqwest::{header::LOCATION, Client};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use super::context;
-use super::http::client_for;
+use super::http::{client_for, refuse_redirect};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
 
 pub struct OllamaProvider {
-    client: Client,
+    pub(super) client: Client,
     base_url: String,
     model: String,
     /// The model's context limit, read once from `/api/show`.
@@ -94,6 +94,8 @@ pub(crate) fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
 
 impl OllamaProvider {
     pub fn new(base_url: String, model: String) -> Self {
+        // Ollama answers a path that starts with two slashes with a redirect.
+        let base_url = base_url.trim().trim_end_matches('/').to_string();
         Self {
             client: client_for(&base_url),
             base_url,
@@ -114,12 +116,8 @@ impl OllamaProvider {
         }
         let url = format!("{}/api/version", self.base_url);
         let reply = self.client.get(&url).send().await.ok();
-        // The client follows no redirect. Say so here, before any contract text is sent.
-        if let Some(r) = reply.as_ref().filter(|r| r.status().is_redirection()) {
-            let to = r.headers().get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("another address");
-            return Err(AppError::AiProvider(format!(
-                "The Ollama address in Settings redirects to {to}. The app does not follow it, because the contract would go to an address you did not choose. If you want to use that server, put its address in Settings."
-            )));
+        if let Some(r) = &reply {
+            refuse_redirect(r, "/api/version")?;
         }
         let version = async {
             let body: serde_json::Value = reply?.json().await.ok()?;
@@ -247,6 +245,7 @@ impl OllamaProvider {
                 .await
                 .map_err(|e| fail(format!("Ollama connection failed: {e}")))?;
 
+            refuse_redirect(&response, "/api/generate")?;
             if !response.status().is_success() {
                 let status = response.status();
                 let body = response.text().await.unwrap_or_default();
