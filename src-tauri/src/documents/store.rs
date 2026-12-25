@@ -225,7 +225,14 @@ impl Leftover {
             }
             Err(_) if self.stored.is_empty() => None,
             Err(_) if Path::new(&self.stored) == own => Some(format!("Its file was not found. It was stored as {}", self.stored)),
-            Err(_) => Some(format!("The app did not remove a file from an earlier version or another data folder. It was stored as {}", self.stored)),
+            Err(_) => {
+                let says = format!("The app did not remove a file from an earlier version or another data folder. It was stored as {}", self.stored);
+                // The stored path can be an old one of this data folder.
+                Some(match self.folder.with_same_name(DOCUMENTS, Path::new(&self.stored)) {
+                    Some(here) => format!("{says}. A PDF of that name is still in {}", here.display()),
+                    None => says,
+                })
+            }
         };
         let reports = self.has_reports.then(|| format!("The text files of its reports were kept. They were stored in {}", self.folder.path.join("reports").display()));
         let notes: Vec<String> = file.into_iter().chain(reports).collect();
@@ -643,6 +650,24 @@ mod tests {
         }).unwrap()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_file_stored_under_the_old_path_of_the_data_folder_is_said_where_it_is() {
+        let app = app();
+        app.upload("one").unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        let old = Path::new("/no such folder/documents/3f1c9ab0_Lease.pdf");
+        let says = format!("The app did not remove a file from an earlier version or another data folder. It was stored as {}", old.display());
+        let doc = old_row(&conn, old);
+        assert_eq!(app.delete(&conn, &doc.id).unwrap().as_ref(), Some(&says));
+        let own = app.docs.join("3f1c9ab0_Lease.pdf");
+        fs::write(&own, "a contract").unwrap();
+        let doc = old_row(&conn, old);
+        let here = app.docs.canonicalize().unwrap();
+        assert_eq!(app.delete(&conn, &doc.id).unwrap(), Some(format!("{says}. A PDF of that name is still in {}", here.display())));
+        assert_eq!(fs::read_to_string(own).unwrap(), "a contract");
+    }
+
     /// Two old documents can share a file, and an old app that still runs can add a third.
     #[cfg(unix)]
     #[test]
@@ -655,7 +680,7 @@ mod tests {
             let old = [0, 1].map(|_| old_row(&conn, &stored));
             for doc in &old {
                 let note = app.delete(&conn, &doc.id).unwrap().unwrap();
-                assert!(note.contains("did not remove") && note.ends_with(&doc.stored_path), "{note}");
+                assert!(note.contains("did not remove") && note.contains(&format!("It was stored as {}", doc.stored_path)), "{note}");
                 assert_eq!(text(doc), "a contract");
             }
         }
