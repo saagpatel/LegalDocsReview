@@ -154,6 +154,112 @@ async fn num_ctx_follows_the_estimate_not_the_limit() {
     assert!(ctx > 4096);
 }
 
+#[tokio::test]
+async fn a_page_too_big_for_the_model_is_never_sent_and_stays_unread() {
+    let server = MockOllama::start(Some(8192), handler());
+    let db = Database::in_memory().unwrap();
+    let mut lines = lease_lines(3, &[(0, PLANT_FIRST), (2, PLANT_LAST)]);
+    // Page 2 is a wall of text no 8k model can take next to its reply.
+    lines[1] = (0..400).map(|i| format!("Wall line {i} {}", "word ".repeat(18))).collect();
+    let id = crate::testsupport::ingest(&db, "wall", &lines, "lease");
+
+    run_extraction(&db, provider(&server.url), &id).await.unwrap();
+
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert!(!cov.read_pages.contains(&2), "{:?}", cov.read_pages);
+    for req in server.generate_requests() {
+        assert!(!req["prompt"].as_str().unwrap().contains("Wall line 10 "), "the oversize page was sent");
+    }
+}
+
+#[tokio::test]
+async fn invalid_json_in_one_window_leaves_those_pages_unread() {
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let c2 = calls.clone();
+    let inner = handler();
+    let h: Handler = Arc::new(move |prompt: &str| {
+        if prompt.contains("DOCUMENT TEXT:") && c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+            return "this is not json".to_string();
+        }
+        inner(prompt)
+    });
+    let server = MockOllama::start(Some(8192), h);
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "badjson", &forty_pages(), "lease");
+
+    run_extraction(&db, provider(&server.url), &id).await.unwrap();
+
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert_eq!(cov.windows_ok, cov.windows_total - 1);
+    // Windows are (1-3), (3-5), (5-7)...: the failed second window leaves page 4 unread,
+    // because the only other window that holds it is the one that failed.
+    assert!(cov.read_pages.contains(&3) && cov.read_pages.contains(&5));
+    assert!(!cov.read_pages.contains(&4), "{:?}", cov.read_pages);
+}
+
+#[tokio::test]
+async fn every_window_failing_is_an_error_not_an_empty_result() {
+    let h: Handler = Arc::new(|_| "nope".to_string());
+    let server = MockOllama::start(Some(8192), h);
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "allbad", &lease_lines(2, &[]), "lease");
+    assert!(run_extraction(&db, provider(&server.url), &id).await.is_err());
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(documents::get_by_id(&conn, &id).unwrap().processing_status, "error");
+}
+
+#[tokio::test]
+async fn the_risk_call_has_the_same_guard() {
+    let server = MockOllama::start(Some(8192), handler());
+    let p = OllamaProvider::new(server.url.clone(), "llama3".into());
+    let big = "clause text ".repeat(4000);
+    let ext = ExtractionResponse {
+        parties: vec![],
+        effective_date: None,
+        termination_date: None,
+        clauses: vec![crate::ai::ExtractedClause {
+            clause_type: "rent_and_payment".into(),
+            title: "Rent".into(),
+            text: big,
+            section_reference: None,
+            importance: "high".into(),
+        }],
+        contract_type: "lease".into(),
+        raw_json: String::new(),
+        coverage: None,
+        unconfirmed_types: vec![],
+    };
+    let err = p.score_risk(&ext, &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("too long for the model"), "{err}");
+    assert!(server.generate_requests().is_empty(), "an oversize risk prompt must not be sent");
+}
+
+#[tokio::test]
+async fn an_old_result_without_coverage_never_flags_missing_clauses() {
+    let server = MockOllama::start(Some(8192), handler());
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "old", &lease_lines(2, &[]), "lease");
+    // A result stored before coverage was recorded.
+    let old = r#"{"parties":[],"effective_date":null,"termination_date":null,"clauses":[],"contract_type":"lease","raw_json":"{}"}"#;
+    let ext_id = {
+        let conn = db.conn.lock().unwrap();
+        extractions::insert(&conn, &extractions::CreateExtraction {
+            document_id: id.clone(),
+            ai_provider: "ollama".into(),
+            ai_model: None,
+            contract_type: "lease".into(),
+            extracted_data: old.into(),
+            confidence_score: None,
+            processing_time_ms: None,
+        }).unwrap().id
+    };
+    let risk = run_risk_assessment(&db, provider(&server.url), &id, &ext_id).await.unwrap();
+    let flags: Vec<RiskFlag> = serde_json::from_str(&risk.flags).unwrap();
+    assert!(flags.iter().all(|f| !risk_rules::claims_missing(&f.description)), "{flags:?}");
+}
+
 #[test]
 fn coverage_lines() {
     let c = |read: &[i32], total: i32, complete: bool| Coverage {
@@ -172,4 +278,36 @@ fn coverage_lines() {
     assert_eq!(unpaged.line(), "Read the whole text");
 }
 
+fn blank_page_case(blank_at: usize) -> Vec<Vec<String>> {
+    let mut lines = lease_lines(6, &[(0, PLANT_FIRST)]);
+    lines[blank_at] = vec![];
+    lines
+}
 
+#[tokio::test]
+async fn a_blank_page_in_the_middle_is_not_read_and_nothing_is_flagged_missing() {
+    let server = MockOllama::start(Some(131072), handler());
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "blank-mid", &blank_page_case(3), "lease");
+    let (_, risk) = run_full_analysis(&db, provider(&server.url), &id).await.unwrap();
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert_eq!(cov.empty_pages, vec![4]);
+    assert_eq!(cov.line(), "Read pages 1-3, 5-6 of 6. Page 4 has no text; it may be a scan.");
+    let flags: Vec<RiskFlag> = serde_json::from_str(&risk.flags).unwrap();
+    assert!(flags.iter().all(|f| !risk_rules::claims_missing(&f.description)), "{flags:?}");
+    for req in server.generate_requests() {
+        assert!(!req["prompt"].as_str().unwrap().contains("[Page 4]"));
+    }
+}
+
+#[tokio::test]
+async fn a_blank_last_page_is_not_read_either() {
+    let server = MockOllama::start(Some(131072), handler());
+    let db = Database::in_memory().unwrap();
+    let id = crate::testsupport::ingest(&db, "blank-last", &blank_page_case(5), "lease");
+    run_full_analysis(&db, provider(&server.url), &id).await.unwrap();
+    let cov = stored_extraction(&db, &id).coverage.unwrap();
+    assert!(!cov.complete);
+    assert_eq!(cov.line(), "Read pages 1-5 of 6. Page 6 has no text; it may be a scan.");
+}
