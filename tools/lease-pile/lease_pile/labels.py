@@ -17,11 +17,14 @@ FIELDS = ("lease", "clause", "quote", "who", "duty", "what", "limit", "trigger")
 WHO = ("tenant", "landlord", "both", "nobody")
 DUTY = ("must", "must not", "may", "states")
 NO_DEMAND = "no demand"
-"""What a sentence says that only defines or repeats something. It is labelled, so that nothing is forgotten, and not counted."""
+"""What a sentence says that only defines or repeats something. It is labelled, and not counted."""
 MOST_ODD = 10
-ENDS = re.compile(r"(?<=[a-z0-9)\"”%][.;])\s+(?=[A-Z(\"“])|\n+")
-ABBREVIATION = re.compile(r"\b(No|Nos|Inc|Co|Corp|Ltd|Sec|Art|Mr|Ms|St|Ave|vs|approx|sq|ft)\.$")
-HEADING_WORDS = 3
+ENDS = re.compile(r"(?<=[\w)\"”’'%\]][.?!])\s+(?=[A-Z0-9(\"“‘\[])|(?<=;)\s+|(?<=:)\s+(?=[(\"“])|\n+")
+ABBREVIATION = re.compile(r"\b(Nos?|Mr|Mrs|Ms|Dr|St|Secs?|Arts?|vs|approx|sq|ft)\.$")
+"""Words that a full stop follows and that never end a sentence. Cutting once too often is the safe side: a label may
+quote no more than one sentence, so two that were taken for one could hide a demand."""
+FEW_WORDS = 3
+DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|is required|is entitled)\b", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -50,7 +53,9 @@ class Labels:
     refused: list[tuple[int, str]] = field(default_factory=list)
     """The line of the file, and why it is not believed."""
     open: list[dict[str, Any]] = field(default_factory=list)
-    """Each clause with sentences that no label covers."""
+    """Each clause with words that no label quotes."""
+    look: list[dict[str, Any]] = field(default_factory=list)
+    """Sentences with more words of duty than labels: perhaps a second demand in them was not named."""
     same: set[tuple[str, str]] = field(default_factory=set)
     different: set[tuple[str, str]] = field(default_factory=set)
 
@@ -61,13 +66,16 @@ class _Clause:
     number: str
     start: int
     text: str
+    heading: str
 
 
-def sentences(clause: str) -> list[tuple[int, int]]:
-    """The start and end of each sentence, without headings and scraps of a few words."""
-    cuts = [m for m in ENDS.finditer(clause) if not ABBREVIATION.search(clause[: m.start()])]
-    spans = zip([0, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(clause)], strict=True)
-    return [(a, b) for a, b in spans if len(clause[a:b].split()) > HEADING_WORDS]
+def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
+    """The start and end of each sentence, without the number and heading of the clause and without single words."""
+    title = re.match(rf"(?:(?:article|section)\s+)?[\divxl.]+[.:)]*\s*[-–—]?\s*(?:{re.escape(heading)}(?!\w)[.:]?)?", clause, re.IGNORECASE) if heading else None
+    first = title.end() if title else 0
+    cuts = [m for m in ENDS.finditer(clause, first) if not ABBREVIATION.search(clause[: m.start()])]
+    spans = zip([first, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(clause)], strict=True)
+    return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1]
 
 
 def _find(words: str, text: str) -> int:
@@ -96,7 +104,10 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
     at = _find(quote, clause.text) if quote.strip() == quote and quote else -1
     if at < 0:
         raise ValueError("the quote is not word for word in this clause")
-    if len(quote.split()) <= HEADING_WORDS and sentences(clause.text):
+    touched = [(a, b) for a, b in sentences(clause.text, clause.heading) if a < at + len(quote) and at < b]
+    if len(touched) > 1:
+        raise ValueError("the quote runs over more than one sentence: each needs a label of its own")
+    if len(quote.split()) <= FEW_WORDS and not any(clause.text[a:b].strip(" .;") == quote.strip(" .;") for a, b in touched):
         raise ValueError("the quote is too short to show anything")
     for name in ("limit", "trigger"):
         if line[name] and _find(line[name], quote) < 0:
@@ -113,9 +124,9 @@ def _pair(line: dict[str, Any]) -> tuple[str, tuple[str, str]]:
 
 def read(lines: list[str], pile: Pile) -> Labels:
     rows = pile.db.execute(
-        "SELECT url, number, lease, start, clauses.text FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept' ORDER BY lease, start"
+        "SELECT url, number, lease, start, clauses.text, heading FROM clauses JOIN leases ON leases.id = lease WHERE status = 'kept' ORDER BY lease, start"
     )
-    clauses = {(url, number): _Clause(lease, number, start, text) for url, number, lease, start, text in rows}
+    clauses = {(url, number): _Clause(lease, number, start, text, heading) for url, number, lease, start, text, heading in rows}
     out = Labels()
     pairs: list[tuple[int, str, tuple[str, str]]] = []
     for at, typed in enumerate(lines, 1):
@@ -125,6 +136,8 @@ def read(lines: list[str], pile: Pile) -> Labels:
             line = json.loads(typed)
             if not isinstance(line, dict):
                 raise ValueError("not a JSON object")
+            # Half of a sign, such as \ud800, can be typed in JSON but not written to a file.
+            json.dumps(line, ensure_ascii=False).encode()
             if "same" in line or "different" in line:
                 pairs.append((at, *_pair(line)))
             else:
@@ -144,17 +157,29 @@ def read(lines: list[str], pile: Pile) -> Labels:
 
 
 def _leave_open(out: Labels, clauses: dict[tuple[str, str], _Clause]) -> None:
-    """A sentence is covered when labels quote at least half of it. The rest must not be lost in silence."""
-    spans: dict[tuple[int, str], list[tuple[int, int]]] = defaultdict(list)
+    """Lists what no label quotes, down to a rest of a few words, and sentences that seem to hold more than was named."""
+    quotes: dict[tuple[int, str], list[str]] = defaultdict(list)
     for demand in out.demands:
-        spans[demand.lease, demand.clause].append((demand.start, demand.start + len(demand.quote)))
+        quotes[demand.lease, demand.clause].append(demand.quote)
     for (url, number), clause in clauses.items():
-        left = []
-        for a, b in sentences(clause.text):
-            quoted: set[int] = set()
-            for start, end in spans[clause.lease, number]:
-                quoted.update(range(max(a, start - clause.start), min(b, end - clause.start)))
-            if 2 * len(quoted) < b - a:
-                left.append(clause.text[a:b])
+        quoted = [False] * len(clause.text)
+        labels: list[tuple[int, int]] = []
+        for quote in quotes[clause.lease, number]:
+            # The same sentence can stand in a clause twice. One label is enough for both.
+            for found in re.finditer(re.escape(quote), clause.text):
+                quoted[found.start() : found.end()] = [True] * len(quote)
+                labels.append(found.span())
+        left, many = [], []
+        for a, b in sentences(clause.text, clause.heading):
+            bare = "".join("\0" if quoted[at] else clause.text[at] for at in range(a, b))
+            rest = [one.strip() for one in bare.split("\0") if len(one.split()) > FEW_WORDS]
+            if "\0" not in bare:
+                rest = [clause.text[a:b]]
+            left += rest
+            named = sum(start < b and a < end for start, end in labels)
+            if not rest and len(DUTY_WORDS.findall(clause.text[a:b])) > named:
+                many.append(clause.text[a:b])
         if left:
             out.open.append({"lease": url, "clause": number, "text": clause.text, "open": left})
+        if many:
+            out.look.append({"lease": url, "clause": number, "sentences": many})

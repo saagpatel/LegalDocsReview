@@ -2,8 +2,9 @@
 
     uv run python -m tests.odd_labels --count 2000 --seed 1
 
-Each pile knows which lines are honest, and how many leases really make each demand. A demand can be worded in two
-ways under two labels; sometimes the line that says so is left out, and then the count has to say it is not final.
+Each pile knows which lines are honest, and how many leases really make each demand. Some demands are worded in two
+ways, under two labels. Then the pairs that the count asks about are answered truly until it calls itself final, and
+only that final count is compared with the truth. With `--far` the two wordings share hardly any words.
 """
 
 import argparse
@@ -11,17 +12,22 @@ import json
 import random
 from collections import Counter
 
-from lease_pile.count import count
-from lease_pile.labels import Labels, read
+from lease_pile.count import contradictions, count
+from lease_pile.labels import read
 from lease_pile.store import Pile
 
 THINGS = "keys lamps carpets windows ladders bicycles curtains invoices samples plants posters boxes cables chairs desks heaters fans mirrors carts bells".split()
 DEEDS = "clean count hide paint polish lend return repair remove measure photograph weigh insure store lock".split()
+OTHER_WORDS = dict(zip(THINGS + DEEDS, (
+    "openers lights rugs panes steps cycles drapes bills specimens greenery placards crates wires seats tables radiators blowers looking-glasses trolleys chimes"
+    " scrub tally conceal coat shine loan bring-back fix take-away gauge picture heave cover keep secure").split(), strict=True))  # fmt: skip
 WAYS = ("altered word", "other lease", "other clause", "cut word", "made-up limit", "made-up trigger", "unknown who", "field missing", "field added", "no JSON",
-        "refused lease", "empty quote", "two words", "odd too large", "unknown keys")  # fmt: skip
+        "refused lease", "empty quote", "two words", "odd too large", "unknown keys", "two sentences", "half a sign")  # fmt: skip
 
 
 def _sentence(verb: str, thing: str, wording: int, days: int) -> str:
+    if wording == 2:
+        return f"If Landlord asks, the {OTHER_WORDS[thing]} are up to Tenant to {OTHER_WORDS[verb]} within {days} days."
     if wording:
         return f"If Landlord asks, the {thing} are something that Tenant has to {verb} within {days} days."
     return f"If Landlord asks, Tenant shall {verb} all {thing} within {days} days."
@@ -30,7 +36,7 @@ def _sentence(verb: str, thing: str, wording: int, days: int) -> str:
 class MadeUp:
     """One pile, its lines, and the truth."""
 
-    def __init__(self, seed: int) -> None:
+    def __init__(self, seed: int, far: bool = False) -> None:
         dice = self.dice = random.Random(f"labels {seed}")
         self.pile = Pile(":memory:")
         self.lines: list[str] = []
@@ -52,10 +58,10 @@ class MadeUp:
                 start, body = len(text) + 1, f"{number}. Terms."
                 for what in chosen[2 * number - 2 : 2 * number]:
                     verb, thing = what.split()
-                    wording, days = dice.randint(0, 1) if what in two else 0, dice.randint(3, 90)
+                    wording, days = dice.choice((0, 2 if far else 1)) if what in two else 0, dice.randint(3, 90)
                     quote = _sentence(verb, thing, wording, days)
                     body += f" {quote}"
-                    key = f"{verb} all {thing}" if wording == 0 else f"{verb} the {thing} when asked"
+                    key = (f"{verb} all {thing}", f"{verb} the {thing} when asked", f"{OTHER_WORDS[verb]} the {OTHER_WORDS[thing]}")[wording]
                     label = {"lease": f"https://example.test/{lease}", "clause": str(number), "quote": quote, "who": "tenant", "duty": "must", "what": key,
                              "limit": f"{days} days", "trigger": "If Landlord asks"}  # fmt: skip
                     if status == "kept":
@@ -74,15 +80,6 @@ class MadeUp:
             self._say(label)
             if dice.random() < 0.15:
                 self._spoil(dict(label), labels)
-        keys: dict[str, list[str]] = {}
-        for key, what in self.names.items():
-            keys.setdefault(what, []).append(key)
-        self.left_out = False
-        for one in [both for both in keys.values() if len(both) == 2]:
-            if dice.random() < 0.8:
-                self._say({"same": one})
-            else:
-                self.left_out = True
 
     def _say(self, line: dict[str, object] | str, wrong: str = "") -> None:
         self.lines.append(line if isinstance(line, str) else json.dumps(line))
@@ -113,6 +110,12 @@ class MadeUp:
             label["quote"] = self.dice.choice(("", " "))
         elif way == "two words":
             label.update(quote="Tenant shall" if "Tenant shall" in quote else "Tenant has", limit="", trigger="")
+        elif way == "two sentences":
+            lease, number = int(label["lease"].rsplit("/", 1)[1]), label["clause"]
+            text = self.pile.db.execute("SELECT text FROM clauses WHERE lease = ? AND number = ?", (lease, number)).fetchone()[0]
+            label.update(quote=text.split("Terms. ")[1], limit="", trigger="")
+        elif way == "half a sign":
+            label["what"] += " \ud800"
         elif way == "odd too large":
             label["odd"] = 11
         elif way == "unknown keys":
@@ -126,43 +129,49 @@ class MadeUp:
         self._say(label, way)
 
 
-def mark(one: MadeUp) -> tuple[list[str], str]:
-    """Which wrong lines were believed, and whether the counts are right, called not final, or wrong in silence."""
-    labels: Labels = read(one.lines, one.pile)
-    refused = {at for at, _ in labels.refused}
-    slips = [way for at, way in one.wrong.items() if at not in refused]
-    slips += ["honest line refused" for _ in refused - set(one.wrong)]
-    groups = count(labels, one.pile.count("kept"))
+def slips(one: MadeUp) -> list[str]:
+    """Which wrong lines were believed, and honest ones that were not."""
+    refused = {at for at, _ in read(one.lines, one.pile).refused}
+    return [way for at, way in one.wrong.items() if at not in refused] + ["honest line refused" for _ in refused - set(one.wrong)]
+
+
+def final(one: MadeUp) -> str:
+    """Drops the wrong lines, answers what the count asks until it is final, and compares it with the truth."""
+    lines = [line for at, line in enumerate(one.lines, 1) if at not in one.wrong]
     total = one.pile.count("kept")
-    wrong = silent = False
-    for group in groups:
-        real = one.truth[one.names[group.keys[0]]]
-        expected = "single" if len(real) == 1 else "common" if len(real) / total >= 0.2 else "rare"
-        if group.leases != real or group.mark != expected:
-            wrong = True
-            silent |= not group.compare and group.mark != "common"
-    if len(groups) != len(one.truth) and not one.left_out:
-        return slips, "wrong without notice"
-    return slips, "wrong without notice" if silent else "wrong and said so" if wrong else "right"
+    for _ in range(30):
+        labels = read(lines, one.pile)
+        groups = count(labels, total)
+        pairs = {(min(group.keys[0], other), max(group.keys[0], other)) for group in groups for other in group.compare}
+        if labels.refused or labels.open or contradictions(groups, labels):
+            return "never final"
+        if not pairs:
+            break
+        lines += [json.dumps({"same" if one.names[a] == one.names[b] else "different": [a, b]}) for a, b in sorted(pairs)]
+    else:
+        return "never final"
+    found = sorted((sorted(group.leases), group.mark) for group in groups)
+    marks = {what: "single" if len(real) == 1 else "common" if len(real) / total >= 0.2 else "rare" for what, real in one.truth.items()}
+    return "final and right" if found == sorted((sorted(real), marks[what]) for what, real in one.truth.items()) else "final and WRONG"
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--count", type=int, default=2000)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--far", action="store_true")
     options = parser.parse_args()
     planted: Counter[str] = Counter()
-    slips: Counter[str] = Counter()
+    believed: Counter[str] = Counter()
     marks: Counter[str] = Counter()
     for seed in range(options.seed * 1_000_000, options.seed * 1_000_000 + options.count):
-        one = MadeUp(seed)
+        one = MadeUp(seed, options.far)
         planted.update(one.wrong.values())
-        believed, verdict = mark(one)
-        slips.update(believed)
-        marks[verdict] += 1
-    print(f"seed {options.seed}, {options.count} piles, {planted.total()} wrong lines, {slips.total()} read wrongly {dict(slips) or ''}")
+        believed.update(slips(one))
+        marks[final(one)] += 1
+    print(f"seed {options.seed}, {options.count} piles, {planted.total()} wrong lines, {believed.total()} read wrongly {dict(believed) or ''}")
     for verdict, number in sorted(marks.items()):
-        print(f"{number:6}  counts {verdict}")
+        print(f"{number:6}  {verdict}")
 
 
 if __name__ == "__main__":

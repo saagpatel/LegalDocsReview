@@ -84,21 +84,28 @@ line is one label in a fixed form:
 - `odd`, from 0 to 10, says how surprising the demand is. It can be left out.
 - A sentence that only defines or repeats something gets the words "no demand" as its `what`.
 
-A label is refused when its quote is not word for word in that clause, when its limit or trigger is
-not in the quote, or when it has another form. The command names each refused line.
+A label is refused when its quote is not word for word in that clause or runs over more than one
+sentence, when its limit or trigger is not in the quote, or when it has another form. The command
+names each refused line.
 
 Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
-that) or **single** (one lease). The result is `data/rarity.json`. Two more files say what is
-still to be done:
+that) or **single** (one lease). With ten leases or fewer nothing can be rare. The result is
+`data/rarity.json`. Three more files say what is still to be done or looked at:
 
-- `to-label.jsonl`: clauses with sentences that no label covers.
-- `to-compare.jsonl`: a rare or single demand and one of its five nearest neighbors by shared words.
-  The same demand under two labels would count as two rare ones. So each pair needs a line in
-  `labels.jsonl`, `{"same": ["tenant must: ...", "tenant must: ..."]}` or the same with `different`.
+- `to-label.jsonl`: clauses with words that no label quotes. Rests of up to three words are left out.
+- `to-compare.jsonl`: a demand and one of its five nearest neighbors by shared words. The same
+  demand under two labels would count as two. So each pair needs a line in `labels.jsonl`,
+  `{"same": ["tenant must: ...", "tenant must: ..."]}` or the same with `different`.
+- `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels. Perhaps a second
+  demand in them was not named. This is a hint and does not keep the counts from being final.
 
-The command ends with 0 when nothing is left to do, else with 1, and then the counts are not
-final. It cannot tell whether a label describes its quote well, and it can miss two demands that
-are the same and share hardly any words.
+The command ends with 0 when the first two are empty and no line is refused, else with 1. What it
+cannot see, even then:
+
+- whether a label describes its quote well, or says "no demand" of a sentence that has one;
+- two different demands under one label: they are counted as one, without any sign;
+- one demand in two labels and quite different words: no neighbor, so nobody is asked, and it counts
+  as two. When this was tried on purpose, most of the final counts were wrong.
 
 ## Tests
 

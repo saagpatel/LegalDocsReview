@@ -1,7 +1,8 @@
 """Counts how many leases make each demand: common, rare, or single.
 
-A demand that is worded in two ways, under two labels, would be counted as two rare ones. So a rare or single
-demand only counts as checked once somebody has said of its nearest neighbors that they are different.
+A demand that is worded in two ways, under two labels, would be counted as two. So a demand only counts as checked
+once somebody has said of its nearest neighbors that they are different. The other way around nothing helps: two
+demands that were given the same label are one here.
 """
 
 import math
@@ -95,8 +96,7 @@ def count(labels: Labels, total: int) -> list[Group]:
     near = nearest(groups)
     for at, group in enumerate(groups):
         group.mark = rarity(len(group.leases), total)
-        if group.mark != "common":
-            group.compare = [groups[other].keys[0] for other in near[at] if not told_apart(group, groups[other], labels)]
+        group.compare = [groups[other].keys[0] for other in near[at] if not told_apart(group, groups[other], labels)]
     return groups
 
 

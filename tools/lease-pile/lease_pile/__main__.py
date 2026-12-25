@@ -74,6 +74,9 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     """Reads the labels, counts, and writes what is known and what is still to do. True when nothing is left to do."""
     if not (folder / "pile.sqlite").exists():
         raise ValueError(f"there is no pile in {folder}. Store some leases first")
+    for name in ("rarity.json", "to-label.jsonl", "to-compare.jsonl", "to-check.jsonl"):
+        # An old file would pass for the one of this run if this run fails.
+        (folder / name).unlink(missing_ok=True)
     pile = Pile(folder / "pile.sqlite")
     typed = folder / "labels.jsonl"
     # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
@@ -85,6 +88,7 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     against = contradictions(groups, found)
     done = bool(groups) and not (found.refused or found.open or pairs or against)
     (folder / "to-label.jsonl").write_text(_lines(found.open), encoding="utf-8")
+    (folder / "to-check.jsonl").write_text(_lines(found.look), encoding="utf-8")
     (folder / "to-compare.jsonl").write_text(
         _lines([{"one": a, "one says": quotes[a], "other": b, "other says": quotes[b]} for a, b in sorted(pairs)]), encoding="utf-8"
     )
@@ -100,11 +104,17 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
         print(f"refused   line {at} of labels.jsonl: {reason}")
     for a, b in against:
         print(f"refused   called both the same and different: {a!r} and {b!r}")
+    if total <= 10:
+        print("With ten leases or fewer nothing can be rare: two leases are already a fifth.")
+    silent = sum(demand.what == reading.NO_DEMAND for demand in found.demands)
+    print(f"{silent} sentences were labelled as no demand. Nobody has checked that.")
+    if found.look:
+        print(f"{len(found.look)} clauses have sentences with more words of duty than labels, perhaps a demand nobody named: see to-check.jsonl")
     if found.open:
-        print(f"{len(found.open)} clauses have sentences without a label: see to-label.jsonl")
+        print(f"{len(found.open)} clauses have words that no label quotes: see to-label.jsonl")
     if pairs:
         print(f"{len(pairs)} pairs of demands are still to be compared: see to-compare.jsonl")
-    print("Nothing is left to do." if done else "These counts are not final.")
+    print("Nothing is left to do that this program can see. One demand in quite different words can still count as two." if done else "These counts are not final.")
     return found, groups, done
 
 

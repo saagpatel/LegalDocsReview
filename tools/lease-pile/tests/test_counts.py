@@ -3,13 +3,12 @@ import io
 import json
 import tempfile
 import unittest
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from lease_pile import __main__ as tool
 from lease_pile.count import Group, contradictions, count, rarity, told_apart
-from lease_pile.labels import Labels, read, sentences
+from lease_pile.labels import Demand, Labels, read, sentences
 from lease_pile.store import Pile
 from tests import odd_labels
 
@@ -22,7 +21,7 @@ def pile(path: Path | str = ":memory:", leases: int = 2) -> Pile:
     """Leases with two clauses each. The piano is only in the first."""
     made = Pile(path)
     for lease in range(1, leases + 1):
-        one, two = f"1. Rent. {RENT} {WORDS}", f"2. Use. {PIANO if lease == 1 else RENT}\nThe end."
+        one, two = f"1. Rent. {RENT} {WORDS}", f"2. Use. {PIANO if lease == 1 else RENT}\nReserved."
         text = f"LEASE\n{one}\n{two}"
         with made.db:
             made.db.execute("INSERT INTO leases VALUES (?, ?, 'lease', ?, 'kept', '')", (lease, f"https://example.test/{lease}", text))
@@ -79,7 +78,7 @@ class Reading(unittest.TestCase):
             ({**good, "note": "x"}, "has the fields"), ({k: v for k, v in good.items() if k != "limit"}, "has the fields"), ({**good, "who": "Tenant"}, "who is one of"),
             ({**good, "duty": "shall"}, "duty is one of"), ({**good, "limit": None}, "is text"), ({**good, "odd": 11}, "odd is"), ({**good, "odd": True}, "odd is"),
             ({**good, "what": "rent"}, "2 to 14 words"), ({**good, "what": "pay " * 15}, "2 to 14 words"), ({**good, "lease": "https://example.test/3"}, "no counted lease"),
-            ({**good, "clause": "3"}, "no counted lease"), ("[1]", "not a JSON object"), ("{", "Expecting"), ("[" * 100_000, ""), ({"same": ["a", "a"]}, "keys of two"),
+            ({**good, "clause": "3"}, "no counted lease"), ("[1]", "not a JSON object"), ("{", "Expecting"), ("[" * 100_000, ""), ({"same": ["a", "a"]}, "keys of two"), ({**good, "what": "pay \ud800"}, "surrogates"),
             ({"same": ["a", "b"], "different": ["a", "b"]}, "keys of two"), ({"same": ["tenant must: a b", "x"]}, "no label has"),
         ):  # fmt: skip
             self.assertIn(reason, self.reason(row), row)
@@ -97,9 +96,30 @@ class Reading(unittest.TestCase):
         self.assertEqual([(row["clause"], row["open"]) for row in found.open], [("1", [WORDS]), ("2", [PIANO])])
         self.assertEqual(len(read(lines([*ALL[:5], label(1, 2, "play the lobby piano")]), pile()).open), 1, "a scrap covers no sentence")
 
+    def test_one_label_cannot_silence_a_clause(self) -> None:
+        for text in (f"{RENT} {PIANO} Tenant shall feed the goldfish.", f"{RENT.upper()} {PIANO.upper()}", f"{RENT} Dogs are forbidden.", f"{RENT[:-1]}; and to play the piano daily"):
+            made = pile()
+            made.db.execute("UPDATE clauses SET text = ? WHERE lease = 1 AND number = '1'", (f"1. Rent. {text}",))
+            self.assertIn("more than one sentence", read([json.dumps(label(1, 1, text))], made).refused[0][1], text)
+            self.assertIn("more than one sentence", read([json.dumps(label(1, 1, text, "no demand"))], made).refused[0][1], text)
+            first = text[: text.index("." if "; and" not in text else ";") + 1]
+            self.assertEqual(len(read([json.dumps(label(1, 1, first))], made).open[0]["open"]), 2 if "goldfish" in text else 1, text)
+
+    def test_the_rest_of_a_sentence_stays_open(self) -> None:
+        made = pile()
+        long = "Tenant shall pay the rent for the whole year in advance and shall play the piano each noon."
+        made.db.execute("UPDATE clauses SET text = ? WHERE lease = 1 AND number = '1'", (f"1. Rent. {long} {long}",))
+        first = [row["open"] for row in read([json.dumps(label(1, 1, long[:59]))], made).open if row["clause"] == "1"][0]
+        self.assertEqual(first, [long[59:].strip()] * 2)
+        whole = read([json.dumps(label(1, 1, long))], made)
+        self.assertEqual(([row["clause"] for row in whole.open if row["lease"].endswith("1")], whole.look[0]["sentences"]), (["2"], [long, long]))
+        self.assertEqual(read(lines([label(1, 1, long), label(1, 1, long, "play the piano")]), made).look, [])
+
     def test_sentences(self) -> None:
-        text = "7.1 Use. Sample Co. Inc. shall pay $1,000.50 to Suite No. 4. It may (if asked) stop here; Nothing else.\n(a) One and two;"
-        self.assertEqual([text[a:b] for a, b in sentences(text)], ["Sample Co. Inc. shall pay $1,000.50 to Suite No. 4.", "It may (if asked) stop here;", "(a) One and two;"])
+        text = "7.1 Permitted Use. Sample Co. Inc. shall pay $1,000.50 to Suite No. 4. It may (if asked) stop here; Nothing else.\n(a) One and two; DOGS ARE FORBIDDEN. No cats."
+        self.assertEqual([text[a:b] for a, b in sentences(text, "Permitted Use")], [
+            "Sample Co.", "Inc. shall pay $1,000.50 to Suite No. 4.", "It may (if asked) stop here;", "Nothing else.", "(a) One and two;", "DOGS ARE FORBIDDEN.", "No cats.",
+        ])  # fmt: skip
 
 
 class Counting(unittest.TestCase):
@@ -115,6 +135,14 @@ class Counting(unittest.TestCase):
     def test_a_lease_counts_once_and_what_demands_nothing_not_at_all(self) -> None:
         groups, _ = self.groups()
         self.assertEqual([(g.mark, g.leases) for g in groups], [("common", {1, 2}), ("single", {1})])
+
+    def test_two_common_demands_are_compared_too(self) -> None:
+        demands = [Demand(at, "1", 0, RENT, "tenant", "must", f"pay rent {'monthly' if at % 2 else 'by the month'}", "", "") for at in range(10)]
+        self.assertEqual([(group.mark, len(group.compare)) for group in count(Labels(demands), 10)], [("common", 1)] * 2)
+
+    def test_five_neighbors_are_asked_about(self) -> None:
+        demands = [Demand(at, "1", 0, RENT, "tenant", "must", f"pay rent way{'abcdefgh'[at]}", "", "") for at in range(8)]
+        self.assertEqual({len(group.compare) for group in count(Labels(demands), 100)}, {5})
 
     def test_two_labels_for_one_demand(self) -> None:
         other = label(2, 1, RENT[:-1], "pay rent on time")
@@ -133,20 +161,16 @@ class Counting(unittest.TestCase):
         self.assertEqual(contradictions(groups, found), [(b, a)])
 
     def test_the_odd_piles(self) -> None:
-        slips: Counter[str] = Counter()
-        marks: Counter[str] = Counter()
-        for seed in range(150):
-            believed, verdict = odd_labels.mark(odd_labels.MadeUp(seed))
-            slips.update(believed)
-            marks[verdict] += 1
-        self.assertEqual((slips, marks["wrong without notice"]), (Counter(), 0))
-        self.assertGreater(marks["right"], 50)
+        for seed in range(60):
+            one = odd_labels.MadeUp(seed)
+            self.assertEqual((odd_labels.slips(one), odd_labels.final(one)), ([], "final and right"), seed)
 
 
 class Command(unittest.TestCase):
     def test_from_nothing_to_final_counts(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
+            (folder / "labels.jsonl").write_bytes(b"\xff")
             with self.assertRaisesRegex(ValueError, "no pile"):
                 tool.tally(folder)
             pile(folder / "pile.sqlite").db.close()
@@ -163,6 +187,12 @@ class Command(unittest.TestCase):
                 self.assertEqual(len((folder / "to-compare.jsonl").read_text().splitlines()), to_compare)
                 self.assertEqual(json.loads((folder / "rarity.json").read_text())["complete"], done)
                 self.assertIn("Nothing is left" if done else "not final", said.getvalue())
+            self.assertIn("nothing can be rare", said.getvalue())
+            self.assertIn("2 sentences were labelled as no demand", said.getvalue())
+            (folder / "labels.jsonl").write_bytes(b"\xff")
+            with self.assertRaises(ValueError):
+                tool.tally(folder)
+            self.assertFalse((folder / "rarity.json").exists(), "counts of an earlier run would pass for this one")
 
 
 if __name__ == "__main__":
