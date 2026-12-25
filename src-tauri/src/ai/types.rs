@@ -91,7 +91,8 @@ impl Coverage {
         }
         let mut line = if self.complete && self.empty_pages.is_empty() {
             let n = self.page_count;
-            format!("Read all {n} {}", if n == 1 { "page" } else { "pages" })
+            let what = if self.thin_pages.is_empty() { "Read all" } else { "Went through all" };
+            format!("{what} {n} {}", if n == 1 { "page" } else { "pages" })
         } else {
             format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
         };
