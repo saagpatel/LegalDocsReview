@@ -9,18 +9,23 @@
 //! connection is held from the look at a row until its file is in place, or gone.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 
 use super::{compute_file_hash, get_file_size};
 use crate::db::documents::{self, CreateDocument, Document};
-use crate::db::Database;
+use crate::db::{settings, Database};
 use crate::error::{AppError, AppResult};
 use crate::private_file;
 
 const UNFINISHED: &str = "part";
+
+/// A small file in the documents folder with a number that the database knows too, so that the app can
+/// tell its folder from an empty one that stands in its place while a disk is away.
+const MARK: &str = ".legaldocs-folder";
+const MARK_SETTING: &str = "documents_folder";
 
 pub fn unfinished_name(id: &str) -> String {
     format!("{id}.{UNFINISHED}")
@@ -33,7 +38,9 @@ fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
 /// Copies a file into the app's folder and adds it as a document.
 pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: String) -> AppResult<Document> {
     let id = uuid::Uuid::new_v4().to_string();
+    let is_new = is_gone(docs_dir);
     fs::create_dir_all(docs_dir)?;
+    know_folder(&db.conn.lock().expect("db lock poisoned"), docs_dir, is_new);
     let aside = copy_aside(source, docs_dir, &id)?;
     let added = add(db, &id, source, &aside, docs_dir, contract_type);
     if added.is_err() {
@@ -72,21 +79,61 @@ fn add(db: &Database, id: &str, source: &Path, aside: &Path, docs_dir: &Path, co
         contract_type,
     };
     let conn = db.conn.lock().expect("db lock poisoned");
-    let doc = documents::insert_as(&conn, id, &new)?;
-    if let Err(e) = put_in_place(aside, &stored) {
+    documents::insert_as(&conn, id, &new)?;
+    if let Err(e) = put_in_place(&conn, id, aside, stored) {
         documents::delete(&conn, id)?;
-        return Err(e.into());
+        return Err(e);
     }
-    Ok(doc)
+    documents::get_by_id(&conn, id)
 }
 
-/// Gives a copy its name. The name is taken with an empty file first, which fails when something is
-/// there already, so the rename can only replace that empty file.
-fn put_in_place(aside: &Path, stored: &Path) -> io::Result<()> {
-    private_file::create_new(stored)?;
-    fs::rename(aside, stored).inspect_err(|_| {
-        let _ = fs::remove_file(stored);
-    })
+/// Gives a copy its name. If something else has it, the document goes elsewhere: the row says so first,
+/// so that the app can stop at any point.
+fn put_in_place(conn: &Connection, id: &str, copy: &Path, mut stored: PathBuf) -> AppResult<()> {
+    let folder = stored.parent().unwrap_or(Path::new("")).to_path_buf();
+    loop {
+        documents::move_stored(conn, id, &stored.to_string_lossy())?;
+        match rename_new(copy, &stored) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                stored = stored_path(&folder, &uuid::Uuid::new_v4().to_string());
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
+/// Renames a file, but never over something that is there, whatever it is and whenever it came.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c_path = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+        let (old, new) = (c_path(from)?, c_path(to)?);
+        // SAFETY: both paths end in a zero byte and live through the call, which only reads them.
+        #[cfg(target_os = "macos")]
+        let failed = unsafe { libc::renamex_np(old.as_ptr(), new.as_ptr(), libc::RENAME_EXCL) };
+        // SAFETY: as above.
+        #[cfg(target_os = "linux")]
+        let failed = unsafe {
+            libc::renameat2(libc::AT_FDCWD, old.as_ptr(), libc::AT_FDCWD, new.as_ptr(), libc::RENAME_NOREPLACE)
+        };
+        if failed == 0 {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        // Some drives cannot do this.
+        if !matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)) {
+            return Err(e);
+        }
+    }
+    link_new(from, to)
+}
+
+/// The same in two steps. A second name for a file is only given when the name is free. If the app
+/// stops in between, both names lead to the finished copy, and the next start takes the first away.
+fn link_new(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)
 }
 
 /// Deletes a document and its stored file. Earlier versions kept one file for a contract that was
@@ -100,8 +147,16 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     });
     // A document without a stored file has nothing to remove. For any other, a file that cannot be
     // looked at stops the delete, or it would come back with its disk.
-    if !shared && !stored.as_os_str().is_empty() && !is_gone(&stored) {
-        remove_file(&stored)?;
+    if !shared && !stored.as_os_str().is_empty() {
+        if !is_gone(&stored) {
+            remove_file(&stored)?;
+        } else if !is_known(conn, &stored) {
+            return Err(AppError::Validation(format!(
+                "The document was kept. Its file is not there, and the app cannot tell whether this is its folder. \
+                 If it is on a disk, please connect it: {}",
+                stored.display()
+            )));
+        }
     }
     let tx = conn.unchecked_transaction()?;
     documents::delete(&tx, id)?;
@@ -113,6 +168,50 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
 pub fn is_gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err_and(|e| e.kind() == ErrorKind::NotFound)
         && path.parent().is_some_and(|folder| fs::metadata(folder).is_ok() || is_gone(folder))
+}
+
+/// True when a missing file is really missing: its folder is the one the app knows, or there is none.
+pub fn is_known(conn: &Connection, missing: &Path) -> bool {
+    let Some(folder) = missing.parent() else { return false };
+    let mark = fs::read_to_string(folder.join(MARK)).ok();
+    is_gone(folder) || (mark.is_some() && mark == settings::get(conn, MARK_SETTING).ok().flatten())
+}
+
+/// Puts the mark into the documents folder. A folder is only taken for the app's own when the app just
+/// made it, when the list is empty, or when a file from before there were marks is still in it. An
+/// empty folder in place of a disk that is away gets no mark.
+fn know_folder(conn: &Connection, docs_dir: &Path, is_new: bool) {
+    let mark = || -> AppResult<()> {
+        let known = settings::get(conn, MARK_SETTING)?;
+        if !is_new && (known.is_some() || !docs_dir.is_dir() || !has_an_old_file(conn, docs_dir)?) {
+            return Ok(());
+        }
+        let path = docs_dir.join(MARK);
+        let number = match private_file::create_new(&path) {
+            Ok(mut file) => {
+                let number = known.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+                file.write_all(number.as_bytes())?;
+                number
+            }
+            // The database is newer than the folder.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => fs::read_to_string(&path)?,
+            Err(e) => return Err(e.into()),
+        };
+        settings::set(conn, MARK_SETTING, &number)
+    };
+    if let Err(e) = mark() {
+        log::warn!("the documents folder got no mark: {e}");
+    }
+}
+
+/// Files that this version stored do not count: they can have come into the wrong folder.
+fn has_an_old_file(conn: &Connection, docs_dir: &Path) -> AppResult<bool> {
+    let docs = documents::list_all(conn)?;
+    Ok(docs.is_empty() || docs.iter().any(|doc| {
+        let name = Path::new(&doc.stored_path).file_name().unwrap_or_default();
+        let is_old = Path::new(name).file_stem().and_then(|s| s.to_str()).is_none_or(|s| uuid::Uuid::parse_str(s).is_err());
+        is_old && !name.is_empty() && docs_dir.join(name).is_file()
+    }))
 }
 
 /// Removes a stored file. If that is refused, Finder's lock may be on it, because earlier versions
@@ -149,6 +248,7 @@ fn take_lock_off(_stored: &Path) {}
 /// Tidies what an upload left behind when the app stopped. Called once, at the start.
 pub fn finish_uploads(db: &Database, docs_dir: &Path) {
     let conn = db.conn.lock().expect("db lock poisoned");
+    know_folder(&conn, docs_dir, false);
     let Ok(entries) = fs::read_dir(docs_dir) else { return };
     for path in entries.flatten().map(|entry| entry.path()) {
         let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue };
@@ -179,22 +279,27 @@ fn finish_upload(conn: &Connection, id: &str, copy: &Path, docs_dir: &Path) -> A
         Err(AppError::NotFound(_)) => return Ok(fs::remove_file(copy)?),
         doc => doc?,
     };
-    let name = Path::new(&doc.stored_path).file_name().unwrap_or_default();
-    let mut stored = docs_dir.join(name);
-    if !is_free(&stored)? {
-        // Something else has the name. It is not the document's, so the document goes elsewhere.
-        stored = stored_path(docs_dir, &uuid::Uuid::new_v4().to_string());
+    let stored = docs_dir.join(Path::new(&doc.stored_path).file_name().unwrap_or_default());
+    // The finished file is there already, so what is left beside it is not needed.
+    if is_copy_of(&stored, &doc)? {
+        documents::move_stored(conn, id, &stored.to_string_lossy())?;
+        return Ok(fs::remove_file(copy)?);
     }
-    documents::move_stored(conn, id, &stored.to_string_lossy())?;
-    Ok(fs::rename(copy, &stored)?)
+    if !is_copy_of(copy, &doc)? {
+        return Err(AppError::Validation(format!(
+            "This is not the contract that was uploaded, so nothing was changed. Please move it away: {}",
+            copy.display()
+        )));
+    }
+    put_in_place(conn, id, copy, stored)
 }
 
-/// Nothing is there, or only the empty file that `put_in_place` takes a name with.
-fn is_free(stored: &Path) -> io::Result<bool> {
-    match fs::symlink_metadata(stored) {
-        Ok(meta) => Ok(meta.is_file() && meta.len() == 0),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
-        Err(e) => Err(e),
+/// True for a file with the size and the hash that were recorded at the upload.
+fn is_copy_of(path: &Path, doc: &Document) -> AppResult<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() as i64 == doc.file_size => Ok(compute_file_hash(path)? == doc.file_hash),
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(false),
     }
 }
 
@@ -229,8 +334,13 @@ mod tests {
         fn files(&self) -> Vec<String> {
             let name = |e: io::Result<fs::DirEntry>| e.unwrap().file_name().into_string().unwrap();
             let mut names: Vec<_> = fs::read_dir(&self.docs).unwrap().map(name).collect();
+            names.retain(|name| name != MARK);
             names.sort();
             names
+        }
+
+        fn row(&self, id: &str) -> Document {
+            documents::get_by_id(&self.db.conn.lock().unwrap(), id).unwrap()
         }
 
         fn run(&self, sql: &str) {
@@ -289,10 +399,17 @@ mod tests {
         let app = app();
         fs::create_dir(&app.docs).unwrap();
         let aside = copy_aside(&app.source("new"), &app.docs, "x").unwrap();
-        let taken = app.docs.join("taken.pdf");
-        fs::write(&taken, "old").unwrap();
-        assert_eq!(put_in_place(&aside, &taken).unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(fs::read_to_string(&taken).unwrap(), "old");
+        let (taken, free) = (app.docs.join("taken.pdf"), app.docs.join("free.pdf"));
+        for old in ["old", ""] {
+            fs::write(&taken, old).unwrap();
+            for rename in [rename_new, link_new] {
+                assert_eq!(rename(&aside, &taken).unwrap_err().kind(), ErrorKind::AlreadyExists);
+                assert_eq!(fs::read_to_string(&taken).unwrap(), old);
+                rename(&aside, &free).unwrap();
+                assert!(!aside.exists());
+                rename(&free, &aside).unwrap();
+            }
+        }
         assert!(copy_aside(&app.source("newer"), &app.docs, "x").is_err());
         assert_eq!(fs::read_to_string(&aside).unwrap(), "new");
     }
@@ -356,14 +473,15 @@ mod tests {
     }
 
     #[test]
-    fn a_document_whose_file_cannot_get_its_name_is_not_added() {
+    fn an_upload_whose_name_is_taken_gets_another() {
         let app = app();
         fs::create_dir(&app.docs).unwrap();
         let aside = copy_aside(&app.source("new"), &app.docs, "x").unwrap();
-        fs::write(app.docs.join("x.pdf"), "old").unwrap();
-        assert!(add(&app.db, "x", Path::new("Lease.pdf"), &aside, &app.docs, "lease".into()).is_err());
-        assert!(documents::list_all(&app.db.conn.lock().unwrap()).unwrap().is_empty());
-        assert_eq!(fs::read_to_string(app.docs.join("x.pdf")).unwrap(), "old");
+        fs::write(app.docs.join("x.pdf"), "").unwrap();
+        let doc = add(&app.db, "x", Path::new("Lease.pdf"), &aside, &app.docs, "lease".into()).unwrap();
+        assert_eq!(text(&doc), "new");
+        delete(&app.db.conn.lock().unwrap(), "x").unwrap();
+        assert_eq!(app.files(), ["x.pdf"], "the empty file is not the app's");
     }
 
     #[test]
@@ -371,10 +489,11 @@ mod tests {
         let app = app();
         let docs = ["one", "two", "three"].map(|content| app.upload(content).unwrap());
         let part = |id: &str| app.docs.join(format!("{id}.part"));
-        // The app stopped after the row was saved: before the name was taken, and just after.
+        // The app stopped after the row was saved: before the file had its name, and when it had both.
         fs::rename(&docs[0].stored_path, part(&docs[0].id)).unwrap();
-        fs::rename(&docs[1].stored_path, part(&docs[1].id)).unwrap();
-        fs::write(&docs[1].stored_path, "").unwrap();
+        fs::hard_link(&docs[1].stored_path, part(&docs[1].id)).unwrap();
+        // Something damaged beside a finished file does not take its place.
+        fs::write(part(&docs[2].id), "thr").unwrap();
         // A copy without a row never became a document.
         let lost = part("6f0d1e6c-0f5e-4a39-9d43-0d2c3a6f7b11");
         fs::write(&lost, "half a con").unwrap();
@@ -390,14 +509,13 @@ mod tests {
     #[test]
     fn a_document_whose_name_was_taken_gets_its_file_under_another() {
         let app = app();
-        for foreign_is_a_folder in [false, true] {
+        for foreign_text in [Some("something else"), Some(""), None] {
             let doc = app.upload("a contract").unwrap();
             let foreign = PathBuf::from(&doc.stored_path);
             fs::rename(&foreign, app.docs.join(unfinished_name(&doc.id))).unwrap();
-            if foreign_is_a_folder {
-                fs::create_dir(&foreign).unwrap();
-            } else {
-                fs::write(&foreign, "something else").unwrap();
+            match foreign_text {
+                Some(text) => fs::write(&foreign, text).unwrap(),
+                None => fs::create_dir(&foreign).unwrap(),
             }
             finish_uploads(&app.db, &app.docs);
             let conn = app.db.conn.lock().unwrap();
@@ -405,9 +523,24 @@ mod tests {
             assert_eq!(text(&doc), "a contract");
             delete(&conn, &doc.id).unwrap();
             assert!(!Path::new(&doc.stored_path).exists());
-            assert!(foreign.is_dir() || fs::read_to_string(&foreign).unwrap() == "something else");
+            assert_eq!(fs::read_to_string(&foreign).ok().as_deref(), foreign_text);
+            assert!(foreign.exists());
         }
-        assert_eq!(app.files().len(), 2, "only what is not the app's: {:?}", app.files());
+        assert_eq!(app.files().len(), 3, "only what is not the app's: {:?}", app.files());
+    }
+
+    #[test]
+    fn a_damaged_copy_is_never_given_to_a_document() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let part = app.docs.join(unfinished_name(&doc.id));
+        fs::remove_file(&doc.stored_path).unwrap();
+        // The same size, but other bytes.
+        fs::write(&part, "a kontract").unwrap();
+        finish_uploads(&app.db, &app.docs);
+        assert!(settled(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+        assert_eq!(app.row(&doc.id).stored_path, doc.stored_path);
+        assert_eq!(app.files(), [unfinished_name(&doc.id)]);
     }
 
     #[test]
@@ -459,10 +592,59 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_folder_in_place_of_the_disk_is_not_taken_for_the_app_s_own() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let away = app.dir.path().join("unmounted");
+        fs::rename(&app.docs, &away).unwrap();
+        fs::create_dir(&app.docs).unwrap();
+        finish_uploads(&app.db, &app.docs);
+        // Not even when a new upload goes into it.
+        let other = app.upload("another").unwrap();
+        finish_uploads(&app.db, &app.docs);
+        let conn = app.db.conn.lock().unwrap();
+        assert!(delete(&conn, &doc.id).is_err());
+        assert!(documents::get_by_id(&conn, &doc.id).is_ok());
+        delete(&conn, &other.id).unwrap();
+
+        fs::remove_dir(&app.docs).unwrap();
+        fs::rename(&away, &app.docs).unwrap();
+        delete(&conn, &doc.id).unwrap();
+        assert!(app.files().is_empty());
+    }
+
+    #[test]
+    fn a_folder_of_an_earlier_version_is_known_by_a_file_in_it() {
+        let app = app();
+        fs::create_dir(&app.docs).unwrap();
+        let [there, missing] = ["3f_there.pdf", "3f_missing.pdf"].map(|name| {
+            let doc = app.upload(name).unwrap();
+            let old_name = app.docs.join(name);
+            fs::rename(&doc.stored_path, &old_name).unwrap();
+            let conn = app.db.conn.lock().unwrap();
+            documents::move_stored(&conn, &doc.id, &old_name.to_string_lossy()).unwrap();
+            documents::get_by_id(&conn, &doc.id).unwrap()
+        });
+        // As an earlier version left it: no mark. First with an empty folder, as if the disk were away.
+        app.run("DELETE FROM settings;");
+        fs::remove_file(app.docs.join(MARK)).unwrap();
+        fs::remove_file(&missing.stored_path).unwrap();
+        let aside = app.dir.path().join("aside");
+        fs::rename(&there.stored_path, &aside).unwrap();
+        finish_uploads(&app.db, &app.docs);
+        assert!(delete(&app.db.conn.lock().unwrap(), &missing.id).is_err());
+
+        fs::rename(&aside, &there.stored_path).unwrap();
+        finish_uploads(&app.db, &app.docs);
+        delete(&app.db.conn.lock().unwrap(), &missing.id).unwrap();
+        assert_eq!(text(&there), "3f_there.pdf");
+    }
+
+    #[test]
     fn a_document_whose_file_is_gone_can_be_deleted() {
         let app = app();
         // The file alone is gone, the whole old home is gone, or there never was a file.
-        for stored_path in [app.dir.path().join("a.pdf"), app.dir.path().join("old/home/a.pdf"), PathBuf::new()] {
+        for stored_path in [app.docs.join("a.pdf"), app.dir.path().join("old/home/a.pdf"), PathBuf::new()] {
             let doc = app.upload("a contract").unwrap();
             fs::remove_file(&doc.stored_path).unwrap();
             let conn = app.db.conn.lock().unwrap();
