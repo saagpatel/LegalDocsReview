@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  ClauseReview,
   Document,
+  PageRow,
   DocumentStats,
   Extraction,
   RiskAssessment,
@@ -30,6 +32,10 @@ export async function listDocuments(): Promise<Document[]> {
 
 export async function deleteDocument(documentId: string): Promise<void> {
   return invoke<void>("delete_document", { documentId });
+}
+
+export async function getDocumentPages(documentId: string): Promise<PageRow[]> {
+  return invoke<PageRow[]>("get_document_pages", { documentId });
 }
 
 export async function getDocumentStats(): Promise<DocumentStats> {
@@ -66,6 +72,16 @@ export async function getExtractions(
   documentId: string,
 ): Promise<Extraction[]> {
   return invoke<Extraction[]>("get_extractions", { documentId });
+}
+
+export async function getClauseReview(
+  documentId: string,
+  extractionId: string,
+): Promise<ClauseReview> {
+  return invoke<ClauseReview>("get_clause_review", {
+    documentId,
+    extractionId,
+  });
 }
 
 export async function getRiskAssessments(
