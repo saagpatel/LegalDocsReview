@@ -144,7 +144,7 @@ impl Leftover {
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 Some(format!("Its file was not found: {stored}. It may still be somewhere else, for example on a disk that is not connected or in a folder that was moved."))
             }
-            Err(e) => Some(format!("Its file could not be removed ({e}). It is still there, maybe locked in Finder: {stored}")),
+            Err(e) => Some(format!("Its file could not be removed ({e}). It may still be there, for example locked in Finder: {stored}")),
         }
     }
 }
