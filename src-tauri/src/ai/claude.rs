@@ -3,9 +3,12 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+use super::http::client_for;
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
+
+const API_URL: &str = "https://api.anthropic.com/v1/messages";
 
 pub struct ClaudeProvider {
     client: Client,
@@ -40,7 +43,7 @@ struct ClaudeContent {
 impl ClaudeProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: Client::new(),
+            client: client_for(API_URL),
             api_key,
             model: model.unwrap_or_else(|| "claude-sonnet-4-5-20250929".to_string()),
         }
@@ -59,7 +62,7 @@ impl ClaudeProvider {
 
         let response = self
             .client
-            .post("https://api.anthropic.com/v1/messages")
+            .post(API_URL)
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")

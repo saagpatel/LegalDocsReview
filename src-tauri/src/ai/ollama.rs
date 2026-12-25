@@ -1,10 +1,11 @@
 use async_trait::async_trait;
-use reqwest::Client;
+use reqwest::{header::LOCATION, Client};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use super::context;
+use super::http::client_for;
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -94,7 +95,7 @@ pub(crate) fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
 impl OllamaProvider {
     pub fn new(base_url: String, model: String) -> Self {
         Self {
-            client: Client::new(),
+            client: client_for(&base_url),
             base_url,
             model,
             limit: Mutex::new(None),
@@ -112,8 +113,16 @@ impl OllamaProvider {
             return Ok((true, true));
         }
         let url = format!("{}/api/version", self.base_url);
+        let reply = self.client.get(&url).send().await.ok();
+        // The client follows no redirect. Say so here, before any contract text is sent.
+        if let Some(r) = reply.as_ref().filter(|r| r.status().is_redirection()) {
+            let to = r.headers().get(LOCATION).and_then(|v| v.to_str().ok()).unwrap_or("another address");
+            return Err(AppError::AiProvider(format!(
+                "The Ollama address in Settings redirects to {to}. The app does not follow it, because the contract would go to an address you did not choose. If you want to use that server, put its address in Settings."
+            )));
+        }
         let version = async {
-            let body: serde_json::Value = self.client.get(&url).send().await.ok()?.json().await.ok()?;
+            let body: serde_json::Value = reply?.json().await.ok()?;
             body.get("version")?.as_str().map(|s| s.to_string())
         }
         .await;

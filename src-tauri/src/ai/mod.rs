@@ -1,4 +1,5 @@
 pub(crate) mod context;
+mod http;
 mod provider;
 mod types;
 pub(crate) mod prompts;
