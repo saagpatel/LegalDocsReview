@@ -4,13 +4,15 @@
 //! pages shares its last page with the next window. Where a window held a single page there is no
 //! shared page, so the next window starts with the tail of the page before it. If even that is
 //! impossible the edge is recorded in the coverage. There are at most [`MAX_WINDOWS`] windows, and
-//! the answers are merged. Coverage is the union of the pages of windows that came back as valid
-//! JSON, nothing more.
+//! the answers are merged. A window counts as read when it came back as valid JSON with at least one
+//! clause. Coverage is the union of the pages of those windows, and every edge between two read pages
+//! that none of them saw is recorded.
 
 use std::sync::Arc;
 
-use crate::ai::{AiProvider, ContractType, Coverage, ExtractedClause, ExtractionResponse};
+use crate::ai::{page_ranges, AiProvider, ContractType, Coverage, ExtractedClause, ExtractionResponse};
 use crate::error::{AppError, AppResult};
+use crate::quote_match::{Contract, Lookup, PageText};
 
 pub const MAX_WINDOWS: usize = 12;
 
@@ -175,8 +177,11 @@ fn same_clause(a: &ExtractedClause, b: &ExtractedClause) -> bool {
     x == y || x.contains(&y) || y.contains(&x)
 }
 
-/// Merge window answers: the same clause seen in two overlapping windows is kept once.
-pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> ExtractionResponse {
+/// Merge window answers: the same clause seen in two overlapping windows is kept once. A quote that
+/// stands in the contract wins over one that does not. Only between equals does the longer one win.
+pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType, pages: &[ReadPage]) -> ExtractionResponse {
+    let contract = Contract::new(pages.iter().map(|p| PageText { page: p.number, text: &p.text }).collect());
+    let worth = |c: &ExtractedClause| (matches!(contract.find(&c.text), Lookup::Found(_)), c.text.len());
     let mut date_notes: Vec<String> = Vec::new();
     let mut merged = ExtractionResponse {
         parties: Vec::new(),
@@ -199,7 +204,7 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
         for c in part.clauses {
             match merged.clauses.iter_mut().find(|m| same_clause(m, &c)) {
                 Some(existing) => {
-                    if c.text.len() > existing.text.len() {
+                    if worth(&c) > worth(existing) {
                         *existing = c;
                     }
                 }
@@ -235,7 +240,7 @@ fn contract_type_name(ct: &ContractType) -> String {
 }
 
 /// Read the whole contract through the provider, window by window.
-/// Fails only if no window returned a usable answer.
+/// Fails only if no window returned a clause.
 pub async fn read_contract(
     provider: &Arc<dyn AiProvider>,
     pages: &[ReadPage],
@@ -271,64 +276,72 @@ pub async fn read_contract(
     let tail_budget = budget.filter(|_| tail_ok);
     let windows = plan_windows(pages, budget, max_windows);
     let mut parts = Vec::new();
-    let mut ok_windows: Vec<bool> = Vec::new();
-    // Whether a clause over the edge before each window is seen whole (a shared page, or a tail
-    // that starts where a clause starts).
-    let mut edge_seen_whole: Vec<bool> = Vec::new();
-    let mut read: Vec<i32> = Vec::new();
+    // Windows whose answer names a clause. An answer without any does not show that the text was read.
+    let mut good: Vec<bool> = Vec::new();
+    // Whether the window carries a tail of the page before it that starts where a clause starts.
+    let mut carries_edge: Vec<bool> = Vec::new();
+    let mut silent: Vec<usize> = Vec::new();
     let mut last_error: Option<AppError> = None;
     for (i, w) in windows.iter().enumerate() {
         let shares_a_page = i > 0 && windows[i - 1].last >= w.first;
         let (text, whole) = if shares_a_page || i == 0 {
-            (window_text(pages, *w), true)
+            (window_text(pages, *w), false)
         } else {
             window_with_tail(pages, *w, tail_budget)
         };
-        edge_seen_whole.push(whole);
+        carries_edge.push(whole);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
-                parts.push(r);
-                ok_windows.push(true);
-                for p in &pages[w.first..=w.last] {
-                    if !read.contains(&(p.number as i32)) {
-                        read.push(p.number as i32);
-                    }
+                let named = r.clauses.iter().any(|c| !c.text.trim().is_empty());
+                good.push(named);
+                if !named {
+                    silent.extend(w.first..=w.last);
                 }
+                parts.push(r);
             }
             // The parts that were read before a stop are not kept.
             Err(e @ AppError::Stopped(_)) => return Err(e),
             Err(e) => {
-                ok_windows.push(false);
+                good.push(false);
                 last_error = Some(e);
             }
         }
     }
-    if parts.is_empty() {
+    if !good.contains(&true) {
         return Err(last_error.unwrap_or_else(|| {
-            AppError::AiProvider("The model did not read any part of the contract".to_string())
+            AppError::AiProvider(
+                "The model did not name a single clause, so the contract does not count as read. Try again or use another model.".to_string(),
+            )
         }));
     }
-    read.sort_unstable();
-
-    // An edge between two windows that share no page is covered only by a carried tail that starts
-    // where a clause starts, and only when both windows came back. Otherwise a clause over that
-    // edge may be cut in two.
-    let mut split_edges: Vec<i32> = Vec::new();
-    if paged {
-        for i in 1..windows.len() {
-            let shares_a_page = windows[i - 1].last >= windows[i].first;
-            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] && !edge_seen_whole[i] {
-                split_edges.push(pages[windows[i].first - 1].number as i32);
-            }
-        }
-    }
-
+    // The windows that answered, also those that named no clause.
     let windows_ok = parts.len() as i32;
-    let mut merged = merge(parts, contract_type);
-    let notes = merged.coverage.take().map(|c| c.notes).unwrap_or_default();
+    let good_windows = || windows.iter().zip(&carries_edge).zip(&good).filter(|(_, good)| **good).map(|(w, _)| w);
+    let was_read = |page: usize| good_windows().any(|(w, _)| (w.first..=w.last).contains(&page));
+    let read: Vec<i32> = (0..pages.len()).filter(|p| was_read(*p)).map(|p| pages[p].number as i32).collect();
+
+    // An edge is seen by a good window that holds the pages on both sides of it, or that carries the
+    // end of the page before it from where a clause starts. A clause over any other edge between two
+    // read pages may have been cut in two. An edge of an unread page is told by that page.
+    let edge_seen = |page: usize| {
+        good_windows().any(|(w, carries)| (w.first <= page && page < w.last) || (w.first == page + 1 && *carries))
+    };
+    let split_edges: Vec<i32> = (1..pages.len())
+        .map(|next| next - 1)
+        .filter(|page| was_read(*page) && was_read(page + 1) && !edge_seen(*page))
+        .map(|page| pages[page].number as i32)
+        .collect();
+    silent.retain(|page| !was_read(*page));
+    let silent: Vec<i32> = silent.iter().map(|page| pages[*page].number as i32).collect();
+
+    let mut merged = merge(parts, contract_type, all_pages);
+    let mut notes = merged.coverage.take().map(|c| c.notes).unwrap_or_default();
+    if paged && !silent.is_empty() {
+        notes.push(format!("The model named no clause on page {}, so that does not count as read", page_ranges(&silent)));
+    }
     let page_count = if paged { all_pages.len() as i32 } else { 0 };
     // Text without page numbers can never be shown to be the whole contract.
-    let complete = paged && read.len() == all_pages.len() && split_edges.is_empty();
+    let complete = paged && windows_ok as usize == windows.len() && read.len() == all_pages.len() && split_edges.is_empty();
     merged.coverage = Some(Coverage {
         page_count,
         read_pages: if paged { read } else { Vec::new() },
@@ -444,7 +457,7 @@ mod tests {
                 clause("governing_law", "The law of Exampleland governs."),
             ],
         );
-        let m = merge(vec![a, b], &ContractType::Lease);
+        let m = merge(vec![a, b], &ContractType::Lease, &[]);
         assert_eq!(m.clauses.len(), 2);
         assert_eq!(m.parties, vec!["Acme Ltd", "Bolt Inc"]);
         assert!(m.raw_json.is_empty());
@@ -454,7 +467,7 @@ mod tests {
     fn two_clauses_of_one_type_with_different_text_both_stay() {
         let a = part(&[], vec![clause("use_restrictions", "No pets.")]);
         let b = part(&[], vec![clause("use_restrictions", "No smoking indoors.")]);
-        assert_eq!(merge(vec![a, b], &ContractType::Lease).clauses.len(), 2);
+        assert_eq!(merge(vec![a, b], &ContractType::Lease, &[]).clauses.len(), 2);
     }
 
     // ---- reading with a fake provider ----
@@ -466,13 +479,19 @@ mod tests {
         budget: Option<usize>,
         /// Windows (0-based call numbers) that fail.
         fail: Vec<usize>,
+        /// Windows that answer without a clause.
+        silent: Vec<usize>,
         seen: Mutex<Vec<String>>,
         dates: Vec<Option<String>>,
     }
 
     impl Fake {
         fn new(budget: Option<usize>, fail: &[usize]) -> Arc<Fake> {
-            Arc::new(Fake { budget, fail: fail.to_vec(), seen: Mutex::new(vec![]), dates: vec![] })
+            Self::silent(budget, fail, &[])
+        }
+
+        fn silent(budget: Option<usize>, fail: &[usize], silent: &[usize]) -> Arc<Fake> {
+            Arc::new(Fake { budget, fail: fail.to_vec(), silent: silent.to_vec(), seen: Mutex::new(vec![]), dates: vec![] })
         }
     }
 
@@ -489,7 +508,8 @@ mod tests {
             if self.fail.contains(&n) {
                 return Err(AppError::AiProvider("window failed".into()));
             }
-            let mut r = part(&[], vec![]);
+            let clauses = if self.silent.contains(&n) { vec![] } else { vec![clause("other", "Lorem ipsum.")] };
+            let mut r = part(&[], clauses);
             r.effective_date = self.dates.get(n).cloned().flatten();
             Ok(r)
         }
@@ -531,6 +551,71 @@ mod tests {
         assert_eq!(c.read_pages, vec![1, 3]);
         assert!(!c.complete);
         assert!(c.line().starts_with("Read pages 1, 3 of 3"), "{}", c.line());
+    }
+
+    async fn coverage_of(pages: &[ReadPage], fake: Arc<Fake>) -> Coverage {
+        let p: Arc<dyn AiProvider> = fake;
+        read_contract(&p, pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_edge_that_only_a_failed_window_saw_is_told() {
+        // Two pages per window: (1, 2), (2, 3), (3, 4), (4, 5), (5, 6). The third one fails, and its
+        // neighbours have read both of its pages, but not what runs from page 3 into page 4.
+        let pages = lettered(&[900; 6]);
+        let c = coverage_of(&pages, Fake::new(Some(2000), &[2])).await;
+        assert_eq!((c.windows_total, c.windows_ok), (5, 4));
+        assert_eq!(c.read_pages, vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(c.split_edges, vec![3]);
+        assert!(!c.complete);
+        assert_eq!(c.line(), "Read pages 1-6 of 6. A clause running over the edge after page 3 may have been cut in two. Part of the reading failed. Run the analysis again.");
+        // With no failure every edge was seen.
+        let c = coverage_of(&pages, Fake::new(Some(2000), &[])).await;
+        assert!(c.complete && c.split_edges.is_empty(), "{c:?}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_window_of_one_shared_page_does_not_hide_the_edge_after_it() {
+        // Windows (1, 2), (2) and (3): page 3 is too big to share a window with page 2.
+        let pages = lettered(&[900, 900, 1800]);
+        let c = coverage_of(&pages, Fake::new(Some(2000), &[1])).await;
+        assert_eq!((c.windows_total, c.windows_ok), (3, 2));
+        assert_eq!(c.read_pages, vec![1, 2, 3]);
+        assert_eq!(c.split_edges, vec![2]);
+        assert!(!c.complete);
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_a_clause_does_not_count_as_read() {
+        let pages = lettered(&[900; 4]);
+        // Windows (1, 2), (2, 3), (3, 4): the last one names nothing, so page 4 was not read.
+        let c = coverage_of(&pages, Fake::silent(Some(2000), &[], &[2])).await;
+        assert_eq!((c.read_pages.clone(), c.windows_ok, c.complete), (vec![1, 2, 3], 3, false));
+        assert!(c.line().ends_with("The model named no clause on page 4, so that does not count as read"), "not told to run it again: {}", c.line());
+        // The middle one: both pages were read elsewhere, the edge between them was not.
+        let c = coverage_of(&pages, Fake::silent(Some(2000), &[], &[1])).await;
+        assert_eq!((c.split_edges.clone(), c.complete), (vec![2], false));
+        // No clause at all is no reading.
+        let p: Arc<dyn AiProvider> = Fake::silent(None, &[], &[0]);
+        let e = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap_err();
+        assert!(e.to_string().contains("did not name a single clause"), "{e}");
+    }
+
+    #[test]
+    fn a_quote_that_stands_in_the_contract_wins_over_a_longer_one_that_does_not() {
+        let text = "The deposit is 1,450 dollars. It is held in a separate account.";
+        let pages = [ReadPage { number: 1, text: text.into() }];
+        let short = "The deposit is 1,450 dollars.";
+        let altered = "The deposit is 1,450 dollars. It is held in a separate account for ten years.";
+        let long = "The deposit is 1,450 dollars. It is held in a separate account.";
+        let kept = |quotes: &[&str]| -> Vec<String> {
+            let parts = quotes.iter().map(|q| part(&[], vec![clause("security_deposit", q)])).collect();
+            merge(parts, &ContractType::Lease, &pages).clauses.into_iter().map(|c| c.text).collect()
+        };
+        assert_eq!(kept(&[short, altered]), [short]);
+        assert_eq!(kept(&[altered, short]), [short]);
+        assert_eq!(kept(&[short, long]), [long], "both stand there, so the longer one stays");
+        assert_eq!(kept(&[altered, short, long]), [long]);
     }
 
     #[tokio::test]
@@ -671,7 +756,7 @@ mod tests {
     #[tokio::test]
     async fn two_dates_that_disagree_are_both_named() {
         let pages = lettered(&[900, 900]);
-        let mut fake = Fake { budget: Some(1100), fail: vec![], seen: Mutex::new(vec![]), dates: vec![Some("2026-01-01".into()), Some("2026-02-01".into())] };
+        let mut fake = Fake { budget: Some(1100), fail: vec![], silent: vec![], seen: Mutex::new(vec![]), dates: vec![Some("2026-01-01".into()), Some("2026-02-01".into())] };
         fake.budget = Some(1100);
         let p: Arc<dyn AiProvider> = Arc::new(fake);
         let r = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap();

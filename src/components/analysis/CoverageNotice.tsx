@@ -1,5 +1,5 @@
 import { AlertTriangle, CheckCircle2, HelpCircle } from "lucide-react";
-import { coverageLine, isComplete } from "@/lib/coverage";
+import { coverageLine, everyPartAnswered, isComplete } from "@/lib/coverage";
 import type { Coverage } from "@/types";
 
 interface CoverageNoticeProps {
@@ -25,6 +25,7 @@ function CoverageNotice({ coverage, show = true }: CoverageNoticeProps) {
     known &&
     !whole &&
     coverage.complete &&
+    everyPartAnswered(coverage) &&
     (coverage.thin_pages ?? []).length > 0 &&
     (coverage.empty_pages ?? []).length === 0;
   const tone = whole
