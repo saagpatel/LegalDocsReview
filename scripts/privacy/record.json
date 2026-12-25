@@ -6,8 +6,8 @@
   },
   "networkCalls": {
     "src-tauri/src/ai/claude.rs": 2,
-    "src-tauri/src/ai/http.rs": 2,
-    "src-tauri/src/ai/ollama.rs": 4,
+    "src-tauri/src/ai/http.rs": 3,
+    "src-tauri/src/ai/ollama.rs": 5,
     "src-tauri/src/ai/openai.rs": 2,
     "src-tauri/src/error.rs": 2
   },
@@ -121,21 +121,28 @@
       ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
     ],
     "src-tauri/src/ai/http.rs": [
+      "const ONLINE_ANSWER: Duration = Duration::from_secs(10 * 60);",
+      "const OLLAMA_ANSWER: Duration = Duration::from_secs(60 * 60);",
+      "const QUICK_ANSWER: Duration = Duration::from_secs(30);",
+      "Client::builder().redirect(Policy::none()).timeout(limit)",
       ".filter(|h| is_this_mac(h)) { builder = builder.no_proxy();",
       "builder = builder.resolve_to_addrs(host, &here"
     ],
     "src-tauri/src/ai/claude.rs": [
       "const API_URL: &str = \"https://api.anthropic.com/v1/messages\";",
-      "client: client_for(API_URL)"
+      "client: client_for(API_URL, ONLINE_ANSWER)"
     ],
     "src-tauri/src/ai/openai.rs": [
       "const API_URL: &str = \"https://api.openai.com/v1/chat/completions\";",
-      "client: client_for(API_URL)"
+      "client: client_for(API_URL, ONLINE_ANSWER)"
     ],
     "src-tauri/src/ai/ollama.rs": [
-      "client: client_for(&base_url)",
+      "client: client_for(&base_url, OLLAMA_ANSWER)",
+      "quick: QUICK_ANSWER",
+      "self.client.get(&url).timeout(self.quick)",
+      ".post(&url).timeout(self.quick)",
       "let url = self.url(\"/api/version\")?;",
-      "let url = self.url(\"/api/show\").ok()?;",
+      "let Ok(url) = self.url(\"/api/show\") else { return Ok(None) };",
       "let url = self.url(\"/api/generate\")?;",
       "Ok(format!(\"{}{path}\", self.base_url))"
     ]
