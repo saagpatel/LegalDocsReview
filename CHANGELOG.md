@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Deleting a document deletes the text files of its reports too, also those with the short names of earlier versions. The app names a report file that is still there
 - A document is deleted before its PDF, and only the PDF that the app has named after it in its own folder goes along. A PDF from an earlier version, which two documents can share, is kept, and so is every PDF on Windows. The app says where they were stored
 - When a document or template is deleted, its records and all freed space in the app's database are overwritten. Before, the text stayed readable there until the space was used again. Saved comparisons with a template keep what they quote from it. When cleaning up has to wait, the app says so
 - The app finds the PDF of an uploaded document by the document's id in its own data folder. So a copy of the data folder reads its own files, and an upload lands in the right folder even if that is moved meanwhile

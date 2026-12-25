@@ -7,6 +7,7 @@ use crate::ai::{create_provider, page_ranges, AiProvider, ExtractionResponse, Ri
 use crate::analysis::{self, verify};
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments};
+use crate::documents::report_files::REPORTS;
 use crate::error::{AppError, AppResult};
 use crate::private_file;
 use crate::quote_match::Lookup;
@@ -20,7 +21,7 @@ pub async fn generate_report(
     let report_content = compose_report(&db, provider, &document_id).await?;
 
     let conn = db.conn.lock().expect("db lock poisoned");
-    save_report(&conn, &db.folder().path.join("reports"), &document_id, &report_content)
+    save_report(&conn, &db.folder().path.join(REPORTS), &document_id, &report_content)
 }
 
 /// Saves a report and writes its text file: after an error there is neither, or the message
