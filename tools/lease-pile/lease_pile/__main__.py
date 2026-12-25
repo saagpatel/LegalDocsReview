@@ -161,10 +161,16 @@ def booklet(folder: Path) -> int:
     # Another list than the one that was read can hold a twin that nobody has seen.
     read_list = fingerprint(labels.demands)
     unsure = [{"alone": one.demand.key, "list": read_list, "says": one.quote} for one in entries if labels.alone.get(one.demand.key) != read_list]
-    if unsure:
+    doubtful = [
+        {"right": one.demand.key, "words": one.words, "because": one.opposite, "above": one.context, "says": one.quote}
+        for one in entries
+        if one.opposite and (one.demand.key, one.words) not in labels.right
+    ]
+    if unsure or doubtful:
         every = [{"key": group.keys[0], "says": group.demands[0].quote[:200]} for group in groups]
-        search.write_text(json.dumps({"search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-        print(f"No booklet yet: look for a twin of {len(unsure)} clauses among all {len(groups)} demands. See to-search.json")
+        search.write_text(json.dumps({"look": doubtful, "search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"No booklet yet, see to-search.json. Look for a twin of {len(unsure)} clauses among all {len(groups)} demands.")
+        print(f"{len(doubtful)} labels may say the opposite of the lease. Correct each, or record that it is right.")
         return 1
     path.write_text(page(entries, pile.count("kept"), len(groups), date.today(), pile.left_out()), encoding="utf-8")
     print(f"{len(entries)} clauses in {path}")

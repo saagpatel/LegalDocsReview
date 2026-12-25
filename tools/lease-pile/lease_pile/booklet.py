@@ -35,7 +35,9 @@ NO_STOP = re.compile(
     r"|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec|[A-Z]|[ap]\.m|e\.g|i\.e)$"
 )
 """What stands in front of a full stop that may not end the sentence: abbreviations, and letters as in U.S."""
-ITEM = re.compile(r"(?:\(?(?:\d{1,2}|[a-zA-Z]|aa|bb|cc|dd|ee|ff|[ivx]{1,5})[.)])+(?=[\s\"“A-Z])|[•·▪◦*–-]\s")
+ITEM = re.compile(r"(?:\(?(?:\d{1,2}|([a-zA-Z])\1?|[ivx]{1,5})[.)])+(?=[\s\"“A-Z])|[•·▪◦*–-]\s")
+AGAINST = re.compile(r"\b(not|no|nothing|none|never|neither|nor|cannot|unless|except|prohibited|forbidden)\b", re.IGNORECASE)
+"""Words that can turn a sentence into its opposite."""
 PAGE_NUMBER = re.compile(r"\n\W*\d{1,3}\W*\n")
 TURNS = re.compile(r"(provided|however|notwithstanding|except|unless|but|otherwise)\b|(this|the) (foregoing|preceding|previous|prior|last|clause|section|sentence|rule)\b", re.IGNORECASE)
 """How a sentence begins that can take back the one in front of it."""
@@ -64,6 +66,26 @@ class Entry:
         """Where the clause says more than the quote: before it, after it, or both."""
         before = self.clause[: self.start].strip() != self.title
         return " and ".join(word for word, there in (("before", before), ("after", self.clause[self.stop :].strip())) if there)
+
+    @property
+    def context(self) -> list[str]:
+        """What stands above the quote: titles, the clauses above, and in front of a point of a list the clause up to there."""
+        in_a_list = ITEM.match(self.quote) or ITEM.search(f"{self.quote.partition(self.demand.quote)[0]} ") or ITEM.match(self.demand.quote)
+        lead_in = self.clause[: self.start].strip() if in_a_list else self.title
+        return [*(part for one in self.above for part in one if part), lead_in]
+
+    @property
+    def words(self) -> str:
+        """The fingerprint of the label, the quote and what stands above it."""
+        return _short_hash("\n".join([label_of(self.demand), self.quote, *self.context]))
+
+    @property
+    def opposite(self) -> str:
+        """A sign that the label may say the opposite of the lease. It is a hint: somebody has to look."""
+        found = AGAINST.search(" | ".join([*self.context, self.quote]))
+        if found and self.demand.duty in {"must", "may"}:
+            return f'the label says {self.demand.duty}, and the lease says "{found[0]}"'
+        return "the label says must not, and the lease has no such word" if self.demand.duty == "must not" and not found else ""
 
 
 def _short_hash(text: str) -> str:
