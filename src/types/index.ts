@@ -52,6 +52,42 @@ export interface ExtractedClause {
   importance: "high" | "medium" | "low";
 }
 
+/** How much of the contract a reading covered. Absent on results made before it was recorded. */
+export interface Coverage {
+  page_count: number;
+  read_pages: number[];
+  windows_total: number;
+  windows_ok: number;
+  paged: boolean;
+  complete: boolean;
+}
+
+/** A byte range of one page's stored text. `page` 0 means the text has no pages. */
+export interface QuoteSpan {
+  page: number;
+  start: number;
+  end: number;
+}
+
+/** Whether a clause's quote was found in the contract's own text. */
+export interface ClauseCheck {
+  confirmed: boolean;
+  match_kind: "exact" | "fuzzy" | null;
+  score: number;
+  spans: QuoteSpan[];
+}
+
+export interface ClauseReview {
+  checks: ClauseCheck[];
+  /** Clause types this contract type is expected to have. */
+  expected_types: string[];
+}
+
+export interface PageRow {
+  page_number: number;
+  text: string;
+}
+
 export interface RiskAssessment {
   id: string;
   document_id: string;

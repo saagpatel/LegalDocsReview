@@ -78,6 +78,16 @@ pub async fn get_risk_assessments(
     risk_assessments::get_by_document(&conn, &document_id)
 }
 
+#[tauri::command]
+pub async fn get_clause_review(
+    db: State<'_, Database>,
+    document_id: String,
+    extraction_id: String,
+) -> AppResult<analysis::ClauseReview> {
+    let conn = db.conn.lock().expect("db lock poisoned");
+    analysis::clause_review(&conn, &document_id, &extraction_id)
+}
+
 #[derive(serde::Serialize)]
 pub struct AnalysisResult {
     pub extraction_id: String,

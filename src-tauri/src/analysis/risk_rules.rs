@@ -10,6 +10,18 @@ pub fn claims_missing(description: &str) -> bool {
         || (d.starts_with("no ") && (d.contains("clause") || d.contains("provision")))
 }
 
+/// True when a flag's text or category names one of the clause types (by a word of its name).
+pub fn mentions_any_type(description: &str, category: &str, types: &[String]) -> bool {
+    let d = description.to_lowercase();
+    let words: Vec<&str> = d.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    types.iter().any(|t| {
+        if category.eq_ignore_ascii_case(t) {
+            return true;
+        }
+        t.split('_').filter(|p| p.len() >= 5).any(|p| words.iter().any(|w| w.starts_with(p)))
+    })
+}
+
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
 /// whole contract was read.
 pub fn apply_rules(extraction: &ExtractionResponse, contract_type: &ContractType, complete: bool) -> Vec<RiskFlag> {
@@ -215,6 +227,15 @@ mod tests {
             assert!(apply_rules(&ext, &ct, false).is_empty());
             assert!(!apply_rules(&ext, &ct, true).is_empty());
         }
+    }
+
+    #[test]
+    fn a_flag_that_names_a_type_by_one_of_its_words_is_matched() {
+        let t = vec!["governing_law".to_string(), "force_majeure".to_string()];
+        assert!(mentions_any_type("No governing law clause found.", "other", &t));
+        assert!(mentions_any_type("Missing clause", "governing_law", &t));
+        assert!(!mentions_any_type("The rent clause is unenforceable", "payment", &t));
+        assert!(!mentions_any_type("No indemnification clause", "indemnification", &t));
     }
 
     #[test]

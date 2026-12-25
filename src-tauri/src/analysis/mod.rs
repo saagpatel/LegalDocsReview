@@ -1,5 +1,9 @@
 mod risk_rules;
 pub(crate) mod reading;
+pub(crate) mod verify;
+pub(crate) mod report;
+#[cfg(test)]
+mod verify_tests;
 #[cfg(test)]
 mod reading_flow_tests;
 
@@ -13,7 +17,7 @@ use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
 /// Pages to read. Documents whose PDF is gone fall back to the whole text without page numbers.
-fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
+pub(crate) fn pages_to_read(conn: &rusqlite::Connection, document_id: &str) -> AppResult<(Vec<reading::ReadPage>, String)> {
     let doc = documents::get_by_id(conn, document_id)?;
     let stored = pages::ensure(conn, document_id)?;
     let read_pages: Vec<reading::ReadPage> = if stored.is_empty() {
@@ -113,11 +117,34 @@ pub async fn run_risk_assessment(
     // recorded) nothing may be called missing.
     let complete = extraction.coverage.as_ref().is_some_and(|c| c.complete);
 
-    let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
+    // Check every quote against the contract. A clause whose quote is not in the text stays in
+    // the result as "present, unconfirmed": it blocks a missing flag, but it is not shown to the
+    // scorer as evidence and does not move the score.
+    let (read_pages, _) = {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        pages_to_read(&conn, document_id)?
+    };
+    let checks = verify::check_clauses(&read_pages, &extraction.clauses);
+    let unconfirmed = verify::unconfirmed_types(&extraction.clauses, &checks);
+    let mut for_scoring = extraction.clone();
+    for_scoring.clauses = extraction
+        .clauses
+        .iter()
+        .zip(&checks)
+        .filter(|(_, k)| k.confirmed)
+        .map(|(c, _)| c.clone())
+        .collect();
+    for_scoring.unconfirmed_types = unconfirmed.clone();
+    for_scoring.raw_json = String::new();
+
+    let mut risk_result = provider.score_risk(&for_scoring, &contract_type).await?;
 
     if !complete {
         risk_result.flags.retain(|f| !risk_rules::claims_missing(&f.description));
     }
+    risk_result
+        .flags
+        .retain(|f| !(risk_rules::claims_missing(&f.description) && risk_rules::mentions_any_type(&f.description, &f.category, &unconfirmed)));
 
     // Apply rule-based risk checks
     let rule_flags = risk_rules::apply_rules(&extraction, &contract_type, complete);
@@ -147,6 +174,27 @@ pub async fn run_risk_assessment(
     documents::update_status(&conn, document_id, "analyzed", None)?;
 
     Ok(ra)
+}
+
+/// What the review screen needs: a check for every stored clause, and the clause types the
+/// contract kind is expected to have.
+#[derive(serde::Serialize)]
+pub struct ClauseReview {
+    pub checks: Vec<verify::ClauseCheck>,
+    pub expected_types: Vec<String>,
+}
+
+pub fn clause_review(conn: &rusqlite::Connection, document_id: &str, extraction_id: &str) -> AppResult<ClauseReview> {
+    let ext = extractions::get_by_id(conn, extraction_id)?;
+    let extraction: ExtractionResponse = serde_json::from_str(&ext.extracted_data)
+        .map_err(|e| AppError::AiProvider(format!("Failed to parse stored extraction: {e}")))?;
+    let (read_pages, _) = pages_to_read(conn, document_id)?;
+    let expected_types = ext
+        .contract_type
+        .parse::<ContractType>()
+        .map(|ct| crate::ai::prompts::expected_clause_types(&ct).iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default();
+    Ok(ClauseReview { checks: verify::check_clauses(&read_pages, &extraction.clauses), expected_types })
 }
 
 pub async fn run_full_analysis(

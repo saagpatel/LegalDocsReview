@@ -2,6 +2,7 @@ mod error;
 mod db;
 mod ai;
 mod documents;
+mod quote_match;
 mod analysis;
 mod commands;
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub fn run() {
             // Analysis
             analyze_document,
             get_extractions,
+            get_clause_review,
             get_risk_assessments,
             // Comparison
             compare_documents,
