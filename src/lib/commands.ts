@@ -6,6 +6,7 @@ import type {
   Extraction,
   RiskAssessment,
 } from "@/types";
+import type { ProviderChoice } from "./privacy";
 
 // Documents
 export async function uploadDocument(
@@ -46,8 +47,15 @@ export async function getDocumentStats(): Promise<DocumentStats> {
 }
 
 // Settings
-export async function getSetting(key: string): Promise<string | null> {
-  return invoke<string | null>("get_setting", { key });
+export async function getProviderChoice(): Promise<ProviderChoice> {
+  return invoke<ProviderChoice>("get_provider_choice");
+}
+
+/** Stores the whole choice or nothing of it. */
+export async function saveProviderChoice(
+  choice: ProviderChoice,
+): Promise<void> {
+  return invoke<void>("save_provider_choice", { choice });
 }
 
 export async function setSetting(key: string, value: string): Promise<void> {
