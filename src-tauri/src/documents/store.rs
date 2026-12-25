@@ -93,7 +93,7 @@ fn put_in_place(aside: &Path, stored: &Path) -> io::Result<()> {
 /// uploaded twice: it stays until the last of its documents goes. The disk decides what is one file,
 /// because on a Mac `Lease.pdf` and `lease.pdf` are.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
-    let stored = PathBuf::from(documents::get_by_id(conn, id)?.stored_path);
+    let stored = PathBuf::from(settled(conn, id)?.stored_path);
     let real = fs::canonicalize(&stored).ok();
     let shared = documents::other_stored_paths(conn, id)?.iter().map(Path::new).any(|other| {
         other == stored || (real.is_some() && fs::canonicalize(other).ok() == real)
@@ -149,6 +149,19 @@ pub fn finish_uploads(db: &Database, docs_dir: &Path) {
             }
         }
     }
+}
+
+/// The document, with its own file under its stored path. Whoever reads or removes a stored file asks
+/// here: while the document's copy still has its unfinished name, something else can have the stored
+/// one. When the upload cannot be finished, this fails, and nothing is read or removed.
+pub fn settled(conn: &Connection, id: &str) -> AppResult<Document> {
+    let doc = documents::get_by_id(conn, id)?;
+    let copy = Path::new(&doc.stored_path).with_file_name(unfinished_name(id));
+    if !fs::exists(&copy)? {
+        return Ok(doc);
+    }
+    finish_upload(conn, id, &copy, copy.parent().unwrap_or(Path::new("")))?;
+    documents::get_by_id(conn, id)
 }
 
 fn finish_upload(conn: &Connection, id: &str, copy: &Path, docs_dir: &Path) -> AppResult<()> {
@@ -385,6 +398,36 @@ mod tests {
             assert!(foreign.is_dir() || fs::read_to_string(&foreign).unwrap() == "something else");
         }
         assert_eq!(app.files().len(), 2, "only what is not the app's: {:?}", app.files());
+    }
+
+    #[test]
+    fn a_foreign_file_is_neither_read_nor_removed_while_the_document_waits_for_its_name() {
+        use crate::commands::document_commands::extract_text_for;
+        use crate::testsupport::pdfgen::build_pdf;
+        let app = app();
+        let pdf = |words: &str| build_pdf(&[vec![words.to_string()]]);
+        let source = app.dir.path().join("Lease.pdf");
+        fs::write(&source, pdf("a contract")).unwrap();
+        let doc = upload(&app.db, &source, &app.docs, "lease".into()).unwrap();
+        let foreign = Path::new(&doc.stored_path);
+        fs::rename(foreign, app.docs.join(unfinished_name(&doc.id))).unwrap();
+        fs::write(foreign, pdf("something else")).unwrap();
+        let extract = || tauri::async_runtime::block_on(extract_text_for(&app.db, &doc.id));
+
+        // The start cannot give the document another name, and neither can what comes after it.
+        app.run("CREATE TRIGGER no BEFORE UPDATE OF stored_path ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;");
+        finish_uploads(&app.db, &app.docs);
+        assert!(extract().is_err());
+        assert!(delete(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+        let still = documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
+        assert!(still.raw_text.is_none());
+        assert_eq!(app.files().len(), 2, "both files are still there");
+
+        app.run("DROP TRIGGER no;");
+        assert_eq!(extract().unwrap().raw_text.as_deref(), Some("a contract"));
+        delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
+        assert_eq!(fs::read(foreign).unwrap(), pdf("something else"));
+        assert_eq!(app.files().len(), 1);
     }
 
     /// One thread uploads, and others delete whatever is in the list, as fast as they can.

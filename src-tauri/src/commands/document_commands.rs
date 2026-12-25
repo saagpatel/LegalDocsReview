@@ -29,7 +29,7 @@ pub async fn upload_document(
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let stored_path = {
         let conn = db.conn.lock().expect("db lock poisoned");
-        documents::get_by_id(&conn, document_id)?.stored_path
+        store::settled(&conn, document_id)?.stored_path
     };
 
     let result = pdf::read_blocking(PathBuf::from(&stored_path)).await;
