@@ -33,6 +33,10 @@ export async function markBaseline(documentId: string): Promise<void> {
   return invoke<void>("mark_baseline", { documentId });
 }
 
+export async function unmarkBaseline(documentId: string): Promise<void> {
+  return invoke<void>("unmark_baseline", { documentId });
+}
+
 export async function deleteDocument(documentId: string): Promise<void> {
   return invoke<void>("delete_document", { documentId });
 }

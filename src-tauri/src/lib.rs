@@ -58,6 +58,7 @@ pub fn run() {
             get_document_pages,
             list_documents,
             mark_baseline,
+            unmark_baseline,
             delete_document,
             get_document_stats,
             // Settings
