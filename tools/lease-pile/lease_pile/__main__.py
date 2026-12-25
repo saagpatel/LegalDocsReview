@@ -5,10 +5,12 @@ import json
 import sqlite3
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import labels as reading
+from .booklet import choose, page
 from .clean import decode
 from .count import Group, contradictions, count
 from .store import Pile, made_up
@@ -127,6 +129,27 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     return found, groups, done
 
 
+def booklet(folder: Path) -> int:
+    """Writes the page, but only from counts that are final."""
+    path = folder / "booklet.html"
+    # An older page would pass for the one of this run.
+    path.unlink(missing_ok=True)
+    _, groups, done = tally(folder)
+    if not done:
+        print("No booklet: the counts have to be final first.")
+        return 1
+    pile = Pile(folder / "pile.sqlite")
+    entries, left = choose(groups, pile)
+    for group, reason in left:
+        print(f"left out  {group.keys[0]}: {reason}")
+    if not entries:
+        print("No booklet: no single demand is called odd.")
+        return 1
+    path.write_text(page(entries, pile.count("kept"), len(groups), date.today()), encoding="utf-8")
+    print(f"{len(entries)} clauses in {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="lease_pile", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -134,11 +157,13 @@ def main() -> int:
     storing.add_argument("folder", type=Path, nargs="?", default=DATA)
     counting = commands.add_parser("count", help="read labels.jsonl, count the demands, and list what is still to be labelled or compared")
     counting.add_argument("folder", type=Path, nargs="?", default=DATA)
+    printing = commands.add_parser("booklet", help="count, and write the twelve strangest single demands as a web page")
+    printing.add_argument("folder", type=Path, nargs="?", default=DATA)
     options = parser.parse_args()
     try:
         if options.command == "count":
             return 0 if tally(options.folder)[2] else 1
-        return store(options.folder)
+        return booklet(options.folder) if options.command == "booklet" else store(options.folder)
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Stopped: {error}", file=sys.stderr)
         return 2

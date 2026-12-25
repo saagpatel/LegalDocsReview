@@ -116,6 +116,42 @@ cannot see, even then:
 - one demand in two labels and quite different words: no neighbor, so nobody is asked, and it counts
   as two. When this was tried on purpose, most of the final counts were wrong.
 
+## The booklet
+
+```bash
+uv run python -m lease_pile booklet data
+```
+
+It counts once more and writes `data/booklet.html`: the twelve single demands with the highest
+`odd`, word for word, each with the link of its filing. There is no page while the counts are not
+final. A clause that seems to name a company is left out, because companies appear only through
+the link. That check knows the parties named at the top of the lease and endings such as "Inc.",
+so read the quotes before you show the page to anybody. The page loads nothing from outside.
+
+To see it with twelve made-up clauses, marked as made up on the page:
+
+```bash
+uv run python -m tests.sample /tmp/lease-sample
+```
+
+## With real leases
+
+This has not been done yet. Step by step:
+
+1. Read the SEC's current rules for automated access. It asks visitors to name a contact address.
+   Set one for your own shell, `export SEC_CONTACT=...`, and never commit it.
+2. Put up to 200 filed leases into `data/` as web pages, and list them in `data/links.tsv`. The
+   program that fetches them, and uses the address, is not in this folder yet.
+3. `uv run python -m lease_pile store data`. When it ends with 3, **stop**: 200 candidates gave
+   fewer than 20 clean leases. That is a result. Note the reasons it prints. When it ends with 1,
+   add more candidates. When it ends with 0, go on.
+4. Compare 100 clauses with their filings by eye. Go on only if at least 90 begin and end where
+   they should.
+5. `uv run python -m lease_pile count data`. Have a model or a person label what is in
+   `data/to-label.jsonl` and compare what is in `data/to-compare.jsonl`, and add the answers to
+   `data/labels.jsonl`. Repeat until the command ends with 0.
+6. `uv run python -m lease_pile booklet data`. Open every link and compare every quote.
+
 ## Tests
 
 ```bash
@@ -125,7 +161,7 @@ uv run python -m unittest
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
 
-Four longer counts run by hand. They make odd but plausible leases, amounts, papers and labels, know the truth
+Five longer counts run by hand. They make odd but plausible leases, amounts, papers, labels and booklets, know the truth
 about each, and print how many came out wrong. For leases, the number that matters is "wrong
 without a doubt".
 
@@ -134,6 +170,7 @@ uv run python -m tests.odd --count 2000 --seed 1
 uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
 uv run python -m tests.odd_labels --count 2000 --seed 1
+uv run python -m tests.test_booklet 2000
 ```
 
 The planted ten: ten odd clauses are hidden in ten plain made-up leases, one in each. At least nine
