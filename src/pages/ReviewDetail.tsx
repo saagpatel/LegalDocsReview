@@ -240,8 +240,8 @@ function Review({ id }: { id: string | undefined }) {
   const handleDelete = useCallback(async () => {
     if (!id) return;
     try {
-      await deleteDocument(id);
-      toast.success("Document deleted");
+      const note = await deleteDocument(id);
+      toast.success(note ? `Document deleted. ${note}` : "Document deleted");
       navigate("/");
     } catch (err) {
       toast.error(

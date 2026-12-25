@@ -98,17 +98,9 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    let doc = documents::get_by_id(&conn, &document_id)?;
-
-    // Remove stored file
-    let stored = PathBuf::from(&doc.stored_path);
-    if stored.exists() {
-        std::fs::remove_file(&stored)?;
-    }
-
-    documents::delete(&conn, &document_id)
+    store::delete(&conn, &document_id)
 }
 
 #[tauri::command]

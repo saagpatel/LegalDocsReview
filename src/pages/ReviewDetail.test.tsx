@@ -55,6 +55,37 @@ const goToSecond = async () => {
   await screen.findByRole("heading", { name: "two.pdf" });
 };
 
+it("says when a deleted document's file was not found", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_document")
+      return {
+        id: "one",
+        filename: "one.pdf",
+        file_size: 1,
+        contract_type: "lease",
+        raw_text: "text",
+        processing_status: "extracted",
+      };
+    if (command === "delete_document")
+      return "Its file was not found: /data/documents/gone.pdf.";
+    return [];
+  });
+  render(
+    <MemoryRouter initialEntries={["/documents/one"]}>
+      <Routes>
+        <Route path="/" element={<p>Home</p>} />
+        <Route path="/documents/:id" element={<ReviewDetail />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await vi.waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "Document deleted. Its file was not found: /data/documents/gone.pdf.",
+    ),
+  );
+});
+
 it("starts one analysis for a double click", async () => {
   invoke.mockClear();
   open({ analyze_document: new Promise(() => {}) });
