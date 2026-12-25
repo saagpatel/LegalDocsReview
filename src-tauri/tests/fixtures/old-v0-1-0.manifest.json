@@ -77,7 +77,11 @@
     "sha256": "478fa65f84d4d72d571382284f49337313bce02fc86604f66ed52d7cb8504283"
   },
   "settings": {
-    "columns": ["key", "value", "updated_at"],
+    "columns": [
+      "key",
+      "value",
+      "updated_at"
+    ],
     "rows": 3,
     "sha256": "41f5e7b87abe2548b6f67320af023460082baa3546461235c43eb7d02329ec3d"
   },
