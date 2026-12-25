@@ -116,6 +116,12 @@ impl Coverage {
         }
         line
     }
+
+    /// True only when every page was read and none of them holds almost nothing. Pages with only a
+    /// stamp may be scans whose text was never read, so absence cannot be judged.
+    pub fn is_whole(&self) -> bool {
+        self.complete && self.thin_pages.is_empty()
+    }
 }
 
 fn add_sentence(line: &str, sentence: &str) -> String {
