@@ -1,0 +1,25 @@
+name: rust-once
+on:
+  push:
+    branches: ["ci/rust-once*"]
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        step: ["test --locked --lib", "clippy --locked --all-targets -- -D warnings"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev libdbus-1-dev
+      - run: mkdir -p dist && echo ok > dist/index.html
+      - run: rustup component add clippy
+      - working-directory: src-tauri
+        env:
+          STEP: ${{ matrix.step }}
+        run: cargo --version && cargo $STEP
