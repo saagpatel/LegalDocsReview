@@ -3,6 +3,8 @@ name: git-hygiene
 # Looks for keys and passwords in the commits a pull request adds.
 on:
   pull_request:
+    # edited: a new base branch changes what the pull request adds. A skipped job counts as passed, so every edit runs it.
+    types: [opened, synchronize, reopened, edited]
 
 permissions:
   contents: read
@@ -30,4 +32,5 @@ jobs:
         run: |
           # gitleaks passes on a range git cannot read, so git has to read it first.
           git rev-list --count "$BASE..$HEAD"
-          "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner --log-opts="$BASE..$HEAD" .
+          # A merge commit has no patch by default, so ask for one. Conflicts can bring in new text.
+          "$RUNNER_TEMP/gitleaks" git --redact --verbose --no-banner --log-opts="--diff-merges=first-parent $BASE..$HEAD" .
