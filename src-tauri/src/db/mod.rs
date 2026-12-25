@@ -6,6 +6,7 @@ pub(crate) mod templates;
 pub(crate) mod comparisons;
 pub(crate) mod reports;
 pub(crate) mod settings;
+pub(crate) mod pages;
 #[cfg(test)]
 mod fixture_tests;
 
