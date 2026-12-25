@@ -100,7 +100,7 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     let doc = documents::get_by_id(&conn, &document_id)?;
 
@@ -110,9 +110,7 @@ pub async fn delete_document(
         std::fs::remove_file(&stored)?;
     }
 
-    let tx = conn.unchecked_transaction()?;
-    documents::delete(&tx, &document_id)?;
-    Ok(tx.commit()?)
+    documents::delete_for_good(&conn, &document_id)
 }
 
 #[tauri::command]

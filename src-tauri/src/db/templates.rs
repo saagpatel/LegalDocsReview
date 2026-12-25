@@ -70,7 +70,14 @@ pub fn list_all(conn: &Connection) -> AppResult<Vec<Template>> {
     Ok(results)
 }
 
-pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
+/// Deletes a template so that its text is overwritten too. Returns what the person has to know if that
+/// has to wait.
+pub fn delete_for_good(conn: &Connection, id: &str) -> AppResult<Option<String>> {
+    delete(conn, id)?;
+    Ok(super::empty_log(conn))
+}
+
+fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     let rows = conn.execute("DELETE FROM templates WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("Template {id} not found")));
