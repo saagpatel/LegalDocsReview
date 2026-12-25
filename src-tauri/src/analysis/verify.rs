@@ -18,10 +18,11 @@ pub struct QuoteSpan {
     pub end: usize,
 }
 
-/// What is said about words that stand behind a tick mark.
-pub const BEHIND_A_MARK: &str = "stand in the contract behind a mark (○, ☐) that may mean \"not chosen\". Look there.";
+/// What is said about words whose tick mark is another one in the contract. It holds for a mark that
+/// says "chosen", for one that says "not chosen" and for one that only the quote has.
+pub const OTHER_MARK: &str = "stand in the contract, but a mark beside them (such as ○, ☐, ☒ or ✓) is not the same in the quote. It may say whether they hold. Look there.";
 
-/// A lookup as the screen gets it. `state` is "found", "behind_a_mark", "too_short" or "missing".
+/// A lookup as the screen gets it. `state` is "found", "other_mark", "too_short" or "missing".
 #[derive(Serialize)]
 pub struct ShownCheck {
     pub state: &'static str,
@@ -38,7 +39,7 @@ impl From<Lookup> for ShownCheck {
         let (state, place) = match check {
             Lookup::TooShort => return nowhere("too_short"),
             Lookup::Missing => return nowhere("missing"),
-            Lookup::BehindAMark(place) => ("behind_a_mark", place),
+            Lookup::OtherMark(place) => ("other_mark", place),
             Lookup::Found(place) => ("found", place),
         };
         ShownCheck {

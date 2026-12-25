@@ -68,7 +68,7 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
   const mismatch = result !== null && !checks;
 
   const line = checks
-    ? `${confirmed} of ${clauses.length} quotes found in the contract, ${clauses.length - confirmed} not confirmed.`
+    ? `${confirmed} of ${clauses.length} quotes confirmed in the contract, ${clauses.length - confirmed} not confirmed.`
     : failed || mismatch || !extractionId
       ? "The quotes could not be checked against the contract. Treat every clause as not confirmed."
       : "Checking the quotes against the contract.";

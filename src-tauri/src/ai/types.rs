@@ -178,17 +178,22 @@ pub struct RiskAssessmentResponse {
 
 const LEVELS: [&str; 3] = ["low", "medium", "high"];
 
-/// The level a model's word stands for, or `None` for a word the app does not know.
+/// The level a model's word stands for, such as "Very high risk", or `None` for a word the app does not
+/// know. Of two levels, as in "low/medium" or "low to medium", it is the worse one.
 pub fn level_named(word: &str) -> Option<&'static str> {
-    let word = word.to_lowercase().replace(['_', '-', '.'], " ");
-    let words: Vec<&str> = word.split_whitespace().filter(|w| *w != "risk").collect();
-    let level = match words.join(" ").as_str() {
-        "low" | "minimal" | "minor" => 0,
-        "medium" | "moderate" => 1,
-        "high" | "severe" | "critical" | "extreme" => 2,
-        _ => return None,
-    };
-    Some(LEVELS[level])
+    let mut worst = None;
+    let word = word.to_lowercase();
+    let parts = word.split(|c: char| c.is_whitespace() || matches!(c, '/' | '-' | '\u{2013}' | '_' | '.'));
+    for part in parts.filter(|part| !matches!(*part, "" | "risk" | "very" | "to")) {
+        let level = match part {
+            "low" | "minimal" | "minor" => 0,
+            "medium" | "moderate" => 1,
+            "high" | "severe" | "critical" | "extreme" => 2,
+            _ => return None,
+        };
+        worst = worst.max(Some(level));
+    }
+    worst.map(|level: usize| LEVELS[level])
 }
 
 /// The level to show for a score. When the model's own word for it is worse, that one is shown.

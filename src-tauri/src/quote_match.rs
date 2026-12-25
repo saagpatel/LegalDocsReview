@@ -44,33 +44,64 @@ impl Marks {
     fn of(pages: &[&str]) -> Self {
         let holds = |what: &str| pages.iter().any(|text| text.to_lowercase().contains(what));
         let with_x = Marks { open: false, round_x: true };
-        let empty_round = pages.iter().any(|text| with_x.typed(text).iter().any(|(from, to)| text[*from..*to].starts_with('(') && text[*from + 1..*to - 1].trim().is_empty()));
+        let is_empty_round = |line: &str, (from, to): (usize, usize)| line[from..to].starts_with('(') && !line[from..to].contains(['x', 'X']);
+        let mut lines = pages.iter().flat_map(|text| text.split('\n'));
+        let empty_round = lines.any(|line| with_x.in_line(line).iter().any(|mark| is_empty_round(line, *mark)));
         let marks = Marks { open: false, round_x: empty_round || !(holds("(ix)") || holds("(y)")) };
-        let open = pages.iter().any(|text| text.contains(&TICKS[..OPEN]) || !marks.typed(text).is_empty());
+        let is_open = |line: &str, (from, to): (usize, usize)| line[from..to].starts_with(&TICKS[..OPEN]) || line[from..to].starts_with(['[', '(']);
+        let open = pages.iter().flat_map(|text| text.split('\n')).any(|line| marks.in_line(line).iter().any(|mark| is_open(line, *mark)));
         Marks { open, ..marks }
     }
 
-    /// Tick marks made of brackets, as byte ranges: "[ ]", "[]", "[x]", "( )" and "(x)".
-    fn typed(self, text: &str) -> Vec<(usize, usize)> {
+    /// Brackets that may be tick marks, as byte ranges: with nothing, spaces, lines or an x in them.
+    fn brackets(self, line: &str) -> Vec<(usize, usize)> {
         let mark = |(from, bracket): (usize, &str)| {
-            let inside = text[from + 1..].split([']', ')', '[', '(', '\n']).next()?;
+            let inside = line[from + 1..].split([']', ')', '[', '(']).next()?;
             let to = from + 1 + inside.len();
             let round = bracket == "(";
-            let closed = text[to..].starts_with(if round { ')' } else { ']' });
-            let is_mark = match inside.trim() {
-                "" => !(round && inside.is_empty()),
+            let closed = line[to..].starts_with(if round { ')' } else { ']' });
+            let is_mark = match inside.trim_matches([' ', '_']) {
+                "" => true,
                 "x" | "X" => !round || self.round_x,
                 _ => false,
             };
             (closed && is_mark).then_some((from, to + 1))
         };
-        text.match_indices(['[', '(']).filter_map(mark).collect()
+        line.match_indices(['[', '(']).filter_map(mark).collect()
     }
 
-    /// All tick marks of a text, as byte ranges.
-    fn all(self, text: &str) -> Vec<(usize, usize)> {
-        let drawn = text.match_indices(TICKS).map(|(at, mark)| (at, at + mark.len()));
-        drawn.chain(self.typed(text)).collect()
+    /// The tick marks of a whole line, as byte ranges. A draft also has blanks to fill in, "[●]" or
+    /// "within [ ] days". So a bullet in square brackets is none, and brackets are one only at the start
+    /// of the line, or in front of a word when the line holds another mark.
+    fn in_line(self, line: &str) -> Vec<(usize, usize)> {
+        const BLANK: [char; 5] = [' ', '●', '■', '⬤', '◼'];
+        let is_blank = |at: usize, mark: &str| {
+            BLANK.contains(&mark.chars().next().unwrap_or(' '))
+                && line[..at].trim_end_matches(BLANK).ends_with('[')
+                && line[at..].trim_start_matches(BLANK).starts_with(']')
+        };
+        let mut marks: Vec<(usize, usize)> = line.match_indices(TICKS).filter(|(at, mark)| !is_blank(*at, mark)).map(|(at, mark)| (at, at + mark.len())).collect();
+        // "$[ ]" and "form()" are no marks either.
+        let brackets: Vec<_> = self.brackets(line).into_iter().filter(|(from, _)| !line[..*from].ends_with(|c: char| !c.is_whitespace())).collect();
+        let others = marks.len() + brackets.len() > 1;
+        let counts = |(from, to): &(usize, usize)| line[..*from].trim().is_empty() || (others && line[*to..].trim_start().starts_with(char::is_alphabetic));
+        marks.extend(brackets.iter().copied().filter(counts));
+        marks
+    }
+
+    /// The tick marks of a text. In a quote, which may be a part of a line, any such bracket is one.
+    fn all(self, text: &str, is_quote: bool) -> Vec<(usize, usize)> {
+        let mut at = 0;
+        let mut all = Vec::new();
+        for line in text.split('\n') {
+            let mut marks = self.in_line(line);
+            if is_quote {
+                marks.extend(self.brackets(line));
+            }
+            all.extend(marks.into_iter().map(|(from, to)| (at + from, at + to)));
+            at += line.len() + 1;
+        }
+        all
     }
 }
 
@@ -114,9 +145,9 @@ pub struct Place {
 #[derive(Debug, PartialEq)]
 pub enum Lookup {
     Found(Place),
-    /// The words stand there, but a tick mark that the quote leaves out or changes may say that they
-    /// do not hold.
-    BehindAMark(Place),
+    /// The words stand there, but a tick mark beside them, which may say whether they hold, is not the
+    /// same in the quote.
+    OtherMark(Place),
     /// Too few words to prove anything, so it was not looked for.
     TooShort,
     Missing,
@@ -167,7 +198,7 @@ impl<'a> Contract<'a> {
             return Lookup::Found(place);
         }
         let [whole, without_edges] = &self.bare;
-        self.place([whole, without_edges], &fold_quote(quote, self.marks, true), false).map_or(Lookup::Missing, Lookup::BehindAMark)
+        self.place([whole, without_edges], &fold_quote(quote, self.marks, true), false).map_or(Lookup::Missing, Lookup::OtherMark)
     }
 
     /// The first place of a quote in the whole text, or in the one without edge lines. With
@@ -206,18 +237,24 @@ impl<'a> Contract<'a> {
     /// the mark nobody knows whether that line of the contract holds at all.
     fn leaves_out_a_tick(&self, text: &Folded, start: usize) -> bool {
         let origin = text.origin[start];
-        let (before, from_here) = self.pages[origin.page].text.split_at(origin.start);
-        let quoted = from_here.split('\n').next().unwrap_or("");
-        if self.marks.all(quoted).iter().any(|(from, _)| *from == 0) {
+        let page = self.pages[origin.page].text;
+        let (lines, _) = page[..origin.start].rsplit_once('\n').unwrap_or(("", ""));
+        let from = if page[..origin.start].contains('\n') { lines.len() + 1 } else { 0 };
+        let line = page[from..].split('\n').next().unwrap_or("");
+        let at = origin.start - from;
+        // The marks of a line, but for the bullet of a list.
+        let marks_of = |line: &str| {
+            let mut marks = self.marks.in_line(line);
+            marks.retain(|(from, _)| self.marks.open || !line[..*from].trim().is_empty() || !line[*from..].starts_with(['●', '■']));
+            marks
+        };
+        let marks = marks_of(line);
+        if marks.iter().any(|(from, _)| *from == at) {
             return false;
         }
-        let is_bullet = |c: &char| !self.marks.open && matches!(c, '●' | '■');
-        let (lines, line) = before.rsplit_once('\n').unwrap_or(("", before));
-        let line = line.trim_start();
-        let line = line.chars().next().filter(is_bullet).map_or(line, |bullet| &line[bullet.len_utf8()..]);
-        let previous = lines.trim_end().rsplit('\n').next().unwrap_or("").trim();
-        let alone = !previous.starts_with(|c: char| is_bullet(&c)) && self.marks.all(previous).contains(&(0, previous.len()));
-        !self.marks.all(line).is_empty() || (line.trim().is_empty() && alone)
+        let previous = lines.trim_end().rsplit('\n').next().unwrap_or("");
+        let alone = || marks_of(previous).iter().any(|(from, to)| previous[*from..*to] == *previous.trim());
+        marks.iter().any(|(from, _)| *from < at) || (line[..at].trim().is_empty() && alone())
     }
 
     /// The edge lines between the pages of a quote: what follows it on a page it leaves, and what
@@ -374,11 +411,15 @@ pub fn loosely(word: &str) -> String {
 /// Fold the pages into one text. The lines in `skip`, given per page, count as white space, and so do
 /// tick marks when it is `bare`.
 fn fold_pages(pages: &[&str], skip: &[Vec<EdgeLine>], marks: Marks, bare: bool) -> Folded {
+    fold(pages, skip, marks, bare, false)
+}
+
+fn fold(pages: &[&str], skip: &[Vec<EdgeLine>], marks: Marks, bare: bool, is_quote: bool) -> Folded {
     let mut raw: Vec<(char, Origin)> = Vec::new();
     let mut buf: Vec<char> = Vec::new();
     for (page, text) in pages.iter().enumerate() {
         let skipped = skip.get(page).map_or(&[][..], |v| v.as_slice());
-        let ticks = if bare { marks.all(text) } else { vec![] };
+        let ticks = if bare { marks.all(text, is_quote) } else { vec![] };
         for (start, c) in text.char_indices() {
             buf.clear();
             let gone = skipped.iter().any(|l| start >= l.start && start < l.end);
@@ -451,7 +492,7 @@ fn fold_quote(quote: &str, marks: Marks, bare: bool) -> Vec<char> {
         }
         from = at + 1;
     }
-    let folded = fold_pages(&[&quote], &[], marks, bare).chars;
+    let folded = fold(&[&quote], &[], marks, bare, true).chars;
     let start = folded.iter().take_while(|c| matches!(c, '\'' | '"' | ' ')).count();
     let start = start + if folded[start..].starts_with(&['.', '.', '.']) { 3 } else { 0 };
     let rest = &folded[start..];
@@ -682,10 +723,10 @@ mod tests {
         }
     }
 
-    fn behind(pages: &[&str], quote: &str) -> Option<Place> {
+    fn other_mark(pages: &[&str], quote: &str) -> Option<Place> {
         let list = pages.iter().zip(1..).map(|(text, page)| PageText { page, text }).collect();
         match Contract::new(list).find(quote) {
-            Lookup::BehindAMark(place) => Some(place),
+            Lookup::OtherMark(place) => Some(place),
             _ => None,
         }
     }
@@ -820,12 +861,28 @@ mod tests {
         assert_eq!(found(&[own_line], "The Landlord pays for all repairs"), vec![]);
         for (open, chosen) in [("( )", "(x)"), ("[  ]", "[X]"), ("\u{F0A8}", "\u{F0FE}")] {
             let text = format!("Repairs:\n{open} The Landlord pays for all repairs\n{chosen} The Tenant pays for all repairs");
-            assert!(behind(&[&text], "The Landlord pays for all repairs").is_some(), "{open}");
+            assert!(other_mark(&[&text], "The Landlord pays for all repairs").is_some(), "{open}");
             assert_eq!(found(&[&text], &format!("{chosen} The Tenant pays for all repairs")).len(), 1, "{chosen}");
         }
         // The tenth point of a list is no mark.
         assert_eq!(found(&["(ix) The Tenant pays.\n(x) The Landlord repairs the roof."], "The Landlord repairs the roof").len(), 1);
         assert_eq!(found(&["the greater of (x) five percent of the rent and (y) ten dollars"], "five percent of the rent").len(), 1);
+        for open in ["()", "(_)", "[_]", "( _ )"] {
+            for text in [format!("{open} The Landlord pays for all repairs"), format!("Repairs: {open} The Landlord pays for all repairs (x) The Tenant does")] {
+                assert!(other_mark(&[&text], "The Landlord pays for all repairs").is_some(), "{text}");
+            }
+        }
+        // Blanks of a draft are no marks.
+        for text in [
+            "The rent is $[\u{25CF}]. The Tenant pays it on the first day.",
+            "The rent is [\u{25CF}] dollars. The Tenant pays it on the first day.",
+            "Within [ ] days The Tenant pays it on the first day.",
+            "For $[ ] and $[___] The Tenant pays it on the first day.",
+            "By form() and form() The Tenant pays it on the first day.",
+        ] {
+            assert_eq!(found(&[text], "The Tenant pays it on the first day").len(), 1, "{text}");
+        }
+        assert_eq!(found(&["It ends within [ ] days of notice."], "It ends within [ ] days of notice.").len(), 1);
         // A filled mark beside open ones is no bullet.
         assert_eq!(found(&["It says:\n\u{25CB} one\n\u{25CF} pay the rent\n\u{25CF} keep the peace"], "pay the rent keep the peace"), vec![]);
         assert_eq!(place(&[ticked], "Repairs are paid by:").unwrap().after.unwrap(), ": \u{25CB} Landlord \u{25CF} Tenant");
@@ -840,7 +897,7 @@ mod tests {
 
     /// Words that stand there are never called missing, whatever the marks around them mean.
     #[test]
-    fn words_behind_a_mark_are_told_from_words_that_are_missing() {
+    fn words_beside_another_mark_are_told_from_words_that_are_missing() {
         let nested = "The Tenant shall:\n\u{25CF} pay the rent on time\n\u{25CB} by bank transfer only\n\u{25CB} without any deduction\n\u{25CF} keep the peace at night";
         let agreed = "The Tenant shall:\n\u{25CF} pay the rent on time\n\u{25CF} keep the peace at night\nI agree [ ]";
         for (text, quote) in [
@@ -848,18 +905,24 @@ mod tests {
             (nested, "pay the rent on time by bank transfer only without any deduction"),
             (nested, "The Tenant shall: pay the rent on time"),
             (nested, "keep the peace at night"),
-            (agreed, "pay the rent on time"),
-            (agreed, "The Tenant shall: pay the rent on time keep the peace at night"),
+            // The option that was chosen, without its mark, and a mark that only the quote has.
+            ("Repairs:\n\u{2610} The Landlord pays for them\n\u{2612} The Tenant pays for them", "The Tenant pays for them"),
+            ("Repairs: [ ] The Landlord pays for them [x] The Tenant pays for them", "Repairs: [x] The Landlord pays for them"),
+            ("The Tenant pays the rent on time.", "\u{25CF} The Tenant pays the rent on time."),
             ("Paid by: \u{25CB} the Landlord \u{25CF} the Tenant", "\u{25CF} the Landlord \u{25CB} the Tenant"),
         ] {
-            assert!(behind(&[text], quote).is_some(), "{quote}");
+            assert!(other_mark(&[text], quote).is_some(), "{quote}");
             assert_eq!(found(&[text], quote), vec![], "{quote}");
         }
-        let place = behind(&["Page one.", nested], "by bank transfer only").unwrap();
+        let place = other_mark(&["Page one.", nested], "by bank transfer only").unwrap();
         assert_eq!((place.spans[0].page, place.before.unwrap().ends_with("on time \u{25CB}"), place.after.as_deref()), (2, true, Some("\u{25CB} without any deduction \u{25CF} keep the peace at night")));
         assert_eq!(found(&[nested], nested).len(), 1, "with its marks it is found");
+        // A box behind a text does not make the bullets of a list into marks.
+        for quote in ["pay the rent on time", "The Tenant shall: pay the rent on time keep the peace at night"] {
+            assert_eq!(found(&[agreed], quote).len(), 1, "{quote}");
+        }
         for missing in ["pay the rent in gold", "by bank transfer never", "keep the peace at noon"] {
-            assert!(behind(&[nested], missing).is_none() && found(&[nested], missing).is_empty(), "{missing}");
+            assert!(other_mark(&[nested], missing).is_none() && found(&[nested], missing).is_empty(), "{missing}");
         }
     }
 

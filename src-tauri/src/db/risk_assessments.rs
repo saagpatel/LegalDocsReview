@@ -107,7 +107,7 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
              INSERT INTO risk_assessments VALUES ('r', 'd', 'e', 85, 'low', '[]', NULL, 'ollama', 'now', NULL, NULL);
-             INSERT INTO risk_assessments VALUES ('t', 'g', 'e', 8, 'Minimal risk', '[]', NULL, 'ollama', 'now', NULL, NULL);
+             INSERT INTO risk_assessments VALUES ('t', 'g', 'e', 8, 'Very low risk', '[]', NULL, 'ollama', 'now', NULL, NULL);
              INSERT INTO risk_assessments VALUES ('s', 'f', 'e', 8, 'high', '[]', NULL, 'ollama', 'now', NULL, NULL);",
         )
         .unwrap();

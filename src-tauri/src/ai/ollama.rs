@@ -595,6 +595,11 @@ mod tests {
             (50, "MODERATE", "medium", true),
             (50, "medium-risk", "medium", true),
             (90, "Severe", "high", true),
+            (90, "very high", "high", true),
+            (5, "Very low risk", "low", true),
+            (50, "low/medium", "medium", true),
+            (50, "Low to moderate risk", "medium", true),
+            (20, "medium-high", "high", false),
             (20, "moderate risk", "medium", false),
             (33, "Low ", "low", true),
             (34, "low", "medium", false),
@@ -610,10 +615,10 @@ mod tests {
             assert_eq!((answer.risk_level.as_str(), answer.summary == "Fine."), (level, agree), "{score} {word}: {}", answer.summary);
             assert_eq!(answer.summary.contains("contradicts itself"), !agree, "{score} {word}");
         }
-        for (score, level) in [(8, "low"), (50, "medium"), (90, "high")] {
-            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "elevated"}}"#)).unwrap();
+        for (score, word, level) in [(8, "elevated", "low"), (50, "not high", "medium"), (90, "to", "high")] {
+            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "{word}"}}"#)).unwrap();
             assert_eq!(answer.risk_level, level);
-            assert!(answer.summary.contains("\"elevated\", a word this app does not know") && !answer.summary.contains("contradicts"), "{}", answer.summary);
+            assert!(answer.summary.contains(&format!("\"{word}\", a word this app does not know")) && !answer.summary.contains("contradicts"), "{}", answer.summary);
         }
     }
 
