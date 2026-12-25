@@ -4,7 +4,7 @@ use std::path::Path;
 use rusqlite::{Transaction, TransactionBehavior};
 use tauri::State;
 
-use crate::db::{wipe_deleted, Database};
+use crate::db::{is_in_place, wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
@@ -123,23 +123,19 @@ fn delete_with_its_pdf(db: &Database, document_id: &str) -> AppResult<Option<Str
     delete_while(db, document_id, || ())
 }
 
-/// The stored path can come to lead to another installation. So the app looks before it deletes the row,
-/// after any wait for the database, and before it removes the file. A test can move the folder between.
+/// The app looks whether the folder is still in its place after any wait for the database. A test can move
+/// the folder between the row and the file.
 fn delete_while(db: &Database, document_id: &str, between: impl FnOnce()) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-    if !db.is_in_place(&conn)? {
+    if !is_in_place(db.folder(), &conn)? {
         return Err(AppError::Validation("The data folder was moved or changed while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
     }
     let doc = documents::get_by_id(&tx, document_id)?;
     documents::delete(&tx, document_id)?;
     tx.commit()?;
     between();
-    let removed = match db.is_in_place(&conn) {
-        Ok(true) => std::fs::remove_file(&doc.stored_path),
-        _ => Err(std::io::Error::other("the data folder was moved or changed")),
-    };
-    let pdf = match removed {
+    let pdf = match db.folder().remove("documents", Path::new(&doc.stored_path)) {
         Err(e) if e.kind() != ErrorKind::NotFound => Some(format!("Its PDF could not be removed: {} ({e}).", doc.stored_path)),
         _ => None,
     };
@@ -320,37 +316,43 @@ mod tests {
         assert!(open(&gone).raw_text.is_none());
     }
 
+    /// A data folder at this path with one uploaded document that has its text.
+    fn installation(folder: &Path) -> (Database, Document) {
+        let source = folder.with_extension("source.pdf");
+        std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = crate::only_one::open(folder).unwrap();
+        let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
+        let doc = tauri::async_runtime::block_on(extract_text_for(&db, &doc.id)).unwrap();
+        (db, doc)
+    }
+
     #[test]
     fn a_document_that_cannot_be_deleted_keeps_its_pdf() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("c.pdf");
-        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
-        let db = Database::in_memory().unwrap();
-        let id = add_document(&db, &path);
+        let (db, doc) = installation(&dir.path().join("data"));
         let sql = |sql: &str| db.conn.lock().unwrap().execute_batch(sql).unwrap();
         sql("CREATE TRIGGER no BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
-        assert!(delete_with_its_pdf(&db, &id).unwrap_err().to_string().contains("disk full"));
-        let doc = tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap();
-        assert!(doc.raw_text.unwrap().contains("A line 1"));
+        assert!(delete_with_its_pdf(&db, &doc.id).unwrap_err().to_string().contains("disk full"));
+        assert!(Path::new(&doc.stored_path).exists());
+        documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).unwrap();
         sql("DROP TRIGGER no;");
-        delete_with_its_pdf(&db, &id).unwrap();
-        assert!(!path.exists() && documents::get_by_id(&db.conn.lock().unwrap(), &id).is_err());
+        assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap(), None);
+        assert!(!Path::new(&doc.stored_path).exists() && documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).is_err());
     }
 
     #[test]
     fn the_pdf_is_gone_before_the_database_is_cleaned_up() {
         let dir = tempfile::tempdir().unwrap();
-        let (path, database) = (dir.path().join("c.pdf"), dir.path().join("app.db"));
-        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
-        let db = Database::new(&database).unwrap();
-        let id = add_document(&db, &path);
-        tauri::async_runtime::block_on(extract_text_for(&db, &id)).unwrap();
+        let folder = dir.path().join("data");
+        let (db, doc) = installation(&folder);
         db.conn.lock().unwrap().busy_timeout(Duration::from_secs(60)).unwrap();
         // Cleaning up waits for this reader.
+        let database = folder.join("legal_docs_review.db");
         let other = rusqlite::Connection::open(&database).unwrap();
         other.execute_batch("BEGIN; SELECT COUNT(*) FROM documents;").unwrap();
         std::thread::scope(|scope| {
-            let delete = scope.spawn(|| delete_with_its_pdf(&db, &id));
+            let delete = scope.spawn(|| delete_with_its_pdf(&db, &doc.id));
+            let path = Path::new(&doc.stored_path);
             let started = std::time::Instant::now();
             while path.exists() && started.elapsed() < Duration::from_secs(20) {
                 std::thread::sleep(Duration::from_millis(10));
@@ -360,26 +362,24 @@ mod tests {
             assert_eq!(delete.join().unwrap().unwrap(), None);
             assert!(is_gone && !is_done);
         });
-        for file in ["app.db", "app.db-wal"] {
-            let content = std::fs::read(dir.path().join(file)).unwrap();
-            assert!(!content.windows(8).any(|w| w == b"A line 1"), "{file}");
+        for file in [database, folder.join("legal_docs_review.db-wal")] {
+            let content = std::fs::read(&file).unwrap();
+            assert!(!content.windows(8).any(|w| w == b"A line 1"), "{file:?}");
         }
     }
 
-    /// The data folder is a link, and that is turned to a copy before the delete, or between the row and
-    /// the PDF.
+    /// The data folder is a link, and that is turned to a copy before the delete, or right before the PDF
+    /// is removed.
     #[cfg(unix)]
     #[test]
     fn a_delete_takes_no_pdf_of_a_copy_that_the_link_leads_to_now() {
         use std::os::unix::fs::symlink;
         for is_early in [true, false] {
             let dir = tempfile::tempdir().unwrap();
-            let [source, first, copy, link] = ["c.pdf", "first", "copy", "link"].map(|name| dir.path().join(name));
-            std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
+            let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.path().join(name));
             std::fs::create_dir(&first).unwrap();
             symlink(&first, &link).unwrap();
-            let db = crate::only_one::open(&link).unwrap();
-            let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
+            let (db, doc) = installation(&link);
             let name = Path::new(&doc.stored_path).file_name().unwrap();
             let [own, other] = [&first, &copy].map(|folder| folder.join("documents").join(name));
             std::fs::create_dir_all(copy.join("documents")).unwrap();
@@ -392,29 +392,81 @@ mod tests {
                 turn();
                 assert!(delete_with_its_pdf(&db, &doc.id).unwrap_err().to_string().contains("nothing was deleted"));
             } else {
-                let note = delete_while(&db, &doc.id, turn).unwrap().unwrap();
-                assert!(note.contains(&doc.stored_path) && note.contains("was moved or changed"), "{note}");
+                assert_eq!(delete_while(&db, &doc.id, turn).unwrap(), None);
             }
             assert_eq!(documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).is_ok(), is_early);
-            assert!(own.exists() && other.exists());
+            assert_eq!((own.exists(), other.exists()), (is_early, true));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pdf_outside_the_data_folder_stays_and_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy] = ["first", "copy"].map(|name| dir.path().join(name));
+        let (db, doc) = installation(&first);
+        drop(db);
+        // The rows of a copied data folder hold the paths of the first one.
+        std::fs::create_dir(&copy).unwrap();
+        std::fs::copy(first.join("legal_docs_review.db"), copy.join("legal_docs_review.db")).unwrap();
+        let db = crate::only_one::open(&copy).unwrap();
+        let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
+        assert!(note.contains(&doc.stored_path) && note.contains("not in the data folder"), "{note}");
+        assert!(Path::new(&doc.stored_path).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pdf_stored_under_the_old_name_of_the_data_folder_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let [old, new] = ["old", "new"].map(|name| dir.path().join(name));
+        let (db, doc) = installation(&old);
+        drop(db);
+        std::fs::rename(&old, &new).unwrap();
+        let db = crate::only_one::open(&new).unwrap();
+        let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
+        assert!(note.contains(&doc.stored_path) && note.contains("not in the data folder"), "{note}");
+        assert!(new.join("documents").join(Path::new(&doc.stored_path).file_name().unwrap()).exists());
+    }
+
+    /// The folder `documents`, or the file in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_on_the_way_to_the_pdf_is_not_followed() {
+        for link in ["documents", "file"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (db, doc) = installation(&dir.path().join("data"));
+            let own = match link {
+                "file" => Path::new(&doc.stored_path),
+                _ => Path::new(&doc.stored_path).parent().unwrap(),
+            };
+            let outside = dir.path().join("outside");
+            std::fs::rename(own, &outside).unwrap();
+            std::os::unix::fs::symlink(&outside, own).unwrap();
+            let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
+            assert!(note.contains(&doc.stored_path) && note.contains("link"), "{note}");
+            assert!(Path::new(&doc.stored_path).exists(), "{link}");
         }
     }
 
     #[test]
     fn a_pdf_that_cannot_be_removed_is_named() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("c.pdf");
-        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
-        let db = Database::new(&dir.path().join("app.db")).unwrap();
-        let [stays, gone] = [0, 1].map(|_| add_document(&db, &path));
+        let (db, doc) = installation(&dir.path().join("data"));
         // A folder in its place cannot be removed as a file.
-        std::fs::remove_file(&path).unwrap();
-        std::fs::create_dir(&path).unwrap();
-        let note = delete_with_its_pdf(&db, &stays).unwrap().unwrap();
-        assert!(note.starts_with(&format!("Its PDF could not be removed: {} (", path.display())), "{note}");
-        assert!(documents::get_by_id(&db.conn.lock().unwrap(), &stays).is_err());
-        std::fs::remove_dir(&path).unwrap();
-        assert_eq!(delete_with_its_pdf(&db, &gone).unwrap(), None);
+        std::fs::remove_file(&doc.stored_path).unwrap();
+        std::fs::create_dir(&doc.stored_path).unwrap();
+        let note = delete_with_its_pdf(&db, &doc.id).unwrap().unwrap();
+        assert!(note.starts_with(&format!("Its PDF could not be removed: {} (", doc.stored_path)), "{note}");
+        assert!(documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).is_err());
+    }
+
+    #[test]
+    fn a_pdf_that_is_not_there_is_not_mentioned() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, doc) = installation(&dir.path().join("data"));
+        std::fs::remove_file(&doc.stored_path).unwrap();
+        assert_eq!(delete_with_its_pdf(&db, &doc.id).unwrap(), None);
     }
 
     #[test]

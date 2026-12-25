@@ -116,11 +116,6 @@ impl Database {
         self.in_use.as_ref().map(|in_use| &in_use.folder)
     }
 
-    /// Whether the database is still that of the locked folder, and the paths still lead there.
-    pub fn is_in_place(&self, conn: &Connection) -> AppResult<bool> {
-        self.in_use.as_ref().map_or(Ok(true), |in_use| is_in_place(&in_use.folder, conn))
-    }
-
     #[cfg(test)]
     pub fn new(path: &Path) -> AppResult<Self> {
         Self::start(None, Connection::open(path)?)

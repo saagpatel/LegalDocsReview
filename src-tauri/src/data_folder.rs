@@ -145,6 +145,16 @@ mod unix {
             }
         }
 
+        /// Removes the file at a stored path, if that path is one directly in this folder of the open
+        /// one. The path itself is not followed, because it can come to lead to another installation.
+        pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
+            let is_own = [&self.path, &self.given].iter().any(|own| stored.parent() == Some(&own.join(folder)));
+            let Some(name) = stored.file_name().and_then(|name| name.to_str()).filter(|_| is_own) else {
+                return Err(io::Error::other("it is not in the data folder of this app"));
+            };
+            self.folder(folder)?.remove(name)
+        }
+
         /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
         /// the lock is still in it. Without that file another copy of the app would make a new one.
         #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
@@ -216,6 +226,10 @@ impl DataFolder {
 
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
+    }
+
+    pub fn remove(&self, _folder: &str, stored: &Path) -> io::Result<()> {
+        std::fs::remove_file(stored)
     }
 
     pub fn is_in_place(&self) -> io::Result<bool> {
