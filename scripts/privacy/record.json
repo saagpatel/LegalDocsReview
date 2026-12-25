@@ -121,6 +121,9 @@
       ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
     ],
     "src-tauri/src/ai/http.rs": [
+      "const ONLINE_ANSWER: Duration = Duration::from_secs(10 * 60);",
+      "const OLLAMA_ANSWER: Duration = Duration::from_secs(60 * 60);",
+      "const QUICK_ANSWER: Duration = Duration::from_secs(30);",
       "Client::builder().redirect(Policy::none()).timeout(limit)",
       ".filter(|h| is_this_mac(h)) { builder = builder.no_proxy();",
       "builder = builder.resolve_to_addrs(host, &here"
@@ -135,6 +138,9 @@
     ],
     "src-tauri/src/ai/ollama.rs": [
       "client: client_for(&base_url, OLLAMA_ANSWER)",
+      "quick: QUICK_ANSWER",
+      "self.client.get(&url).timeout(self.quick)",
+      ".post(&url).timeout(self.quick)",
       "let url = self.url(\"/api/version\")?;",
       "let Ok(url) = self.url(\"/api/show\") else { return Ok(None) };",
       "let url = self.url(\"/api/generate\")?;",
