@@ -413,7 +413,6 @@ mod tests {
         fn name(&self) -> &str { "fake" }
         async fn extract_clauses(&self, _t: &str, _c: &crate::ai::ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &crate::ai::ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
-        async fn compare_documents(&self, _a: &str, _b: &str, _c: &crate::ai::ContractType) -> AppResult<crate::ai::ComparisonResponse> { unreachable!() }
         async fn generate_summary(&self, e: &ExtractionResponse, r: &RiskAssessmentResponse) -> AppResult<String> {
             Ok(format!("Told: {} Shown: {}.", r.summary, e.clauses.iter().map(|c| c.title.as_str()).collect::<Vec<_>>().join(", ")))
         }

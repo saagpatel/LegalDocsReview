@@ -139,19 +139,6 @@ impl AiProvider for ClaudeProvider {
         super::ollama::parse_risk_response_public(json_str)
     }
 
-    async fn compare_documents(
-        &self,
-        text_a: &str,
-        text_b: &str,
-        contract_type: &ContractType,
-    ) -> AppResult<ComparisonResponse> {
-        let system = prompts::comparison_system_prompt().to_string();
-        let prompt = prompts::comparison_user_prompt(text_a, text_b, contract_type);
-        let response = self.call_api(&system, &prompt, 4096).await?;
-        let json_str = extract_json_from_text(&response);
-        super::ollama::parse_comparison_response_public(json_str)
-    }
-
     async fn generate_summary(
         &self,
         extraction: &ExtractionResponse,

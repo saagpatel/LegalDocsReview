@@ -1,5 +1,6 @@
 mod risk_rules;
 pub(crate) mod reading;
+pub(crate) mod compare;
 pub(crate) mod verify;
 #[cfg(test)]
 mod verify_tests;
@@ -295,7 +296,7 @@ mod tests {
         assert_eq!(doc.error_message.as_deref(), Some(err.to_string().as_str()));
     }
 
-    use crate::ai::{ComparisonResponse, Coverage, RiskAssessmentResponse, RiskFlag};
+    use crate::ai::{Coverage, RiskAssessmentResponse, RiskFlag};
 
     struct RiskFake;
 
@@ -316,7 +317,6 @@ mod tests {
                 summary: "Looks ordinary.".into(),
             })
         }
-        async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
         async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
     }
 

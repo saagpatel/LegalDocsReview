@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 
 use super::*;
-use crate::ai::{ComparisonResponse, ExtractedClause, RiskAssessmentResponse};
+use crate::ai::{ExtractedClause, RiskAssessmentResponse};
 use crate::analysis::verify::{check_clauses, is_confirmed};
 use crate::quote_match::Lookup;
 use crate::testsupport::{ingest, synth};
@@ -85,7 +85,6 @@ impl AiProvider for Scripted {
             summary: "Fine.".into(),
         })
     }
-    async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
     async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
 }
 

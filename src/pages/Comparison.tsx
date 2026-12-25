@@ -7,62 +7,32 @@ import type { Comparison as ComparisonType } from "@/lib/commands";
 import type { Document } from "@/types";
 import { CONTRACT_TYPE_LABELS } from "@/types";
 
-interface Difference {
-  category: string;
-  diff_type: string;
-  description: string;
-  text_a: string | null;
-  text_b: string | null;
-  significance: string;
+interface Change {
+  parts: { op: "same" | "removed" | "added"; text: string }[];
+  page_a: number | null;
+  page_b: number | null;
 }
 
-function DiffCard({ diff }: { diff: Difference }) {
-  const sigColor =
-    {
-      high: "border-red-200 bg-red-50",
-      medium: "border-yellow-200 bg-yellow-50",
-      low: "border-gray-200 bg-gray-50",
-    }[diff.significance] ?? "border-gray-200 bg-gray-50";
-
-  const typeBadge =
-    diff.diff_type === "substantive"
-      ? "bg-red-100 text-red-800"
-      : "bg-gray-100 text-gray-600";
-
+/** One side of a change: its words, with the changed ones in bold. */
+interface SideProps {
+  name: string;
+  page: number | null;
+  parts: Change["parts"];
+}
+function Side({ name, page, parts }: SideProps) {
   return (
-    <div className={`border rounded-lg p-4 ${sigColor}`}>
-      <div className="flex items-center gap-2 mb-2">
-        <span className="text-xs font-medium uppercase text-gray-600">
-          {diff.category.replace(/_/g, " ")}
+    <div className="p-2 bg-white rounded border border-gray-200 text-sm text-gray-700">
+      <p className="text-xs text-gray-600 font-medium mb-1">
+        {name}, {page ? `page ${page}` : "page not known"}
+      </p>
+      {parts.map((part, i) => (
+        <span key={i} className={part.op === "same" ? "" : "font-bold"}>
+          <span className="sr-only">
+            {part.op !== "same" && `${part.op}: `}
+          </span>
+          {part.text}{" "}
         </span>
-        <span className={`text-xs px-1.5 py-0.5 rounded ${typeBadge}`}>
-          {diff.diff_type}
-        </span>
-        <span className="text-xs text-gray-600 ml-auto">
-          {diff.significance} significance
-        </span>
-      </div>
-      <p className="text-sm text-gray-700 mb-3">{diff.description}</p>
-      {(diff.text_a || diff.text_b) && (
-        <div className="grid grid-cols-2 gap-3">
-          {diff.text_a && (
-            <div className="p-2 bg-white rounded border border-red-200">
-              <p className="text-xs text-red-600 font-medium mb-1">
-                Document A
-              </p>
-              <p className="text-xs text-gray-600">{diff.text_a}</p>
-            </div>
-          )}
-          {diff.text_b && (
-            <div className="p-2 bg-white rounded border border-green-200">
-              <p className="text-xs text-green-700 font-medium mb-1">
-                Document B
-              </p>
-              <p className="text-xs text-gray-600">{diff.text_b}</p>
-            </div>
-          )}
-        </div>
-      )}
+      ))}
     </div>
   );
 }
@@ -73,15 +43,23 @@ function Comparison() {
   const [docBId, setDocBId] = useState("");
   const [comparing, setComparing] = useState(false);
   const [result, setResult] = useState<ComparisonType | null>(null);
-  const [differences, setDifferences] = useState<Difference[]>([]);
+  const [changes, setChanges] = useState<Change[]>([]);
+  const [notes, setNotes] = useState<string[]>([]);
 
-  useStatus(comparing && "Comparing the two documents");
+  useStatus(
+    comparing ? "Comparing the two documents" : (result?.summary ?? null),
+  );
 
   useEffect(() => {
     listDocuments()
       .then((docs) => setDocuments(docs.filter((d) => d.raw_text !== null)))
       .catch(() => toast.error("Failed to load documents"));
   }, []);
+
+  const choose = (set: (id: string) => void, id: string) => {
+    set(id);
+    setResult(null);
+  };
 
   const handleCompare = useCallback(async () => {
     if (!docAId || !docBId) {
@@ -93,11 +71,16 @@ function Comparison() {
       return;
     }
     setComparing(true);
+    setResult(null);
     try {
       const comp = await compareDocuments(docAId, docBId);
       setResult(comp);
-      const diffs = JSON.parse(comp.differences) as Difference[];
-      setDifferences(diffs);
+      const found = JSON.parse(comp.differences) as {
+        changes: Change[];
+        notes: string[];
+      };
+      setChanges(found.changes);
+      setNotes(found.notes);
       toast.success("Comparison complete");
     } catch (err) {
       toast.error(
@@ -113,7 +96,8 @@ function Comparison() {
       <div className="mb-8">
         <h1 className="text-2xl font-bold">Document Comparison</h1>
         <p className="text-gray-500 mt-1">
-          Compare two contract versions to identify differences
+          Every changed word of the text, in order, without AI and without a
+          network. The notes name every line that was left out.
         </p>
       </div>
 
@@ -129,7 +113,8 @@ function Comparison() {
             <select
               id="document-a"
               value={docAId}
-              onChange={(e) => setDocAId(e.target.value)}
+              disabled={comparing}
+              onChange={(e) => choose(setDocAId, e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
             >
               <option value="">Select document...</option>
@@ -154,7 +139,8 @@ function Comparison() {
             <select
               id="document-b"
               value={docBId}
-              onChange={(e) => setDocBId(e.target.value)}
+              disabled={comparing}
+              onChange={(e) => choose(setDocBId, e.target.value)}
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm"
             >
               <option value="">Select document...</option>
@@ -188,18 +174,28 @@ function Comparison() {
             </div>
           )}
 
-          <div className="space-y-4">
-            <h2 className="font-semibold">
-              Differences ({differences.length})
-            </h2>
-            {differences.length === 0 ? (
-              <p className="text-gray-500 text-sm">
-                No significant differences found
-              </p>
-            ) : (
-              differences.map((diff, i) => <DiffCard key={i} diff={diff} />)
-            )}
-          </div>
+          {notes.length > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 mb-6 text-sm text-amber-900">
+              <h2 className="font-semibold">Notes</h2>
+              {notes.map((note) => (
+                <p key={note}>{note}</p>
+              ))}
+            </div>
+          )}
+          {changes.map((change, i) => (
+            <div key={i} className="grid grid-cols-2 gap-3 mb-3">
+              <Side
+                name="Document A"
+                page={change.page_a}
+                parts={change.parts.filter((p) => p.op !== "added")}
+              />
+              <Side
+                name="Document B"
+                page={change.page_b}
+                parts={change.parts.filter((p) => p.op !== "removed")}
+              />
+            </div>
+          ))}
         </>
       )}
     </div>
