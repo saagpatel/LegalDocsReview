@@ -9,6 +9,9 @@ use crate::diff::{self, Line, Op, Read};
 use crate::error::{AppError, AppResult};
 use crate::quote_match::PageText;
 
+/// Not "No differences": the text of a PDF may leave out a form field, a stamp or a picture of words.
+const SAME: &str = "No differences in the text that could be read. Every word of it is the same, in the same order.";
+
 /// What the text of a contract may be missing, so that its silence proves nothing. The letters are
 /// those that were compared, so a scan under a printed header counts as a page without text.
 fn unread(name: &str, pages: &[ReadPage], read: &Read) -> Vec<String> {
@@ -63,7 +66,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
         let words = |ordinary: bool| result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(", ");
         for (words, what) in [(words(false), "Look at these words, the hyphen may belong to them"), (words(true), "Probably only broken to fit the line")] {
             if !words.is_empty() {
-                notes.push(format!("{what}: {words}. They are broken at a line end in one contract only and count as the same."));
+                notes.push(format!("{what}: {words}. The contracts write them differently: whole, broken at a line end, or with a hidden hyphen. They count as the same."));
             }
         }
     }
@@ -80,7 +83,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
     let mut summary = match result.changes.len() {
         0 if partial => "No differences in the text that could be read.".to_string(),
         0 if !(nothing_left_out && no_broken_word) => "No differences in the text that was compared. The notes say what was left out.".to_string(),
-        0 => "No differences. Every word is the same, in the same order.".to_string(),
+        0 => SAME.to_string(),
         1 => "1 change found.".to_string(),
         n => format!("{n} changes found."),
     };
@@ -146,7 +149,7 @@ mod tests {
         assert_eq!(result["notes"], json!([]));
 
         let copy = ingest(&db, "copy", &contract("1.1 The Tenant shall not sublease the premises."), "lease");
-        assert_eq!(compared(&db, &a, &copy).await.0, "No differences. Every word is the same, in the same order.");
+        assert_eq!(compared(&db, &a, &copy).await.0, "No differences in the text that could be read. Every word of it is the same, in the same order.");
         assert!(compare_documents(&db, &a, &a).await.is_err());
     }
 
