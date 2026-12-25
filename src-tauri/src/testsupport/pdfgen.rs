@@ -37,6 +37,19 @@ pub fn build_pdf_with(pages: &[Vec<String>], extra_object: String) -> Vec<u8> {
     assemble(&objects, "")
 }
 
+/// The same, with the objects changed by `edit` before they are written.
+pub fn build_pdf_edited(pages: &[Vec<String>], edit: impl FnOnce(&mut Vec<String>)) -> Vec<u8> {
+    let mut objects = page_objects(pages, false, false);
+    edit(&mut objects);
+    assemble(&objects, "")
+}
+
+/// Lay something on top of a page, counted from 0, such as a form field.
+pub fn put_on_top(objects: &mut [String], page: usize, entries: &str) {
+    let with = format!(" /Annots [<< /Type /Annot {entries} /Rect [50 50 200 70] >>] /Contents ");
+    objects[3 + 2 * page] = objects[3 + 2 * page].replace(" /Contents ", &with);
+}
+
 /// The same, locked with a password nobody knows.
 pub fn build_pdf_locked(pages: &[Vec<String>]) -> Vec<u8> {
     let mut objects = page_objects(pages, false, false);
