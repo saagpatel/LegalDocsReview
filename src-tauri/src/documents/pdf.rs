@@ -1,5 +1,6 @@
 mod content;
 pub(crate) mod helper;
+mod loading;
 mod unseen;
 
 #[cfg(test)]
@@ -24,8 +25,6 @@ pub struct PdfExtractionResult {
     pub pages: Vec<String>,
     /// What the pages show and `pages` does not hold. Empty without pages.
     pub unseen: Unseen,
-    /// The SHA-256 of the very bytes that were read.
-    pub file_hash: String,
 }
 
 /// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
@@ -40,7 +39,7 @@ const CRASHED: &str = "The PDF reader crashed on this file. It may use features 
 
 /// Read a PDF in a helper process, waiting for it on a blocking thread. A file that ends its reader,
 /// takes too long or takes too much memory comes back as an ordinary error. When this future is
-/// dropped, the helper is stopped. The file is loaded there too, because a disk can be slow.
+/// dropped, the helper is stopped.
 pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     struct StopOnDrop(Arc<AtomicBool>);
     impl Drop for StopOnDrop {
@@ -50,7 +49,11 @@ pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(cancelled.clone());
-    match tauri::async_runtime::spawn_blocking(move || helper::read(|| pdf.load(), &cancelled)).await {
+    let read = move || {
+        let load = || loading::within(loading::LIMIT, &cancelled, pdf.stored.clone(), move || pdf.load());
+        helper::read(load, &cancelled)
+    };
+    match tauri::async_runtime::spawn_blocking(read).await {
         Ok(result) => result,
         // The app's own side failed, not the file.
         Err(_) => Err(std::io::Error::other(helper::NOT_SAFE).into()),
@@ -132,7 +135,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
                 "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
             ));
         }
-        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default(), file_hash: super::hash_of(bytes) });
+        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default() });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -155,7 +158,6 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
         page_count: Some(pages.len() as i32),
         pages,
         unseen: unseen::look(&doc, bytes),
-        file_hash: super::hash_of(bytes),
     })
 }
 
