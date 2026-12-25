@@ -1,18 +1,29 @@
 //! The app's own copies of uploaded contracts. Each document has a file of its own, named after the
 //! document, so two uploads never share or replace one.
 //!
-//! If the app is killed between writing the file and inserting the row, a file without a row stays.
+//! Earlier versions named a file after its content and the original, "1a2b3c4d_Lease.pdf", so the same
+//! contract uploaded twice has one file for both.
+//!
+//! If the app is killed between writing the file and inserting the row, or between deleting the row
+//! and removing the file, a file without a row stays.
 //! Nothing looks for such a file at the start: a file without a row need not be the app's own.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use super::{compute_file_hash, get_file_size};
 use crate::db::documents::{self, CreateDocument, Document};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
 use crate::private_file;
+
+/// Where the app keeps its copies.
+pub fn docs_dir(app_data: &Path) -> PathBuf {
+    app_data.join("documents")
+}
 
 fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
     docs_dir.join(format!("{id}.pdf"))
@@ -75,6 +86,102 @@ fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: Str
     let saved = documents::insert_as(&tx, id, &new)?;
     tx.commit()?;
     Ok(saved)
+}
+
+/// The stored file of a document that is deleted already.
+pub struct Leftover {
+    stored: String,
+    /// The app's own copy in this data folder, named after the document. No other document here uses it.
+    is_own: bool,
+    /// This data folder's documents, if the file is somewhere else. A copied data folder still names
+    /// the files of the first one, and has copies of them.
+    copies: Option<PathBuf>,
+    /// The folder with the text files of its reports, if it had any. They quote the contract.
+    reports: Option<PathBuf>,
+}
+
+/// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
+/// crash can leave a document without its file.
+pub fn forget(conn: &Connection, id: &str, app_data: &Path) -> AppResult<Leftover> {
+    // Nobody else writes from here on, so no report can come in between unnoticed.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let stored = documents::get_by_id(&tx, id)?.stored_path;
+    let reports = documents::has_reports(&tx, id)?.then(|| app_data.join("reports"));
+    documents::delete(&tx, id)?;
+    tx.commit()?;
+    let docs = docs_dir(app_data);
+    // An id in any other form could lead out of the folder, and no upload has made it.
+    let is_uploaded = uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == id);
+    let is_own = is_uploaded && Path::new(&stored) == stored_path(&docs, id);
+    let copies = (!stored.is_empty() && Path::new(&stored).parent() != Some(docs.as_path())).then_some(docs);
+    Ok(Leftover { stored, is_own, copies, reports })
+}
+
+impl Leftover {
+    /// Removes the file if it is the app's own. Returns what the person has to know about
+    /// files that are still there. It can wait for a slow disk, so do not hold the database here.
+    pub fn clean_up(self) -> Option<String> {
+        let reports = self.reports.as_ref().map(|folder| format!("The text files of its reports may still be in the folder {}", folder.display()));
+        let copies = self.copies.as_ref().map(|folder| format!("A copy of it may be in the folder {}", folder.display()));
+        let notes: Vec<String> = self.remove_file().into_iter().chain(copies).chain(reports).collect();
+        (!notes.is_empty()).then(|| notes.iter().map(|note| note.trim_end_matches('.')).collect::<Vec<_>>().join(". "))
+    }
+
+    fn remove_file(self) -> Option<String> {
+        let Leftover { stored, is_own, .. } = self;
+        if stored.is_empty() {
+            return None;
+        }
+        let removed = match fs::symlink_metadata(&stored) {
+            Ok(_) if !is_own => {
+                return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself."));
+            }
+            Ok(_) => remove_plain_file(Path::new(&stored)),
+            Err(error) => Err(error),
+        };
+        match removed {
+            Ok(true) => None,
+            Ok(false) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
+            Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                Some(format!("Its file was not found: {stored}. It may still be somewhere else, for example on a disk that is not connected or in a folder that was moved."))
+            }
+            Err(e) => Some(format!("Its file could not be removed ({e}). It may still be there, for example locked in Finder: {stored}")),
+        }
+    }
+}
+
+/// Removes a file, but not when it or its folder is a link, or when it is a folder: the app has put
+/// none there, and a link may lead to the files of another installation. The folder stays open from
+/// the look to the end, so nothing can take its place meanwhile.
+#[cfg(unix)]
+fn remove_plain_file(path: &Path) -> io::Result<bool> {
+    use std::os::{fd::AsRawFd, unix::ffi::OsStrExt, unix::fs::OpenOptionsExt};
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else { return Ok(false) };
+    if fs::symlink_metadata(folder)?.is_symlink() {
+        return Ok(false);
+    }
+    let folder = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(folder)?;
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    let done = |result: libc::c_int| if result == 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
+    // SAFETY: `folder` stays open and `name` lives through both calls, and all-zero is a valid `stat`.
+    unsafe {
+        let mut found: libc::stat = std::mem::zeroed();
+        done(libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, libc::AT_SYMLINK_NOFOLLOW))?;
+        if found.st_mode & libc::S_IFMT != libc::S_IFREG {
+            return Ok(false);
+        }
+        done(libc::unlinkat(folder.as_raw_fd(), name.as_ptr(), 0))?;
+    }
+    Ok(true)
+}
+
+#[cfg(not(unix))]
+fn remove_plain_file(path: &Path) -> io::Result<bool> {
+    let is_link = |path: &Path| fs::symlink_metadata(path).map(|entry| entry.is_symlink());
+    if path.parent().is_none_or(|folder| is_link(folder).unwrap_or(true)) || !fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
+    }
+    fs::remove_file(path).map(|()| true)
 }
 
 #[cfg(test)]
@@ -249,5 +356,188 @@ mod tests {
         let error = undo(stored, AppError::Validation("no".into())).to_string();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(error.contains(&doc.stored_path), "{error}");
+    }
+
+    impl App {
+        fn delete(&self, conn: &Connection, id: &str) -> AppResult<Option<String>> {
+            Ok(forget(conn, id, self.dir.path())?.clean_up())
+        }
+    }
+
+    fn old_row(conn: &Connection, stored: &Path) -> Document {
+        documents::insert(conn, &CreateDocument {
+            filename: "Lease.pdf".into(),
+            original_path: "/elsewhere/Lease.pdf".into(),
+            stored_path: stored.to_string_lossy().into_owned(),
+            file_hash: "3f1c9ab0".into(),
+            file_size: 10,
+            contract_type: "lease".into(),
+        }).unwrap()
+    }
+
+    /// Two old documents can share a file, and a copied data folder still names the files of the first.
+    #[test]
+    fn only_the_file_named_after_the_document_in_this_folder_is_removed() {
+        let app = app();
+        let docs = ["one", "one"].map(|content| app.upload(content).unwrap());
+        let conn = app.db.conn.lock().unwrap();
+        let elsewhere = app.dir.path().join("first installation");
+        fs::create_dir(&elsewhere).unwrap();
+        for stored in [app.docs.join("3f1c9ab0_Lease.pdf"), elsewhere.join("0a1b.pdf")] {
+            fs::write(&stored, "a contract").unwrap();
+            let old = [0, 1].map(|_| old_row(&conn, &stored));
+            for doc in &old {
+                let note = app.delete(&conn, &doc.id).unwrap().unwrap();
+                assert!(note.starts_with(&format!("Its file was kept: {}", stored.display())), "{note}");
+                assert_eq!(note.contains("A copy of it"), !stored.starts_with(&app.docs), "{note}");
+                assert_eq!(text(doc), "a contract");
+            }
+        }
+        let gone = old_row(&conn, &elsewhere.join("gone.pdf"));
+        assert!(app.delete(&conn, &gone.id).unwrap().unwrap().contains("not found"));
+        assert_eq!(app.delete(&conn, &docs[0].id).unwrap(), None);
+        assert!(!Path::new(&docs[0].stored_path).exists() && Path::new(&docs[1].stored_path).exists());
+        // The same document seen from a copy of the data folder.
+        let copy = forget(&conn, &docs[1].id, &elsewhere).unwrap().clean_up();
+        let copy = copy.unwrap();
+        assert!(copy.contains(&docs[1].stored_path) && Path::new(&docs[1].stored_path).exists(), "{copy}");
+        assert!(copy.contains(&format!("A copy of it may be in the folder {}", docs_dir(&elsewhere).display())), "{copy}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_or_a_folder_in_its_place_is_left_alone() {
+        let app = app();
+        let docs = ["one", "two"].map(|content| app.upload(content).unwrap());
+        let target = app.source("somebody's own");
+        for doc in &docs {
+            fs::remove_file(&doc.stored_path).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, &docs[0].stored_path).unwrap();
+        fs::create_dir(&docs[1].stored_path).unwrap();
+        for doc in &docs {
+            let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
+            assert!(note.contains("left alone") && note.contains(&doc.stored_path), "{note}");
+        }
+        assert_eq!(app.files().len(), 2);
+        assert_eq!(fs::read_to_string(target).unwrap(), "somebody's own");
+    }
+
+    /// Another installation has a document of the same id, for example after a copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_folder_leads_to_no_delete() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let other = app.dir.path().join("other installation");
+        fs::rename(&app.docs, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &app.docs).unwrap();
+        let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
+        assert!(note.contains("left alone"), "{note}");
+        assert_eq!(text(&doc), "a contract");
+    }
+
+    #[test]
+    fn an_id_that_no_upload_has_made_owns_no_file() {
+        let app = app();
+        fs::create_dir_all(&app.docs).unwrap();
+        let conn = app.db.conn.lock().unwrap();
+        let outside = app.dir.path().join("outside");
+        for id in [outside.to_string_lossy().into_owned(), "../outside".into(), "lease".into(), "0A1B2C3D-0000-4000-8000-000000000000".into()] {
+            let stored = stored_path(&app.docs, &id);
+            fs::write(&stored, "somebody's own").unwrap();
+            let row = old_row(&conn, &stored);
+            conn.execute("UPDATE documents SET id = ?1 WHERE id = ?2", [&id, &row.id]).unwrap();
+            assert!(app.delete(&conn, &id).unwrap().unwrap().starts_with("Its file was kept"), "{id}");
+            assert!(stored.exists(), "{id}");
+        }
+    }
+
+    /// An older app does not wait for this one, and may save a report at any moment.
+    #[test]
+    fn a_report_that_comes_in_at_the_last_moment_is_said() {
+        let app = app();
+        let path = app.dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        let doc = upload(&db, &app.source("a contract"), &app.docs, "lease".into()).unwrap();
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::scope(|scope| {
+            let deleted = scope.spawn(|| forget(&db.conn.lock().unwrap(), &doc.id, app.dir.path()).unwrap().clean_up());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            crate::db::reports::insert(&other, &doc.id, "full_analysis", "It quotes the contract.", "text").unwrap();
+            other.execute_batch("COMMIT").unwrap();
+            let note = deleted.join().unwrap();
+            assert!(note.unwrap().contains("text files of its reports"));
+        });
+    }
+
+    #[test]
+    fn a_missing_file_still_deletes_the_document_and_is_said() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        fs::remove_file(&doc.stored_path).unwrap();
+        let missing = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap();
+        assert!(missing.unwrap().contains(&format!("not found: {}", doc.stored_path)));
+        assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+    }
+
+    #[test]
+    fn report_files_that_stay_are_said() {
+        let app = app();
+        let [with, without] = ["one", "two"].map(|content| app.upload(content).unwrap());
+        let conn = app.db.conn.lock().unwrap();
+        crate::db::reports::insert(&conn, &with.id, "full_analysis", "It quotes the contract.", "text").unwrap();
+        assert_eq!(app.delete(&conn, &without.id).unwrap(), None);
+        fs::remove_file(&with.stored_path).unwrap();
+        let note = app.delete(&conn, &with.id).unwrap().unwrap();
+        assert!(note.contains("not found") && note.contains(". The text files of its reports may still be in the folder "), "{note}");
+    }
+
+    #[test]
+    fn an_empty_stored_path_is_deleted_with_no_missing_file() {
+        let app = app();
+        let conn = app.db.conn.lock().unwrap();
+        let doc = old_row(&conn, Path::new(""));
+        assert_eq!(app.delete(&conn, &doc.id).unwrap(), None);
+        assert!(documents::get_by_id(&conn, &doc.id).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_removed_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
+        let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
+        fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(note.contains("could not be removed") && note.contains(&doc.stored_path), "{note}");
+        assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
+        assert_eq!(text(&doc), "a contract");
+    }
+
+    /// Refused at once, and only when everything is written for good.
+    #[test]
+    fn a_row_that_cannot_be_deleted_keeps_its_file() {
+        for (breaks, mended) in [
+            ("CREATE TRIGGER no BEFORE DELETE ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;", "DROP TRIGGER no;"),
+            (
+                "PRAGMA foreign_keys = ON;
+                 CREATE TABLE late (id TEXT REFERENCES documents(id) DEFERRABLE INITIALLY DEFERRED);
+                 CREATE TRIGGER no AFTER DELETE ON documents BEGIN INSERT INTO late VALUES ('nobody'); END;",
+                "DROP TRIGGER no; DROP TABLE late;",
+            ),
+        ] {
+            let app = app();
+            let doc = app.upload("a contract").unwrap();
+            app.run(breaks);
+            assert!(app.delete(&app.db.conn.lock().unwrap(), &doc.id).is_err(), "{breaks}");
+            app.run(mended);
+            assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_ok());
+            assert_eq!(text(&doc), "a contract");
+            assert_eq!(app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
+            assert!(app.files().is_empty());
+        }
     }
 }
