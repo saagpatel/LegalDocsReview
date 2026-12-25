@@ -1,0 +1,4 @@
+# Whole leases never go into git, only code and made-up examples.
+data/
+.venv/
+__pycache__/
