@@ -98,6 +98,7 @@ it("lets the second click of a double click do nothing", async () => {
   fireEvent.click(button);
   const question = screen.getByRole("alertdialog");
   // It lands on what is around the question, and later on what was behind it.
+  expect(fireEvent.mouseDown(question, { detail: 2 })).toBe(false);
   fireEvent.click(question, { detail: 2 });
   expect(question).toBeInTheDocument();
   fireEvent.click(inQuestion("Keep"));
