@@ -309,7 +309,8 @@ class NothingBehindTheLastNumberGoesMissing(unittest.TestCase):
         heads = (["EXHIBIT A", "HOUSE RULES"], ["Exhibit A"], ["Exhibit A - House Rules"], ["GUARANTY OF LEASE"], ["Work Letter"], ["EXHIBIT A", "PLAN", "EXHIBIT B", "HOUSE RULES"])
         for lead in (
             "Rules. Tenant shall obey the rules in Exhibit A, which is attached.", "Papers. The attached list is a part of this Lease.",
-            "Papers. Tenant has read the exhibits.", f"Hall. {LONG}",
+            "Papers. Tenant shall return all documents within ten days following the end of the Term.",
+            "Papers. Tenant has read the documents and knows the rules described below.", "Papers. Tenant has read the exhibits.", f"Hall. {LONG}",
         ):  # fmt: skip
             for head in heads:
                 with self.subTest(lead=lead, head=head):

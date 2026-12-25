@@ -36,7 +36,7 @@ SIGNS = re.compile(r"by\s*:.{0,80}", re.IGNORECASE)
 LISTED = re.compile(r":$|\b(exhibits?|schedules?|annex(es)?|appendi(x|ces)|riders?|attachments?|attached)\b", re.IGNORECASE)
 """What a line says that may lead in a list of papers, or only mention one."""
 LEADS_IN = re.compile(
-    r":$|^(?=.*\b(exhibits|schedules|annexes|appendices|riders|attachments|papers|documents)\b).*\b(following|(named|listed|described|set out) (here|below))\b",
+    r":$|^(?=.*\b(exhibits|schedules|annexes|appendices|riders|attachments)\b).*\b(the following\b|following\W*$|(named|listed|described|set out) (here|below)\b)",
     re.IGNORECASE,
 )
 """What a line says that surely does."""

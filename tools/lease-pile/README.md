@@ -26,8 +26,10 @@ with long items, and anything behind a closing that it does not know, such as a 
 
 The last clause ends at the signatures or at the heading of an exhibit. When it plainly lists its
 exhibits itself ("These papers are attached:", then "Exhibit A - Floor Plan") and the signatures
-follow, the list and the text behind it stay in the clause. If that text is really the exhibit, it
-is in the wrong clause without a doubt.
+follow, the list and the text behind it stay in the clause. A line leads in such a list when it ends
+with a colon, or speaks of exhibits, schedules and the like with "the following", "named here" or
+"listed below". That goes by words, not meaning: if the text is really the exhibit, it is in the
+wrong clause without a doubt.
 
 A short line right above numbered parts ("23. Goats" above 23.1) is their title and no clause. It is
 both when it holds a word of duty ("shall", "may") or reads like a sentence. That goes by single words
@@ -47,7 +49,17 @@ the clauses are right. These doubts are about the end of the lease:
   in front of an exhibit in plain sentences gets this doubt too.
 - A line such as "23 NOTICES", with the next number but no stop behind it, stands in the last clause.
 
-One known case that raises none: a signed, numbered amendment in front of the lease in the
+These raise no doubt, although something is wrong:
+
+- Numbered lines and then more text behind the name of an exhibit, in front of the signatures: that
+  text is lost when the line above the name neither ends with a colon nor speaks of an exhibit.
+- "ADDENDUM", "ADDENDUM A - RULES", "HOUSE RULES" and "EXHIBIT A." with a full stop are not seen as
+  the heading of an exhibit, so what stands below them stays in the last clause.
+- When a clause has a title and text of its own above its parts ("2. Use. Tenant shall use the space
+  as follows:" above 2.1), the judge does not know that the parts are about the use. A warehouse named
+  only there goes unseen.
+
+One more known case that raises none: a signed, numbered amendment in front of the lease in the
 same file is taken for the lease. A line that begins with "3D" or "100A Main Street" raises a
 doubt without need. Say how many leases were left out: those without doubts lean towards simple
 layouts.
