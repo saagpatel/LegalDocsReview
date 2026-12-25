@@ -532,13 +532,16 @@ mod tests {
         ] {
             let app = app();
             let doc = app.upload("a contract").unwrap();
+            app.run(&format!("INSERT INTO comparisons (id, document_a_id, comparison_type, differences) VALUES ('c', '{}', 'exact_words', '[]');", doc.id));
+            let comparisons = || app.db.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM comparisons", [], |row| row.get::<_, i64>(0)).unwrap();
             app.run(breaks);
             assert!(app.delete(&app.db.conn.lock().unwrap(), &doc.id).is_err(), "{breaks}");
             app.run(mended);
             assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_ok());
             assert_eq!(text(&doc), "a contract");
+            assert_eq!(comparisons(), 1, "{breaks}");
             assert_eq!(app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap(), None);
-            assert!(app.files().is_empty());
+            assert!(app.files().is_empty() && comparisons() == 0);
         }
     }
 }
