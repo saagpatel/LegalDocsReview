@@ -217,6 +217,7 @@ mod tests {
             raw_json: "{}".to_string(),
             coverage: None,
             unconfirmed_types: Vec::new(),
+            skipped: vec![],
         }
     }
 
