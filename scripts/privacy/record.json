@@ -25,6 +25,8 @@
     },
     "create_provider": {
       "src/pages/Settings.tsx": 1,
+      "src-tauri/src/ai/factory.rs": 1,
+      "src-tauri/src/ai/mod.rs": 1,
       "src-tauri/src/commands/analysis_commands.rs": 2,
       "src-tauri/src/commands/report_commands.rs": 2
     },

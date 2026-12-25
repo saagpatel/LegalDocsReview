@@ -1,41 +1,12 @@
 use std::sync::Arc;
 use tauri::{Manager, State};
 
-use crate::ai::{page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::ai::{create_provider, page_ranges, AiProvider, ExtractionResponse, RiskAssessmentResponse};
 use crate::analysis::{self, verify};
 use crate::db::Database;
-use crate::db::{extractions, reports, risk_assessments, settings};
+use crate::db::{extractions, reports, risk_assessments};
 use crate::error::{AppError, AppResult};
 use crate::quote_match::Lookup;
-
-fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
-    let conn = db.conn.lock().expect("db lock poisoned");
-    let provider_name = settings::get(&conn, "ai_provider")?
-        .unwrap_or_else(|| "ollama".to_string());
-
-    match provider_name.as_str() {
-        "ollama" => {
-            let url = settings::get(&conn, "ollama_url")?
-                .unwrap_or_else(|| "http://localhost:11434".to_string());
-            let model = settings::get(&conn, "ollama_model")?
-                .unwrap_or_else(|| "llama3".to_string());
-            Ok(Arc::new(OllamaProvider::new(url, model)))
-        }
-        "claude" => {
-            let api_key = settings::get(&conn, "claude_api_key")?
-                .ok_or_else(|| AppError::Validation("Claude API key not configured".to_string()))?;
-            let model = settings::get(&conn, "claude_model")?;
-            Ok(Arc::new(ClaudeProvider::new(api_key, model)))
-        }
-        "openai" => {
-            let api_key = settings::get(&conn, "openai_api_key")?
-                .ok_or_else(|| AppError::Validation("OpenAI API key not configured".to_string()))?;
-            let model = settings::get(&conn, "openai_model")?;
-            Ok(Arc::new(OpenAiProvider::new(api_key, model)))
-        }
-        other => Err(AppError::Validation(format!("Unknown AI provider: {other}"))),
-    }
-}
 
 #[tauri::command]
 pub async fn generate_report(
