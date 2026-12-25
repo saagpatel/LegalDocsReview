@@ -384,6 +384,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     #[derive(Deserialize)]
     struct RawRisk {
         overall_score: Option<i32>,
+        risk_level: Option<String>,
         flags: Option<Vec<RawFlag>>,
         summary: Option<String>,
     }
@@ -401,11 +402,22 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     let raw: RawRisk = serde_json::from_str(json_str)
         .map_err(|e| AppError::AiProvider(format!("Failed to parse risk JSON: {e}\nRaw: {json_str}")))?;
 
-    let score = raw.overall_score.unwrap_or(50);
+    let score = raw.overall_score.filter(|score| (0..=100).contains(score)).ok_or_else(|| {
+        AppError::AiProvider("The model gave no score from 0 to 100, so no score is shown. Try again or use another model.".to_string())
+    })?;
+    let word = raw.risk_level.unwrap_or_default();
+    let summary = raw.summary.unwrap_or_else(|| "Risk assessment completed.".to_string());
+    let by_score = level_of(score, "");
+    // Not a word about a level that goes with the score.
+    let summary = if word.trim().is_empty() || word.trim().eq_ignore_ascii_case(by_score) {
+        summary
+    } else {
+        format!("The model contradicts itself: it gave the score {score}, which is {by_score}, and called the risk \"{}\". The worse of the two is shown. {summary}", word.trim())
+    };
 
     Ok(RiskAssessmentResponse {
         overall_score: score,
-        risk_level: level_of(score).to_string(),
+        risk_level: level_of(score, &word).to_string(),
         flags: raw
             .flags
             .unwrap_or_default()
@@ -420,7 +432,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
                 suggestion: f.suggestion,
             })
             .collect(),
-        summary: raw.summary.unwrap_or_else(|| "Risk assessment completed.".to_string()),
+        summary,
     })
 }
 
@@ -562,17 +574,29 @@ mod tests {
 
     #[test]
     fn test_parse_risk_defaults() {
-        let json = r#"{"flags": []}"#;
-        let result = parse_risk_response(json).unwrap();
-        assert_eq!(result.overall_score, 50);
-        assert_eq!(result.risk_level, "medium");
+        let result = parse_risk_response(r#"{"overall_score": 50}"#).unwrap();
+        assert_eq!((result.overall_score, result.risk_level.as_str(), result.summary.as_str()), (50, "medium", "Risk assessment completed."));
+        for without in [r#"{"flags": []}"#, r#"{"risk_level": "high"}"#, r#"{"overall_score": 850}"#, r#"{"overall_score": -1}"#] {
+            assert!(parse_risk_response(without).unwrap_err().to_string().contains("no score from 0 to 100"), "{without}");
+        }
     }
 
     #[test]
-    fn the_level_comes_from_the_score_not_from_the_model() {
-        for (score, level) in [(0, "low"), (33, "low"), (34, "medium"), (66, "medium"), (67, "high"), (85, "high")] {
-            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "low"}}"#)).unwrap();
-            assert_eq!(answer.risk_level, level, "{score}");
+    fn the_worse_of_score_and_word_is_shown_and_a_contradiction_is_said() {
+        for (score, word, level, agree) in [
+            (0, "low", "low", true),
+            (33, "Low ", "low", true),
+            (34, "low", "medium", false),
+            (66, "medium", "medium", true),
+            (67, "low", "high", false),
+            (85, "low", "high", false),
+            (8, "high", "high", false),
+            (8, "medium", "medium", false),
+            (8, "critical", "high", false),
+            (40, "", "medium", true),
+        ] {
+            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "{word}", "summary": "Fine."}}"#)).unwrap();
+            assert_eq!((answer.risk_level.as_str(), answer.summary == "Fine."), (level, agree), "{score} {word}: {}", answer.summary);
         }
     }
 
@@ -583,7 +607,7 @@ mod tests {
     }
 
     fn about(v: &str) -> Option<bool> {
-        let json = format!(r#"{{"flags": [{{"description": "d", "about_absence": {v}}}]}}"#);
+        let json = format!(r#"{{"overall_score": 1, "flags": [{{"description": "d", "about_absence": {v}}}]}}"#);
         parse_risk_response(&json).unwrap().flags[0].about_absence
     }
 
@@ -596,7 +620,7 @@ mod tests {
         assert_eq!(about("1"), None, "a number is not said");
         assert_eq!(about("null"), None);
         assert_eq!(about(r#""maybe""#), None);
-        let missing = parse_risk_response(r#"{"flags": [{"description": "d"}]}"#).unwrap();
+        let missing = parse_risk_response(r#"{"overall_score": 1, "flags": [{"description": "d"}]}"#).unwrap();
         assert_eq!(missing.flags[0].about_absence, None, "a missing field is not said");
     }
 }

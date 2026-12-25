@@ -33,8 +33,9 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
   const empty = coverage.empty_pages ?? [];
   const thin = coverage.thin_pages ?? [];
   const edges = coverage.split_edges ?? [];
+  const answered = everyPartAnswered(coverage);
   let line =
-    coverage.complete && empty.length === 0
+    coverage.complete && answered && empty.length === 0
       ? `${thin.length === 0 ? "Read all" : "Went through all"} ${coverage.page_count} ${coverage.page_count === 1 ? "page" : "pages"}`
       : `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
   if (empty.length === 1) {
@@ -62,7 +63,17 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
     );
   }
   for (const note of coverage.notes ?? []) line = addSentence(line, note);
+  if (!answered)
+    line = addSentence(
+      line,
+      "Part of the reading brought no usable answer. Run the analysis again.",
+    );
   return line;
+}
+
+/** An older app called a reading complete although a part of it had failed. */
+export function everyPartAnswered(coverage: Coverage): boolean {
+  return coverage.windows_ok >= coverage.windows_total;
 }
 
 /** True only when the whole contract is known to have been read. */
@@ -71,6 +82,7 @@ export function isComplete(coverage: Coverage | null | undefined): boolean {
     !!coverage &&
     coverage.paged &&
     coverage.complete &&
+    everyPartAnswered(coverage) &&
     (coverage.empty_pages ?? []).length === 0 &&
     (coverage.thin_pages ?? []).length === 0
   );

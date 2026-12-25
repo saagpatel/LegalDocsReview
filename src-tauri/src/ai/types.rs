@@ -89,7 +89,7 @@ impl Coverage {
                 "Read the stored text; pages could not be checked".to_string()
             };
         }
-        let mut line = if self.complete && self.empty_pages.is_empty() {
+        let mut line = if self.complete && self.every_part_answered() && self.empty_pages.is_empty() {
             let n = self.page_count;
             let what = if self.thin_pages.is_empty() { "Read all" } else { "Went through all" };
             format!("{what} {n} {}", if n == 1 { "page" } else { "pages" })
@@ -115,13 +115,21 @@ impl Coverage {
         for n in &self.notes {
             line = add_sentence(&line, n);
         }
+        if !self.every_part_answered() {
+            line = add_sentence(&line, "Part of the reading brought no usable answer. Run the analysis again.");
+        }
         line
+    }
+
+    /// An older app called a reading complete although a part of it had failed.
+    pub fn every_part_answered(&self) -> bool {
+        self.windows_ok >= self.windows_total
     }
 
     /// True only when every page was read and none of them holds almost nothing. Pages with only a
     /// stamp may be scans whose text was never read, so absence cannot be judged.
     pub fn is_whole(&self) -> bool {
-        self.complete && self.thin_pages.is_empty()
+        self.complete && self.every_part_answered() && self.thin_pages.is_empty()
     }
 }
 
@@ -168,13 +176,20 @@ pub struct RiskAssessmentResponse {
     pub summary: String,
 }
 
-/// The level that goes with a score. The model's own word for it can contradict its score.
-pub fn level_of(score: i32) -> &'static str {
-    match score {
-        ..=33 => "low",
-        34..=66 => "medium",
-        67.. => "high",
-    }
+/// The level to show for a score. When the model's own word for it is worse, that one is shown. A word
+/// the app does not know counts as high, so that nothing looks better than the model called it.
+pub fn level_of(score: i32, word: &str) -> &'static str {
+    let from_score = match score {
+        ..=33 => 0,
+        34..=66 => 1,
+        67.. => 2,
+    };
+    let from_word = match word.trim().to_lowercase().as_str() {
+        "" | "low" => 0,
+        "medium" => 1,
+        _ => 2,
+    };
+    ["low", "medium", "high"][from_score.max(from_word)]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

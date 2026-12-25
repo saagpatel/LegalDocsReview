@@ -154,7 +154,7 @@ pub async fn run_risk_assessment(
     if !complete {
         left_out_flags = risk_rules::limit_to_part_reading(&mut risk_result.flags);
         let left_out = left_out_flags.len();
-        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && !c.thin_pages.is_empty());
+        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && c.every_part_answered() && !c.thin_pages.is_empty());
         let line = extraction
             .coverage
             .as_ref()
@@ -198,7 +198,7 @@ pub async fn run_risk_assessment(
     if risk_result.flags.iter().any(|f| f.severity == "high") && risk_result.overall_score < 67 {
         risk_result.overall_score = 67;
     }
-    risk_result.risk_level = level_of(risk_result.overall_score).to_string();
+    risk_result.risk_level = level_of(risk_result.overall_score, &risk_result.risk_level).to_string();
 
     let conn = db.conn.lock().expect("db lock poisoned");
     let ra = risk_assessments::insert(

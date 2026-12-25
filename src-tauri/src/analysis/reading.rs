@@ -338,7 +338,7 @@ pub async fn read_contract(
     }
     let page_count = if paged { all_pages.len() as i32 } else { 0 };
     // Text without page numbers can never be shown to be the whole contract.
-    let complete = paged && read.len() == all_pages.len() && split_edges.is_empty();
+    let complete = paged && windows_ok as usize == windows.len() && read.len() == all_pages.len() && split_edges.is_empty();
     merged.coverage = Some(Coverage {
         page_count,
         read_pages: if paged { read } else { Vec::new() },
@@ -565,7 +565,7 @@ mod tests {
         assert_eq!(c.read_pages, vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(c.split_edges, vec![3]);
         assert!(!c.complete);
-        assert_eq!(c.line(), "Read pages 1-6 of 6. A clause running over the edge after page 3 may have been cut in two.");
+        assert_eq!(c.line(), "Read pages 1-6 of 6. A clause running over the edge after page 3 may have been cut in two. Part of the reading brought no usable answer. Run the analysis again.");
         // With no failure every edge was seen.
         let c = coverage_of(&pages, Fake::new(Some(2000), &[])).await;
         assert!(c.complete && c.split_edges.is_empty(), "{c:?}");
