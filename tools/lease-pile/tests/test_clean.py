@@ -223,9 +223,17 @@ class NothingIsLost(unittest.TestCase):
             '$4<span style="margin-left:-2pt">50</span>': "$450",
             '$4<span style="margin:5pt 0">50</span>': "$450",
             '$4<span style="margin-right:-9pt;padding-right:9pt">50</span>0': "$4500",
+            '3.1<span style="margin-left:calc(1em + 2pt)">10 days</span>': "3.1 10 days",
+            '$4<span style="margin-left:auto">50</span>': "$450",
             '3.1<span style="margin-left:-9pt;padding-left:36pt">10 days</span>': "3.1 10 days",
         }.items():
             self.assertEqual(paragraphs(f"<p>{page}</p>"), [wanted], page)
+
+    def test_an_endless_number_in_a_style_takes_no_minutes(self) -> None:
+        began = time.monotonic()
+        for style in ("font-size:{}pt", "font:{}", "font:{}pt", "margin-left:{}pt", "top:{}pt"):
+            self.assertEqual(paragraphs(f'<p>a<span style="{style.format("9" * 20_000)}">b</span></p>')[0].replace(" ", ""), "ab")
+        self.assertLess(time.monotonic() - began, 2)
 
     def test_a_page_without_text_is_an_error(self) -> None:
         for page in ("<title>Lease", "<style>p {}<p>Lease</p>", "<img src=scan.gif>"):

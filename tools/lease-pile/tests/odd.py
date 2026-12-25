@@ -83,8 +83,8 @@ def lease(seed: int) -> Odd:
     contents = way("contents", "none", "dots", "cells", "bare", "numbers alone", "with parts")
     front = way("in front", "nothing", "opening", "long opening", "short summary", "long summary", "summary in cells")
     inside = way("lists", "none", "1. items", "1. sentences", "1. titles", "(1) items", "html list", "two lists", "year table")
-    odd = way("oddity", "none", "none", "gap", "reserved", "reference", "exhibit line", "short clauses", "amount alone", "twice")
-    ending = way("ending", "witness", "executed", "landlord:", "exhibit only", "nothing")
+    odd = way("oddity", "none", "none", "gap", "reserved", "reference", "exhibit line", "short clauses", "amount alone", "twice", "number lost", "number glued", "signed inside", "lead-in")
+    ending = way("ending", "witness", "executed", "landlord:", "landlord", "name, landlord", "exhibit only", "nothing")
     behind = way("behind", "nothing", "rules", "rules with titles", "work letter", "guaranty")
     count = dice.randint(12, 34)
     titles = [TITLES[n % len(TITLES)] for n in dice.sample(range(len(TITLES)), min(count, len(TITLES)))]
@@ -133,7 +133,11 @@ def lease(seed: int) -> Odd:
         first, last = m.word(), m.word()
         text = f"{first} is agreed. {'' if short else m.sentences(dice.randint(2, 7))} So says {last}."
         head = "" if title_style == "none" else f"{title} - " if title_style == "with a dash" else f"{title}. "
-        if place == "in a cell":
+        if shown.startswith("LOST"):
+            m.put(f"{head}{text}")
+        elif shown.startswith("GLUED"):
+            m.page.append(f"<p><b>{shown[5:]}</b><u>{title}</u>. {text}</p>")
+        elif place == "in a cell":
             m.row(shown, f"{head}{text}")
         elif place == "alone on its line":
             m.put(shown, f"{head}{text}")
@@ -167,11 +171,15 @@ def lease(seed: int) -> Odd:
                 m.put(shown, named(n)) if dice.random() < 0.7 else m.put(f"{shown} {named(n)}")
             else:
                 m.put(f"{n}. {named(n)}")
+            if odd == "lead-in" and n == special:
+                m.put(f"Tenant shall do {(word := m.word())} as follows:")
+                truth.append((_list_number(n, "I") if "I /" in numbering else str(n), [word]))
             for p in range(1, parts[n] + 1):
                 number = f"{n}.{p:02}" if "1.01" in numbering else f"{n}.{p}"
                 clause(number, f"Section {number}" if "Section" in numbering else number, f"Part {chr(64 + p)}", short)
         else:
-            clause(str(n), {"1)": f"{n})", "Section 1.": f"Section {n}."}.get(numbering, f"{n}."), named(n), short)
+            fate = {"number lost": "LOST", "number glued": "GLUED"}.get(odd, "") if n == special else ""
+            clause(str(n), fate + {"1)": f"{n})", "Section 1.": f"Section {n}."}.get(numbering, f"{n}."), named(n), short)
             if "(a)" in numbering:
                 add(*(f"({'abcde'[k]}) {m.sentences(1)}" for k in range(dice.randint(2, 5))))
         if n in with_list:
@@ -197,6 +205,8 @@ def lease(seed: int) -> Odd:
                 add(f"Section {dice.randint(1, count)} of this Lease applies too. {m.sentences(1)}")
             elif odd == "exhibit line":
                 m.put(dice.choice(("Exhibit A - Floor Plan", "Schedule 1", "Exhibit B")))
+            elif odd == "signed inside":
+                m.put("IN WITNESS WHEREOF, the parties have signed.", f"By: {m.word()}", "RIDER TO LEASE")
             elif odd == "amount alone":
                 add("Rent for each square foot:")
                 m.put(f"{dice.randint(2, 40)}.{dice.randint(10, 99)}")
@@ -204,13 +214,13 @@ def lease(seed: int) -> Odd:
                 clause(str(n), f"{n}.", "Added Term")
         if dice.random() < 0.3:
             m.page.append(f"<p align=center>- {n} -</p><hr>")
-    if ending in {"witness", "executed", "landlord:"}:
+    if ending not in {"exhibit only", "nothing"}:
         m.put(
             {
                 "witness": "IN WITNESS WHEREOF, the parties have signed this Lease.",
                 "executed": "EXECUTED as of the date above.",
-                "landlord:": "LANDLORD:",
-            }[ending]
+                "name, landlord": f"{m.word()} LLC, Landlord",
+            }.get(ending, ending.upper())
         )
         m.put(f"By: {m.word()}", f"Name: {m.word()}")
     if behind != "nothing" or ending == "exhibit only":

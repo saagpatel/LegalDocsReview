@@ -42,9 +42,9 @@ LIST_PLACES = {"inside", "outside", "inherit", "initial", "unset"}
 SIDES = re.compile(r"(?<![-\w])(margin|padding)(-left|-right)?\s*:\s*([^;]+)", re.IGNORECASE)
 APART = re.compile(r"display\s*:\s*(?:inline-|table-cell)|float\s*:\s*(?:left|right)", re.IGNORECASE)
 """Styles that set a piece of a line apart, where the text itself has no space."""
-SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]+(?:pt|px|em|rem|%))", re.IGNORECASE)
+SIZE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;]+)|(?<![-\w])font\s*:[^;]*?([\d.]{1,12}(?:pt|px|em|rem|%))", re.IGNORECASE)
 HEIGHT = re.compile(r"(?<![-\w])(vertical-align|top|bottom)\s*:\s*([^;]+)", re.IGNORECASE)
-LENGTH = re.compile(r"([-+]?(?:\d+\.?\d*|\.\d+))(pt|px|in|pc|cm|mm|rem|em|ex|%)?", re.IGNORECASE)
+LENGTH = re.compile(r"([-+]?(?:\d{1,9}\.?\d{0,9}|\.\d{1,9}))(pt|px|in|pc|cm|mm|rem|em|ex|%)?", re.IGNORECASE)
 POINTS = {"pt": 1.0, "px": 0.75, "in": 72.0, "pc": 12.0, "cm": 28.35, "mm": 2.835, "rem": 12.0}
 USUAL_SIZE = 12.0
 NAMED_SIZES = {"xx-small": 6.75, "x-small": 7.5, "small": 9.75, "medium": 12.0, "large": 13.5, "x-large": 18.0, "xx-large": 24.0}
@@ -156,7 +156,9 @@ def _is_apart(style: str) -> bool:
         right = given[0] if side else given[min(1, len(given) - 1)]
         across = {"-left": given[3] if len(given) > 3 else right, "-right": right}
         for at in [side.lower()] if side else list(across):
-            sides[kind.lower(), at] = _points(across[at], USUAL_SIZE) or 0.0
+            points = _points(across[at], USUAL_SIZE)
+            # A length that cannot be read, such as calc(...), is more likely a gap than none.
+            sides[kind.lower(), at] = points if points is not None else 0.0 if across[at] in LEVEL else 1.0
     return any(sides.get(("margin", at), 0.0) + sides.get(("padding", at), 0.0) > 0 for at in ("-left", "-right"))
 
 

@@ -200,6 +200,38 @@ class Lists(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 15)
 
 
+class NothingGoesMissing(unittest.TestCase):
+    def test_a_number_that_was_lost_leaves_a_doubt(self) -> None:
+        for seventh in ("7.Repairs. ", "7 . Repairs. ", "Repairs. "):
+            got = splitting.split([*body(range(1, 7)), seventh + LONG, *body(range(8, 23))])
+            self.assertIn("a number is missing between 6 and 8", got.doubts, seventh)
+        for lines, gap in ((["1.1", "1.2", "1.4"], "1.2 and 1.4"), (["1.1", "3.1"], "1.1 and 3.1"), (["1", "1.2"], "1 and 1.2")):
+            got = splitting.split([f"{number} Use. {LONG}" if "." in number else f"{number}. Use. {LONG}" for number in lines])
+            self.assertIn(f"a number is missing between {gap}", got.doubts)
+        self.assertEqual(splitting.split(sections([(1, 1), (1, 2), (2, 1), (3, 1)])).doubts, [])
+
+    def test_signatures_between_the_clauses_leave_a_doubt(self) -> None:
+        for signed in ([SIGNED], ["LANDLORD", "ACME LLC", "By: ____"]):
+            got = splitting.split([*body(range(1, 10)), *signed, "By: ____", "RIDER TO LEASE", *body(range(10, 13))])
+            self.assertIn("signatures stand between the clauses", got.doubts)
+        self.assertEqual(splitting.split([*body(range(1, 10)), "RIDER TO LEASE", *body(range(10, 13)), SIGNED]).doubts, [])
+
+    def test_a_line_that_leads_in_the_parts_stays(self) -> None:
+        got = split([f"1. Use. {LONG}", "2. RENT", "Tenant shall pay the following, without set-off:", f"2.1 Base. {LONG}", "3. TERM", f"3.1 Years. {LONG}"])
+        self.assertEqual([c.number for c in got], ["1", "2", "2.1", "3.1"])
+        self.assertIn("without set-off", got[1].text)
+
+    def test_signatures_without_a_colon(self) -> None:
+        for party in ("LANDLORD", "ACME LLC, Landlord", "Acme LLC, as Tenant:"):
+            got = split([*body(range(1, 23)), party, "ACME LLC", "By: ____", "Note: bicycle"])
+            self.assertTrue(got[-1].text.endswith(LONG), party)
+
+    def test_a_list_in_the_last_section_of_an_article(self) -> None:
+        points = [f"{n}. {HOUSE}" for n in (1, 2, 3)]
+        lines = [*sections([(1, 1), (2, 1), (3, 1), (3, 2)]), *points, *sections([(4, 1), (5, 1)])]
+        self.assertEqual(splitting.split(lines).doubts, [])
+
+
 class CrossReferences(unittest.TestCase):
     def test_a_line_that_names_another_clause_opens_nothing(self) -> None:
         for line in (
@@ -350,6 +382,12 @@ class WhatDoesNotAddUp(unittest.TestCase):
         ):  # fmt: skip
             with self.subTest(doubt=doubt):
                 self.assertIn(doubt, "; ".join(splitting.split(lines).doubts))
+        untitled = [*body(range(1, 3)), f"3. {LONG.lower()}", *body(range(4, 6)), *(f"{n}. Point. {HOUSE}" for n in (1, 2, 3)), *body(range(6, 23))]
+        self.assertIn("another line in clause 5 looks more like the heading of 3", splitting.split(untitled).doubts)
+        seven = [*body(range(1, 10)), *(f"{n}. {HOUSE}" for n in range(1, 8)), *body(range(10, 23))]
+        self.assertEqual(splitting.split(seven).doubts, [])
+        eight = [*body(range(1, 11)), *(f"{n}. {HOUSE}" for n in range(1, 9)), *body(range(11, 23))]
+        self.assertIn("clause 10 holds 8 numbered texts, perhaps the lease itself", splitting.split(eight).doubts)
         points = [f"{n}. Point. {LONG}" for n in range(1, 6)]
         for lines in ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", *body(range(4, 23))], [*body(range(1, 10)), *points, *body(range(10, 23))]):
             self.assertEqual(splitting.split(lines).doubts, [], "an ordinary list is no reason to doubt")
