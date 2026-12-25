@@ -84,13 +84,23 @@ mod unix {
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            plain(name, open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT)?)
+            plain(name, open_in(&self.open, name, libc::O_RDWR | libc::O_CREAT).map_err(|error| self.say_link(name, error))?)
+        }
+
+        /// The system's own words for a refused link do not say what to do.
+        fn say_link(&self, name: &str, error: io::Error) -> io::Error {
+            match look(&self.open, &CString::new(name).unwrap_or_default()) {
+                Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+                    io::Error::other(format!("{} is a link. The app needs the real file or folder in its place.", self.path.join(name).display()))
+                }
+                _ => error,
+            }
         }
 
         /// Opens a folder in this one. A link in its place is refused, because it could lead to the
         /// files of another installation.
         pub fn folder(&self, name: &str) -> io::Result<OpenFolder> {
-            open_in(&self.open, name, libc::O_RDONLY | libc::O_DIRECTORY).map(OpenFolder)
+            open_in(&self.open, name, libc::O_RDONLY | libc::O_DIRECTORY).map(OpenFolder).map_err(|error| self.say_link(name, error))
         }
 
         pub fn folder_or_create(&self, name: &str) -> io::Result<OpenFolder> {
@@ -104,10 +114,14 @@ mod unix {
 
         /// Whether the path of this name leads to the plain file that is in the open folder. The file
         /// is not opened: to close it again would end the locks that SQLite has on it.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
         pub fn holds(&self, name: &str) -> io::Result<bool> {
-            let by_path = std::fs::symlink_metadata(self.path.join(name))?;
-            let own = look(&self.open, &CString::new(name)?)?;
-            Ok(by_path.is_file() && (own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino()))
+            let looks = std::fs::symlink_metadata(self.path.join(name)).and_then(|by_path| Ok((by_path, look(&self.open, &CString::new(name)?)?)));
+            match looks {
+                Ok((by_path, own)) => Ok(by_path.is_file() && (own.st_dev as u64, own.st_ino as u64) == (by_path.dev(), by_path.ino())),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(error) => Err(error),
+            }
         }
     }
 }
@@ -142,7 +156,6 @@ impl DataFolder {
         std::fs::create_dir_all(self.path.join(name))?;
         self.folder(name)
     }
-
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self { path: path.into() })
     }
@@ -157,5 +170,50 @@ impl DataFolder {
 
     pub fn holds(&self, name: &str) -> io::Result<bool> {
         Ok(std::fs::symlink_metadata(self.path.join(name))?.is_file())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn a_link_or_a_folder_is_not_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let docs = DataFolder::open(dir.path()).unwrap().folder_or_create("documents").unwrap();
+        let path = dir.path().join("documents");
+        docs.create("file").unwrap();
+        std::fs::create_dir(path.join("folder")).unwrap();
+        symlink(path.join("file"), path.join("link")).unwrap();
+        for name in ["folder", "link"] {
+            assert!(docs.remove(name).unwrap_err().to_string().contains("in its place"), "{name}");
+            assert!(path.join(name).symlink_metadata().is_ok(), "{name}");
+            assert!(docs.open(name).is_err(), "{name}");
+        }
+        docs.remove("file").unwrap();
+        assert!(!path.join("file").exists());
+    }
+
+    #[test]
+    fn only_a_plain_file_that_its_path_leads_to_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let folder = DataFolder::open(&real).unwrap();
+        folder.open_or_create("file").unwrap();
+        std::fs::create_dir(real.join("folder")).unwrap();
+        symlink(real.join("file"), real.join("link")).unwrap();
+        for (name, held) in [("file", true), ("folder", false), ("link", false), ("nothing", false)] {
+            assert_eq!(folder.holds(name).unwrap(), held, "{name}");
+        }
+        let error = folder.open_or_create("link").unwrap_err().to_string();
+        assert!(error.contains("link is a link"), "{error}");
+        // The path leads to nothing, and then to another folder with a file of that name.
+        std::fs::rename(&real, dir.path().join("away")).unwrap();
+        assert!(!folder.holds("file").unwrap());
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("file"), "").unwrap();
+        assert!(!folder.holds("file").unwrap());
     }
 }

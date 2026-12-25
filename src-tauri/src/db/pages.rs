@@ -5,6 +5,7 @@ use rusqlite::{params, Connection};
 use serde::Serialize;
 
 use crate::db::Database;
+use crate::documents::store;
 use crate::error::AppResult;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -103,7 +104,7 @@ pub async fn ensure(db: &Database, document_id: &str) -> AppResult<PageSet> {
 
 pub(crate) async fn ensure_with<F, Fut>(db: &Database, document_id: &str, read: F) -> AppResult<PageSet>
 where
-    F: FnOnce(std::path::PathBuf) -> Fut,
+    F: FnOnce(store::StoredPdf) -> Fut,
     Fut: std::future::Future<Output = AppResult<crate::documents::pdf::PdfExtractionResult>>,
 {
     let (doc, failed_with) = {
@@ -128,20 +129,13 @@ where
     if failed_with.as_deref() == Some(crate::documents::pdf::READER_VERSION) {
         return none(NoPages::Unreadable);
     }
-    let path = crate::documents::store::pdf_of(db, &doc);
-    if !path.is_file() {
-        return none(NoPages::FileGone);
-    }
-    // Only the file that was uploaded may fill in its pages.
-    match crate::documents::compute_file_hash(&path) {
-        Ok(h) if h == doc.file_hash => {}
-        _ => return none(NoPages::FileChanged),
-    }
-
-    let result = read(path).await;
+    let result = read(store::pdf_of(db, &doc)?).await;
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
+        // Only the file that was uploaded may fill in its pages.
+        Err(crate::error::AppError::NotFound(_)) => none(NoPages::FileGone),
+        Err(crate::error::AppError::Validation(_)) => none(NoPages::FileChanged),
         // The text was read but the page numbers cannot be trusted: store no pages, and do not try again.
         Ok(extracted) if extracted.pages.is_empty() => {
             conn.execute(
@@ -365,6 +359,24 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_changes_right_before_it_is_read_gives_no_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::in_memory().unwrap();
+        let id = old_document(&db, dir.path(), &[lines("A")], true);
+        let path = dir.path().join("old.pdf");
+        let own = std::fs::read(&path).unwrap();
+        let set = run(ensure_with(&db, &id, |pdf| {
+            std::fs::write(&path, build_pdf(&[lines("B"), lines("C")])).unwrap();
+            crate::documents::pdf::read_blocking(pdf)
+        }))
+        .unwrap();
+        assert_eq!((set.pages.len(), set.missing), (0, Some(NoPages::FileChanged)));
+        assert_eq!(marker(&db, &id), None);
+        std::fs::write(&path, &own).unwrap();
+        assert_eq!(run(ensure(&db, &id)).unwrap().pages.len(), 1);
+    }
+
+    #[test]
     fn a_failure_that_may_pass_is_not_remembered() {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::in_memory().unwrap();
@@ -405,11 +417,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::in_memory().unwrap();
         let id = old_document(&db, dir.path(), &[lines("A")], true);
-        let set = run(ensure_with(&db, &id, |path| {
+        let set = run(ensure_with(&db, &id, |pdf| {
             let free = db.conn.try_lock().is_ok();
             async move {
                 assert!(free, "the lock was held while the PDF was being read");
-                crate::documents::pdf::extract_text(&path)
+                crate::documents::pdf::read_blocking(pdf).await
             }
         }))
         .unwrap();

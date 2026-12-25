@@ -9,13 +9,13 @@
 //! Nothing looks for such a file at the start: a file without a row need not be the app's own.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Seek};
+use std::io::{self, ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::{Uuid, Variant, Version};
 
-use super::hash_and_size;
+use super::{hash_and_size, hash_of};
 use crate::data_folder::{DataFolder, OpenFolder};
 use crate::db::documents::{self, CreateDocument, Document};
 use crate::db::Database;
@@ -40,15 +40,62 @@ fn is_uploaded(id: &str) -> bool {
     })
 }
 
-/// Where to read the PDF of a document: the app's own file for it in this data folder, if that is the
-/// one that was uploaded. The stored path counts only for documents of earlier versions, and when the
-/// own file is gone or changed. In a copied data folder it still names the files of the first one.
-pub fn pdf_of(db: &Database, doc: &Document) -> PathBuf {
-    let own = db.folder_if_any().filter(|_| is_uploaded(&doc.id)).and_then(|folder| {
-        let mut file = folder.folder(DOCUMENTS).ok()?.open(&file_name(&doc.id)).ok()?;
-        (hash_and_size(&mut file).ok()?.0 == doc.file_hash).then(|| stored_path(folder, &doc.id))
-    });
-    own.unwrap_or_else(|| PathBuf::from(&doc.stored_path))
+/// The PDF of a document, to be read later, when nobody waits for the database or a slow disk.
+pub struct StoredPdf {
+    name: Option<String>,
+    folder: Option<DataFolder>,
+    stored: PathBuf,
+    hash: String,
+}
+
+const GONE: &str = "The PDF of this document is gone. Please upload the contract again";
+const ANOTHER: &str = "The stored PDF is not the one that was uploaded, so it was not read. Please upload the contract again.";
+
+pub fn pdf_of(db: &Database, doc: &Document) -> AppResult<StoredPdf> {
+    Ok(StoredPdf {
+        name: is_uploaded(&doc.id).then(|| file_name(&doc.id)),
+        folder: db.folder_if_any().map(|folder| folder.try_clone()).transpose()?,
+        stored: PathBuf::from(&doc.stored_path),
+        hash: doc.file_hash.clone(),
+    })
+}
+
+impl StoredPdf {
+    /// A PDF as it is there now.
+    #[cfg(test)]
+    pub fn at(path: &Path) -> Self {
+        Self { name: None, folder: None, stored: path.into(), hash: super::compute_file_hash(path).unwrap() }
+    }
+
+    /// The content of the PDF that was uploaded, and of no other. The app's own file for the document in
+    /// this data folder comes first. The stored path counts only for documents of earlier versions, and
+    /// when the own file is gone or changed. In a copied data folder it still names the files of the
+    /// first one.
+    pub fn load(self) -> AppResult<Vec<u8>> {
+        let own = self.load_own();
+        if let Ok(Some(bytes)) = own {
+            return Ok(bytes);
+        }
+        match fs::read(&self.stored) {
+            Ok(bytes) if hash_of(&bytes) == self.hash => Ok(bytes),
+            Ok(_) => Err(AppError::Validation(ANOTHER.into())),
+            Err(error) if error.kind() == ErrorKind::NotFound => match own {
+                // Its own file is there, but it is another one.
+                Ok(_) => Err(AppError::Validation(ANOTHER.into())),
+                Err(error) if error.kind() == ErrorKind::NotFound => Err(AppError::NotFound(GONE.into())),
+                Err(error) => Err(error.into()),
+            },
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// `None` when the file is not the one that was uploaded.
+    fn load_own(&self) -> io::Result<Option<Vec<u8>>> {
+        let (Some(name), Some(folder)) = (&self.name, &self.folder) else { return Err(ErrorKind::NotFound.into()) };
+        let mut bytes = Vec::new();
+        folder.folder(DOCUMENTS)?.open(name)?.read_to_end(&mut bytes)?;
+        Ok((hash_of(&bytes) == self.hash).then_some(bytes))
+    }
 }
 
 /// Copies a file into the app's folder and adds it as a document. The copy is made, read and, after
@@ -392,16 +439,43 @@ mod tests {
         run(&second.id).unwrap();
         let compared = tauri::async_runtime::block_on(crate::analysis::compare::compare_documents(&db, &doc.id, &second.id)).unwrap();
         assert!(!compared.differences.contains("could not be checked again"), "{}", compared.differences);
-        // A file that is not the uploaded one does not count, nor does a link.
-        let own = stored_path(db.folder(), &doc.id);
-        assert_eq!(pdf_of(&db, &doc), own);
-        let kept = dir.path().join("kept.pdf");
-        fs::rename(&own, &kept).unwrap();
-        std::os::unix::fs::symlink(&kept, &own).unwrap();
-        assert_eq!(pdf_of(&db, &doc), Path::new(&doc.stored_path));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_uploaded_pdf_is_read_and_the_rest_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let (db, source, mut doc) = installation(&dir.path().join("first"));
+        let uploaded = fs::read(&source).unwrap();
+        let own = PathBuf::from(&doc.stored_path);
+        let elsewhere = dir.path().join("elsewhere.pdf");
+        doc.stored_path = elsewhere.to_string_lossy().into();
+        let load = |doc: &Document| pdf_of(&db, doc).unwrap().load().map_err(|error| error.to_string());
+        assert_eq!(load(&doc).unwrap(), uploaded);
+        // Its own file is another one now, and then a link, and then gone: the stored path counts.
+        let other = |path: &Path| fs::write(path, "something else").unwrap();
+        for spoil in [other, |path: &Path| std::os::unix::fs::symlink("/nowhere", path).unwrap(), |_: &Path| ()] {
+            fs::remove_file(&own).unwrap();
+            spoil(&own);
+            fs::write(&elsewhere, &uploaded).unwrap();
+            assert_eq!(load(&doc).unwrap(), uploaded);
+            other(&elsewhere);
+            assert!(load(&doc).unwrap_err().contains("not the one that was uploaded"));
+            let _ = fs::remove_file(&own);
+            other(&own);
+        }
+        fs::remove_file(&elsewhere).unwrap();
+        assert!(load(&doc).unwrap_err().contains("not the one that was uploaded"));
         fs::remove_file(&own).unwrap();
-        fs::write(&own, "something else").unwrap();
-        assert_eq!(pdf_of(&db, &doc), Path::new(&doc.stored_path));
+        assert!(load(&doc).unwrap_err().contains("The PDF of this document is gone"));
+        // A link in place of the whole folder is named, not followed.
+        let docs = own.parent().unwrap();
+        let away = dir.path().join("away");
+        fs::rename(docs, &away).unwrap();
+        fs::write(away.join(own.file_name().unwrap()), &uploaded).unwrap();
+        std::os::unix::fs::symlink(&away, docs).unwrap();
+        let error = load(&doc).unwrap_err();
+        assert!(error.contains("documents is a link"), "{error}");
     }
 
     const OTHER_IDS: [&str; 6] = ["../outside", "lease", "0A1B2C3D-0000-4000-8000-000000000000",
@@ -412,15 +486,15 @@ mod tests {
     #[test]
     fn an_id_that_no_upload_has_made_names_no_file() {
         let dir = tempfile::tempdir().unwrap();
-        let (db, _, mut doc) = installation(&dir.path().join("first"));
+        let (db, _, doc) = installation(&dir.path().join("first"));
         let docs = db.folder().path.join(DOCUMENTS);
         for id in OTHER_IDS {
-            fs::copy(stored_path(db.folder(), &doc.id), docs.join(file_name(id))).unwrap();
-            let other = Document { id: id.into(), stored_path: "/elsewhere/old.pdf".into(), ..doc.clone() };
-            assert_eq!(pdf_of(&db, &other), Path::new("/elsewhere/old.pdf"), "{id}");
+            fs::copy(&doc.stored_path, docs.join(file_name(id))).unwrap();
+            let other = Document { id: id.into(), stored_path: String::new(), ..doc.clone() };
+            assert!(pdf_of(&db, &other).unwrap().load().is_err(), "{id}");
         }
-        doc.stored_path = String::new();
-        assert_eq!(pdf_of(&db, &doc), stored_path(db.folder(), &doc.id));
+        let own = Document { stored_path: String::new(), ..doc };
+        assert!(pdf_of(&db, &own).unwrap().load().is_ok());
     }
 
     /// The upload waits for the database while a copy takes the place of the data folder.
@@ -436,7 +510,8 @@ mod tests {
             conn.execute_batch(breaks).unwrap();
             let doc = std::thread::scope(|scope| {
                 let upload = scope.spawn(|| upload(&db, &source, db.folder(), "lease".into()));
-                while pdfs(&first) == 1 {
+                let started = std::time::Instant::now();
+                while pdfs(&first) == 1 && started.elapsed().as_secs() < 30 {
                     std::thread::yield_now();
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
@@ -451,10 +526,10 @@ mod tests {
             });
             assert_eq!(pdfs(&first), 2, "nothing of the copy is gone");
             assert_eq!(pdfs(&away), if breaks.is_empty() { 2 } else { 1 });
-            drop(db);
             if let Ok(doc) = doc {
-                let db = crate::only_one::open(&away).unwrap();
-                assert_eq!(compute_file_hash(&pdf_of(&db, &doc)).unwrap(), doc.file_hash);
+                // At once, and not only after a restart.
+                let read = tauri::async_runtime::block_on(crate::commands::document_commands::extract_text_for(&db, &doc.id));
+                assert!(read.unwrap().raw_text.unwrap().contains("Rent is due monthly."));
             } else {
                 assert!(!breaks.is_empty());
             }
@@ -468,8 +543,22 @@ mod tests {
         let other = app.dir.path().join("other installation");
         fs::create_dir(&other).unwrap();
         std::os::unix::fs::symlink(&other, &app.docs).unwrap();
-        assert!(app.upload("a contract").is_err());
+        assert!(app.upload("a contract").unwrap_err().to_string().contains("documents is a link"));
         assert!(app.files().is_empty());
+    }
+
+    /// The stored path is damaged there, but nobody needs it. The disks of a Mac take no such name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_whose_name_is_not_utf_8_takes_an_upload() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join(std::ffi::OsStr::from_bytes(b"data \xff"));
+        let db = crate::only_one::open(&folder).unwrap();
+        let source = dir.path().join("Lease.pdf");
+        fs::write(&source, "a contract").unwrap();
+        let doc = upload(&db, &source, db.folder(), "lease".into()).unwrap();
+        assert_eq!(pdf_of(&db, &doc).unwrap().load().unwrap(), b"a contract");
     }
 
     #[cfg(not(unix))]

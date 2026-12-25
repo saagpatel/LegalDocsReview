@@ -52,8 +52,8 @@ async fn look_again(db: &Database, id: &str) -> AppResult<Option<pdf::Unseen>> {
     if stored.is_empty() {
         return Ok(None);
     }
-    let Ok(read) = pdf::read_blocking(store::pdf_of(db, &doc)).await else { return Ok(None) };
-    let same = read.file_hash == doc.file_hash && read.pages.iter().eq(stored.iter().map(|page| &page.text));
+    let Ok(read) = pdf::read_blocking(store::pdf_of(db, &doc)?).await else { return Ok(None) };
+    let same = read.pages.iter().eq(stored.iter().map(|page| &page.text));
     Ok(same.then_some(read.unseen))
 }
 

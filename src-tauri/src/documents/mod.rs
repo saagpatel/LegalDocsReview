@@ -2,10 +2,13 @@ pub(crate) mod pdf;
 pub(crate) mod store;
 
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use std::path::Path;
 
+#[cfg(test)]
 use crate::error::AppResult;
 
+#[cfg(test)]
 pub fn compute_file_hash(path: &Path) -> AppResult<String> {
     Ok(hash_of(&std::fs::read(path)?))
 }

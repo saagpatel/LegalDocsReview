@@ -11,9 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A document is deleted before its PDF, and only the PDF that the app has named after it in its own folder goes along. A PDF from an earlier version, which two documents can share, is kept, and so is every PDF on Windows. The app says where they were stored
 - The app finds the PDF of an uploaded document by the document's id in its own data folder. So a copy of the data folder reads its own files, and an upload lands in the right folder even if that is moved meanwhile
-- The app opens its data folder once, at the start, and stays in it even if a link to it leads elsewhere later. It does not start when a link stands in place of the database or the lock, because that could lead to another installation
+- A document whose reading was cut short, because the app was closed, is read when it is opened. If its PDF is gone, the app says so
+- A document no longer gets the text or the pages of another PDF that has taken the place of its own. The app says that the stored PDF is not the uploaded one
+- On macOS and Linux the app opens its data folder once, at the start, and stays in it even if a link to it leads elsewhere later. It does not start when a link stands in place of the database or the lock, because that could lead to another installation
 - Comparisons that name a deleted document go with it, because they quote it, also those that earlier versions left behind
 - The text file of a new report is named after the whole report id and never replaces another one. On macOS and Linux only its owner can read it
+- When an upload ends after you have gone to another page, the app stays there
 - Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another that was uploaded since
 - An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version
 - The same contract is analyzed only once at a time, so an older run no longer replaces a newer result
