@@ -30,7 +30,8 @@ fn store(db: &Database, key: &str, value: &str, choice: &Choice) -> AppResult<()
         let conn = db.conn.lock().expect("db lock poisoned");
         let before = recipient(&conn)?;
         settings::set(&conn, key, value)?;
-        if recipient(&conn)? != before {
+        // It is stored now. A choice that cannot be read any more may be another one.
+        if !recipient(&conn).is_ok_and(|now| now == before) {
             tell();
         }
         Ok(())
@@ -57,5 +58,18 @@ mod tests {
         assert!(stops("ai_provider", "claude"));
         assert!(!stops("ollama_url", "http://localhost:11434"), "Ollama is not in use");
         assert!(!stops("claude_api_key", "made up"));
+    }
+
+    #[test]
+    fn a_choice_that_is_stored_but_cannot_be_read_stops_what_runs() {
+        let db = Database::in_memory().unwrap();
+        // What is stored turns into something that is no text.
+        let spoil = "CREATE TRIGGER spoil AFTER INSERT ON settings BEGIN UPDATE settings SET value = x'ff' WHERE key = NEW.key; END;";
+        db.conn.lock().unwrap().execute_batch(spoil).unwrap();
+        let choice = Choice::default();
+        let news = choice.subscribe();
+        store(&db, "ai_provider", "claude", &choice).unwrap();
+        assert!(recipient(&db.conn.lock().unwrap()).is_err());
+        assert!(news.has_changed().unwrap());
     }
 }

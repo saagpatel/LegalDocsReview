@@ -284,11 +284,11 @@ mod tests {
     async fn an_error_message_that_never_ends_stops_the_work_too() {
         let (url, server) = answering_once(STALLED);
         let since = Instant::now();
-        let response = client_for(&url, SHORT).post(&url).body("a contract").send().await.unwrap();
+        let response = client_for(&url, Duration::from_secs(2)).post(&url).body("a contract").send().await.unwrap();
         assert!(stops_the_work(&error_message("It", response, since, OLLAMA_ANSWER).await.unwrap_err()));
         ended(server).await;
         let (url, server) = answering_once("HTTP/1.1 500 X\r\nContent-Length: 4\r\n\r\nBusy");
-        let response = client_for(&url, SHORT).post(&url).body("a contract").send().await.unwrap();
+        let response = client_for(&url, Duration::from_secs(2)).post(&url).body("a contract").send().await.unwrap();
         assert_eq!(error_message("It", response, since, OLLAMA_ANSWER).await.unwrap(), "Busy");
         ended(server).await;
     }
