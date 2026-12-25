@@ -143,18 +143,6 @@ impl AiProvider for OpenAiProvider {
         super::ollama::parse_risk_response_public(&response)
     }
 
-    async fn compare_documents(
-        &self,
-        text_a: &str,
-        text_b: &str,
-        contract_type: &ContractType,
-    ) -> AppResult<ComparisonResponse> {
-        let system = prompts::comparison_system_prompt().to_string();
-        let prompt = prompts::comparison_user_prompt(text_a, text_b, contract_type);
-        let response = self.call_api(&system, &prompt, 4096, true).await?;
-        super::ollama::parse_comparison_response_public(&response)
-    }
-
     async fn generate_summary(
         &self,
         extraction: &ExtractionResponse,

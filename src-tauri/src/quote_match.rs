@@ -8,6 +8,9 @@
 //! and white space do not count. A hyphen counts, except at a line end, where nobody can tell
 //! whether it belongs to the word. Every folded character remembers where it came from. Then the
 //! quote must stand in the contract word for word, and it may not cut a word or a number in two.
+//!
+//! A quote may run over a page edge. Then running headers, footers and page numbers between its two
+//! halves are skipped, and the answer names every line that was skipped.
 
 /// A quote of fewer words than this proves nothing and is not looked for.
 const MIN_WORDS: usize = 3;
@@ -44,6 +47,8 @@ pub struct Place {
     /// The words just before and after the quote. `None` only at the start or end of the contract.
     pub before: Option<String>,
     pub after: Option<String>,
+    /// Lines at a page edge that stand inside the quote and were skipped.
+    pub skipped: Vec<String>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,13 +75,17 @@ struct Folded {
 /// A contract made ready for looking up quotes.
 pub struct Contract<'a> {
     pages: Vec<PageText<'a>>,
-    text: Folded,
+    whole: Folded,
+    edges: Vec<Vec<EdgeLine>>,
+    without_edges: Folded,
 }
 
 impl<'a> Contract<'a> {
     pub fn new(pages: Vec<PageText<'a>>) -> Self {
-        let text = fold_pages(&pages.iter().map(|p| p.text).collect::<Vec<_>>());
-        Self { pages, text }
+        let texts: Vec<&str> = pages.iter().map(|p| p.text).collect();
+        let edges = edge_lines(&texts);
+        let (whole, without_edges) = (fold_pages(&texts, &[]), fold_pages(&texts, &edges));
+        Self { pages, whole, edges, without_edges }
     }
 
     pub fn find(&self, quote: &str) -> Lookup {
@@ -85,15 +94,36 @@ impl<'a> Contract<'a> {
         if words < MIN_WORDS {
             return Lookup::TooShort;
         }
-        let mut places = (0..self.text.chars.len()).filter_map(|start| Some((start, stands_at(&self.text.chars, start, &quote)?)));
-        let Some((start, end)) = places.next() else { return Lookup::Missing };
-        Lookup::Found(Place { spans: self.spans(start, end), several: places.next().is_some(), before: self.before(start), after: self.after(end) })
+        let look = |text: &Folded| {
+            let mut places = (0..text.chars.len()).filter_map(|start| Some((start, stands_at(&text.chars, start, &quote)?)));
+            let (start, end) = places.next()?;
+            let spans = self.spans(text, start, end);
+            Some(Place { spans, several: places.next().is_some(), before: self.before(text, start), after: self.after(text, end), skipped: vec![] })
+        };
+        look(&self.whole)
+            .or_else(|| look(&self.without_edges).map(|place| Place { skipped: self.skipped(&place.spans), ..place }))
+            .map_or(Lookup::Missing, Lookup::Found)
     }
 
-    fn spans(&self, start: usize, end: usize) -> Vec<Span> {
+    /// The edge lines between the pages of a quote: what follows it on a page it leaves, and what
+    /// comes before it on a page it enters.
+    fn skipped(&self, spans: &[Span]) -> Vec<String> {
+        let page = |s: &Span| self.pages.iter().position(|p| p.page == s.page).unwrap_or(0);
+        let mut lines = Vec::new();
+        for pair in spans.windows(2) {
+            let (left, entered) = (page(&pair[0]), page(&pair[1]));
+            for at in left..=entered {
+                let within = |l: &&EdgeLine| (at > left || l.start >= pair[0].end) && (at < entered || l.end <= pair[1].start);
+                lines.extend(self.edges[at].iter().filter(within).map(|l| self.pages[at].text[l.start..l.end].trim().to_string()));
+            }
+        }
+        lines
+    }
+
+    fn spans(&self, text: &Folded, start: usize, end: usize) -> Vec<Span> {
         let mut spans: Vec<Span> = Vec::new();
         let mut last_page = None;
-        for (c, o) in self.text.chars[start..end].iter().zip(&self.text.origin[start..end]) {
+        for (c, o) in text.chars[start..end].iter().zip(&text.origin[start..end]) {
             if matches!(*c, ' ' | MAYBE_SPACE) {
                 continue;
             }
@@ -107,20 +137,20 @@ impl<'a> Contract<'a> {
     }
 
     /// The contract's own characters at a place of the folded text.
-    fn original(&self, at: usize) -> &str {
-        let o = self.text.origin[at];
+    fn original(&self, text: &Folded, at: usize) -> &str {
+        let o = text.origin[at];
         &self.pages[o.page].text[o.start..o.end]
     }
 
     /// The words from one place to another as the contract writes them.
-    fn words(&self, start: usize, end: usize) -> Vec<String> {
+    fn words(&self, text: &Folded, start: usize, end: usize) -> Vec<String> {
         let mut out = String::new();
         for at in start..end {
-            let c = self.text.chars[at];
+            let c = text.chars[at];
             if matches!(c, ' ' | MAYBE_SPACE) {
                 out.push(' ');
-            } else if at == start || self.text.origin[at] != self.text.origin[at - 1] {
-                out.push_str(self.original(at));
+            } else if at == start || text.origin[at] != text.origin[at - 1] {
+                out.push_str(self.original(text, at));
             }
             if c == LINE_HYPHEN {
                 out.push(' ');
@@ -129,17 +159,17 @@ impl<'a> Contract<'a> {
         out.split_whitespace().map(str::to_string).collect()
     }
 
-    fn before(&self, start: usize) -> Option<String> {
-        let word_start = |at: usize| self.text.chars[..at.saturating_sub(1)].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
+    fn before(&self, text: &Folded, start: usize) -> Option<String> {
+        let word_start = |at: usize| text.chars[..at.saturating_sub(1)].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
         let mut from = start;
         for _ in 0..WORDS_AROUND {
             from = word_start(from);
         }
-        Some(self.words(from, start).join(" ")).filter(|w| !w.is_empty())
+        Some(self.words(text, from, start).join(" ")).filter(|w| !w.is_empty())
     }
 
-    fn after(&self, end: usize) -> Option<String> {
-        let words = self.words(end, self.text.chars.len().min(end + 40 * WORDS_AROUND));
+    fn after(&self, text: &Folded, end: usize) -> Option<String> {
+        let words = self.words(text, end, text.chars.len().min(end + 40 * WORDS_AROUND));
         Some(words[..words.len().min(WORDS_AROUND)].join(" ")).filter(|w| w.contains(char::is_alphanumeric))
     }
 }
@@ -165,7 +195,8 @@ fn is_accent(c: char) -> bool {
     matches!(c, '\u{0300}'..='\u{036F}')
 }
 
-fn fold_char(c: char, out: &mut Vec<char>) {
+/// One way of writing for ligatures, quotation marks, dashes and spaces. Letters keep their case.
+fn plain_type(c: char, out: &mut Vec<char>) {
     match c {
         'ﬁ' => out.extend(['f', 'i']),
         'ﬂ' => out.extend(['f', 'l']),
@@ -178,32 +209,63 @@ fn fold_char(c: char, out: &mut Vec<char>) {
         '\u{2010}'..='\u{2013}' | '\u{2212}' => out.push('-'),
         // A long dash parts two phrases, so it never glues two words together.
         '\u{2014}' | '\u{2015}' => out.extend([' ', '-', ' ']),
-        '•' | '‣' | '◦' | '●' | '▪' | '■' | '○' => out.push(' '),
         '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}' => {}
         '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
         c if c.is_whitespace() => out.push(' '),
-        c => {
-            for c in c.to_lowercase() {
-                let split = ACCENTS.iter().find_map(|(accent, with, without)| {
-                    let at = with.chars().position(|w| w == c)?;
-                    Some([without.chars().nth(at)?, *accent])
-                });
-                match split {
-                    Some(parts) => out.extend(parts),
-                    None => out.push(c),
-                }
-            }
+        c => out.push(c),
+    }
+}
+
+/// An accented small letter taken apart.
+fn split_accent(c: char) -> Option<[char; 2]> {
+    let find = |(accent, with, without): &(char, &str, &str)| Some([without.chars().nth(with.chars().position(|w| w == c)?)?, *accent]);
+    if c.is_ascii() { None } else { ACCENTS.iter().find_map(find) }
+}
+
+fn fold_char(c: char, out: &mut Vec<char>) {
+    if matches!(c, '•' | '‣' | '◦' | '●' | '▪' | '■' | '○') {
+        return out.push(' ');
+    }
+    let from = out.len();
+    plain_type(c, out);
+    for c in out.split_off(from).into_iter().flat_map(char::to_lowercase) {
+        match split_accent(c) {
+            Some(parts) => out.extend(parts),
+            None => out.push(c),
         }
     }
 }
 
-fn fold_pages(pages: &[&str]) -> Folded {
+/// A word as it is written, apart from the shape of its quotation marks, dashes and ligatures.
+pub fn as_written(word: &str) -> String {
+    let mut plain = Vec::new();
+    word.chars().for_each(|c| plain_type(c, &mut plain));
+    let mut out = String::new();
+    for c in plain.into_iter().filter(|c| *c != SOFT_HYPHEN) {
+        let small = c.to_lowercase().next().unwrap_or(c);
+        match split_accent(small) {
+            Some([letter, accent]) => out.extend([if small == c { letter } else { letter.to_ascii_uppercase() }, accent]),
+            None => out.push(c),
+        }
+    }
+    out.trim().to_string()
+}
+
+/// A word without case, hyphens and bullets, to find where two texts run alongside each other.
+pub fn loosely(word: &str) -> String {
+    fold_pages(&[word], &[]).chars.into_iter().filter(|c| *c != '-').collect()
+}
+
+/// Fold the pages into one text. The lines in `skip`, given per page, count as white space.
+fn fold_pages(pages: &[&str], skip: &[Vec<EdgeLine>]) -> Folded {
     let mut raw: Vec<(char, Origin)> = Vec::new();
     let mut buf: Vec<char> = Vec::new();
     for (page, text) in pages.iter().enumerate() {
+        let skipped = skip.get(page).map_or(&[][..], |v| v.as_slice());
         for (start, c) in text.char_indices() {
             buf.clear();
-            fold_char(c, &mut buf);
+            let gone = skipped.iter().any(|l| start >= l.start && start < l.end);
+            fold_char(if gone { '\n' } else { c }, &mut buf);
             let origin = Origin { page, start, end: start + c.len_utf8() };
             raw.extend(buf.iter().map(|f| (*f, origin)));
         }
@@ -266,7 +328,7 @@ fn fold_quote(quote: &str) -> Vec<char> {
         }
         from = at + 1;
     }
-    let folded = fold_pages(&[&quote]).chars;
+    let folded = fold_pages(&[&quote], &[]).chars;
     let start = folded.iter().take_while(|c| matches!(c, '\'' | '"' | ' ')).count();
     let start = start + if folded[start..].starts_with(&['.', '.', '.']) { 3 } else { 0 };
     let rest = &folded[start..];
@@ -334,6 +396,141 @@ fn cuts(text: &[char], at: usize) -> bool {
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
         || (word(a) && b == ' ' && scale(at + 1))
         || (a == ' ' && word(before) && scale(at))
+}
+
+// ---- running headers, footers and page numbers ----
+
+/// A line at the top or bottom of a page that is no part of the contract's sentences.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EdgeLine {
+    pub start: usize,
+    pub end: usize,
+    /// The line, with "#" for a number that counts the pages.
+    pub shape: String,
+    /// How far that number is ahead of the page's place in the contract, which starts at 0.
+    pub ahead: Option<i64>,
+}
+
+/// The places an edge line can stand in: the first three lines of a page and the last three.
+const TOP: [&str; 3] = ["top 1", "top 2", "top 3"];
+const BOTTOM: [&str; 3] = ["bottom 1", "bottom 2", "bottom 3"];
+
+/// The shapes of a line: as it is, and with "#" for each number in turn, together with how far that
+/// number is ahead of the page. "of 9" behind it is a "#" too when there are nine pages.
+fn shapes(line: &str, page: usize, pages: usize) -> Vec<(String, Option<i64>)> {
+    let words: Vec<String> = line.replace('/', " / ").split_whitespace().map(str::to_string).collect();
+    let mut out = vec![(line.split_whitespace().collect::<Vec<_>>().join(" "), None)];
+    for (i, word) in words.iter().enumerate() {
+        let core = word.trim_matches(|c: char| !c.is_alphanumeric());
+        if core.is_empty() || core.len() > 4 || !core.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(number) = core.parse::<i64>() else { continue };
+        let mut shape = words.clone();
+        shape[i] = word.replace(core, "#");
+        if let [between, total] = &mut shape[(i + 1).min(words.len())..(i + 3).min(words.len())] {
+            if (between == "of" || between == "/") && *total == pages.to_string() {
+                *total = "#".to_string();
+            }
+        }
+        out.push((shape.join(" "), Some(number - page as i64)));
+    }
+    out
+}
+
+/// True for the shape of a line that is nothing but a page number: "#", "- # -", "Page # of 9".
+pub fn is_page_number(shape: &str) -> bool {
+    let rest = shape.to_lowercase().replace("page", " ").replace("of", " ");
+    let first = shape.find(|c: char| c == '#' || c.is_ascii_digit());
+    first.is_some_and(|at| shape[at..].starts_with('#')) && !rest.contains(char::is_alphabetic) && !rest.contains(['.', ',', '$', '€', '£', '%'])
+}
+
+/// "5.", "5.1" or "5.1.2", as a paragraph number is written.
+fn is_number(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.') && word.chars().all(|c| c.is_ascii_digit() || c == '.')
+}
+
+/// A line that opens a numbered paragraph ("5.2 Rent", "(a) The") or ends with a full stop is text
+/// of the contract, however often it is repeated.
+fn is_contract_text(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let (Some(first), Some(_)) = (words.next(), words.next()) else { return line.trim_end().ends_with('.') };
+    is_number(first) || (first.len() <= 5 && first.ends_with(')')) || line.trim_end().ends_with('.')
+}
+
+/// The edge lines of every page, from the outer edge inwards and only as far as they follow each
+/// other. There are two kinds, both at the same place of the page:
+/// - a page number, one for each page, when the page before or after goes on counting in the same
+///   shape. One that says "Page 3 of 9" on the third of nine pages needs no neighbour.
+/// - a line of the same shape on at least 60 percent of all pages, or on 80 percent of the left or
+///   of the right pages (at least three, or both pages of two).
+pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
+    let lines: Vec<Vec<(usize, &str)>> = pages
+        .iter()
+        .map(|text| {
+            let mut at = 0;
+            let starts = text.split('\n').map(|l| {
+                let start = at;
+                at += l.len() + 1;
+                (start, l)
+            });
+            starts.filter(|(_, l)| !l.trim().is_empty()).collect()
+        })
+        .collect();
+    let places = |page: usize| {
+        let lines = &lines[page];
+        let top = lines.iter().zip(TOP).map(|(l, place)| (*l, place));
+        top.chain(lines.iter().rev().zip(BOTTOM).map(|(l, place)| (*l, place))).collect::<Vec<_>>()
+    };
+    // The pages on which each shape stands at each place.
+    type Key = (&'static str, String, Option<i64>);
+    let mut seen: std::collections::HashMap<Key, std::collections::BTreeSet<usize>> = std::collections::HashMap::new();
+    for page in 0..pages.len() {
+        for ((_, line), place) in places(page) {
+            for (shape, ahead) in shapes(line, page, pages.len()) {
+                seen.entry((place, shape, ahead)).or_default().insert(page);
+            }
+        }
+    }
+    let runs = |on: &std::collections::BTreeSet<usize>, page: usize| {
+        let side = |p: &usize| p % 2 == page % 2;
+        let all = (pages.len() * 3).div_ceil(5).max(3);
+        let one_side = ((0..pages.len()).filter(side).count() * 4).div_ceil(5).max(3);
+        on.len() >= all || (pages.len() == 2 && on.len() == 2) || on.iter().filter(|p| side(p)).count() >= one_side
+    };
+    (0..pages.len())
+        .map(|page| {
+            let mut numbered = false;
+            let mut kind = |line: &str, place: &'static str| -> Option<(String, Option<i64>)> {
+                for (shape, ahead) in shapes(line, page, pages.len()).into_iter().rev() {
+                    let on = &seen[&(place, shape.clone(), ahead)];
+                    if is_page_number(&shape) {
+                        let counts_on = on.contains(&(page + 1)) || (page > 0 && on.contains(&(page - 1)));
+                        let says_so = ahead == Some(1) && shape.to_lowercase().starts_with("page # of #");
+                        if !numbered && (counts_on || says_so) {
+                            numbered = true;
+                            return Some((shape, ahead));
+                        }
+                    } else if !is_contract_text(line) && runs(on, page) {
+                        return Some((shape, ahead));
+                    }
+                }
+                None
+            };
+            let mut found: Vec<EdgeLine> = Vec::new();
+            for places in places(page).chunk_by(|a, b| a.1.as_bytes()[0] == b.1.as_bytes()[0]) {
+                for ((start, line), place) in places {
+                    if found.iter().any(|l| l.start == *start) {
+                        break;
+                    }
+                    let Some((shape, ahead)) = kind(line, place) else { break };
+                    found.push(EdgeLine { start: *start, end: start + line.len(), shape, ahead });
+                }
+            }
+            found.sort_by_key(|l| l.start);
+            found
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -478,5 +675,56 @@ mod tests {
         assert_eq!(place(&[&long], "the rent is due").unwrap().before.unwrap().split(' ').count(), WORDS_AROUND);
         assert!(place(&["No pets are allowed. No pets are allowed."], "No pets are allowed").unwrap().several);
         assert!(!place(&[LEASE], "The term ends on March 31, 2031").unwrap().several);
+    }
+
+    #[test]
+    fn a_quote_runs_over_a_page_edge_and_names_what_it_skips() {
+        let page = |n: usize, body: &str| format!("Example Lease Agreement\nVersion of June 2\n{body}\nInitials\n{n}");
+        let texts = [
+            page(1, "Section 1. The Tenant shall return the keys and all ac-"),
+            page(2, "cess cards within\n30"),
+            page(3, "days after the end of the term."),
+            page(4, "Section 4. Other text."),
+        ];
+        let pages: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let quote = "The Tenant shall return the keys and all access cards within 30 days after the end of the term.";
+        let want = vec![(1, "The Tenant shall return the keys and all ac-"), (2, "cess cards within\n30"), (3, "days after the end of the term")];
+        assert_eq!(found(&pages, quote), want);
+        let skipped = place(&pages, quote).unwrap().skipped;
+        assert_eq!(skipped, ["Initials", "1", "Example Lease Agreement", "Version of June 2", "Initials", "2", "Example Lease Agreement", "Version of June 2"]);
+        assert_eq!(found(&pages, "access cards within days after the end"), vec![], "the 30 is not a page number");
+        assert!(place(&pages, "Example Lease Agreement Version of June 2").unwrap().skipped.is_empty(), "a running line can be quoted too");
+        // Even a word of the contract that looks like a running line is never skipped without a word.
+        let two = ["The Tenant shall\nnot", "smoke indoors and shall\nnot"];
+        assert_eq!(place(&two, "The Tenant shall smoke indoors").unwrap().skipped, ["not"]);
+    }
+
+    #[test]
+    fn edge_lines_are_told_from_the_text() {
+        let shapes = |pages: &[&str]| edge_lines(pages).into_iter().map(|p| p.into_iter().map(|l| l.shape).collect::<Vec<_>>().join("|")).collect::<Vec<_>>();
+        for (pages, want) in [
+            (vec!["One.\n- 1 -", "Two.\n- 2 -"], vec!["- # -", "- # -"]),
+            (vec!["One.\nPage 1 of 1"], vec!["Page # of #"]),
+            (vec!["One.\n1/3", "Two.\n2/3", "Three.\n3/3"], vec!["# / #"; 3]),
+            (vec!["One.\n9998", "Two.\n9999", "Three.\n10000"], vec!["#", "#", ""]),
+            (vec!["Lease\nOne.", "Lease\nTwo."], vec!["Lease", "Lease"]),
+            (vec!["Left\nA.", "Right\nB.", "Left\nC.", "Right\nD.", "Left\nE.", "Right\nF."], vec!["Left", "Right", "Left", "Right", "Left", "Right"]),
+            (vec!["Lease, page 7\nA.", "Lease, page 8\nB.", "Lease, page 9\nC."], vec!["Lease, page #"; 3]),
+            (vec!["4711-22\nA.", "4711-22\nB.", "4711-22\nC."], vec!["4711-22"; 3]),
+            // Numbers and lines that belong to the contract.
+            (vec!["a share of\n1/2", "of all costs."], vec!["", ""]),
+            (vec!["a share of\n5/12", "of all costs and\n7/12", "of the rest."], vec!["", "", ""]),
+            (vec!["two votes, that is\n2 of 3", "arbitrators."], vec!["", ""]),
+            (vec!["Notice of\n30", "days is due."], vec!["", ""]),
+            (vec!["Notice of\nPage 3 of 9", "B."], vec!["", ""]),
+            (vec!["ends in\n12/2031", "B.\n12/2032", "C."], vec!["", "", ""]),
+            (vec!["$1,450.00\nA.", "$1,450.00\nB.", "$9,450.00\nC."], vec!["", "", ""]),
+            (vec!["Rent 900\nyear one", "Rent 900\nyear two", "Rent 950\nyear three"], vec!["", "", ""]),
+            (vec!["Parking included\na", "b", "Parking included\nc", "d", "Parking included\ne", "f", "g"], vec![""; 7]),
+            (vec!["1.1 The Tenant pays\na b", "1.1 The Tenant pays\nc d", "1.1 The Tenant pays\ne f"], vec!["", "", ""]),
+            (vec!["stays tidy.\na b", "stays tidy.\nc d"], vec!["", ""]),
+        ] {
+            assert_eq!(shapes(&pages), want, "{pages:?}");
+        }
     }
 }

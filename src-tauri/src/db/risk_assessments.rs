@@ -13,6 +13,9 @@ pub struct RiskAssessment {
     pub flags: String,
     /// Flags about something missing that a part reading left out of the count (JSON), if any.
     pub left_out_flags: Option<String>,
+    /// Clauses left out of the score because their quote is not in the contract. `None`: the score
+    /// was made before quotes were checked.
+    pub unconfirmed_clauses: Option<i32>,
     pub summary: Option<String>,
     pub ai_provider: String,
     pub created_at: String,
@@ -25,6 +28,7 @@ pub struct CreateRiskAssessment {
     pub risk_level: String,
     pub flags: String,
     pub left_out_flags: Option<String>,
+    pub unconfirmed_clauses: i32,
     pub summary: Option<String>,
     pub ai_provider: String,
 }
@@ -32,16 +36,16 @@ pub struct CreateRiskAssessment {
 pub fn insert(conn: &Connection, ra: &CreateRiskAssessment) -> AppResult<RiskAssessment> {
     let id = uuid::Uuid::new_v4().to_string();
     conn.execute(
-        "INSERT INTO risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, left_out_flags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![id, ra.document_id, ra.extraction_id, ra.overall_score, ra.risk_level, ra.flags, ra.summary, ra.ai_provider, ra.left_out_flags],
+        "INSERT INTO risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, left_out_flags, unconfirmed_clauses)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![id, ra.document_id, ra.extraction_id, ra.overall_score, ra.risk_level, ra.flags, ra.summary, ra.ai_provider, ra.left_out_flags, ra.unconfirmed_clauses],
     )?;
     get_by_id(conn, &id)
 }
 
 pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<RiskAssessment> {
     conn.query_row(
-        "SELECT id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags
+        "SELECT id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses
          FROM risk_assessments WHERE id = ?1",
         params![id],
         |row| {
@@ -56,6 +60,7 @@ pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<RiskAssessment> {
                 ai_provider: row.get(7)?,
                 created_at: row.get(8)?,
                 left_out_flags: row.get(9)?,
+                unconfirmed_clauses: row.get(10)?,
             })
         },
     )
@@ -67,7 +72,7 @@ pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<RiskAssessment> {
 
 pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<RiskAssessment>> {
     let mut stmt = conn.prepare(
-        "SELECT id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags
+        "SELECT id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses
          FROM risk_assessments WHERE document_id = ?1 ORDER BY created_at DESC",
     )?;
     let results = stmt
@@ -83,6 +88,7 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
                 ai_provider: row.get(7)?,
                 created_at: row.get(8)?,
                 left_out_flags: row.get(9)?,
+                unconfirmed_clauses: row.get(10)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
