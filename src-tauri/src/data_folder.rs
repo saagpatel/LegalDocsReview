@@ -1,6 +1,6 @@
 //! The data folder of the app, opened once at the start. A path can lead somewhere else later, for
-//! example to a copy of the folder. So a link to the folder is followed only once, and the app can look
-//! whether the path still leads to the open folder.
+//! example to a copy of the folder. So on macOS and Linux a link to the folder is followed only once, and
+//! the app goes to its own files through the open folder. Only SQLite opens the database by its path.
 
 use std::fs::File;
 use std::io;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct DataFolder {
-    /// On macOS and Linux the real path, without links.
+    /// On macOS and Linux the real path at the start, without links. For rows and messages only there.
     pub path: PathBuf,
     /// The path as it was given. It can be a link, and that can come to lead somewhere else.
     #[cfg(unix)]
@@ -129,7 +129,7 @@ mod unix {
         fn say_link(&self, name: &str, error: io::Error) -> io::Error {
             match look(&self.open, &CString::new(name).unwrap_or_default(), libc::AT_SYMLINK_NOFOLLOW) {
                 Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-                    io::Error::other(format!("{} is a link. The app needs the real file or folder in its place.", self.path.join(name).display()))
+                    io::Error::other(format!("{} is a link. The app needs the real file or folder in its place.", self.name_of(name)))
                 }
                 _ => error,
             }
@@ -150,12 +150,29 @@ mod unix {
             }
         }
 
-        /// This folder of the open one, if a plain file there has the name of a file that is stored under
-        /// another path. That does not make it the same file.
-        pub fn with_same_name(&self, folder: &str, stored: &Path) -> Option<PathBuf> {
-            let (name, here) = (stored.file_name()?.to_str()?, self.path.join(folder));
-            let is_there = self.folder(folder).and_then(|open| open.has_file(name)).unwrap_or(false);
-            (is_there && here.join(name).as_os_str() != stored.as_os_str()).then_some(here)
+        /// Where a plain file with the name of the stored one is, if it is in this folder of the open one
+        /// and the stored path does not lead there. That does not make it the same file.
+        pub fn with_same_name(&self, folder: &str, stored: &Path) -> Option<String> {
+            let name = stored.file_name()?.to_str()?;
+            if !self.folder(folder).and_then(|open| open.has_file(name)).unwrap_or(false) {
+                return None;
+            }
+            let Some(here) = self.path_now().map(|path| path.join(folder)) else { return Some("the data folder of this app".into()) };
+            (here.join(name).as_os_str() != stored.as_os_str()).then(|| here.display().to_string())
+        }
+
+        /// The path, if it still leads to the open folder.
+        fn path_now(&self) -> Option<&Path> {
+            let (now, own) = (std::fs::metadata(&self.path).ok()?, self.open.metadata().ok()?);
+            ((now.dev(), now.ino()) == (own.dev(), own.ino())).then_some(&self.path)
+        }
+
+        /// What to call something in the open folder in a message.
+        pub fn name_of(&self, inside: &str) -> String {
+            match self.path_now() {
+                Some(path) => path.join(inside).display().to_string(),
+                None => format!("{inside} in the data folder of this app"),
+            }
         }
 
         /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
@@ -190,7 +207,7 @@ mod unix {
 #[cfg(not(unix))]
 impl OpenFolder {
     pub fn create(&self, name: &str) -> io::Result<File> {
-        crate::private_file::create_new(&self.0.join(name))
+        File::options().read(true).write(true).create_new(true).open(self.0.join(name))
     }
 
     pub fn open(&self, name: &str) -> io::Result<File> {
@@ -215,6 +232,7 @@ impl DataFolder {
         std::fs::create_dir_all(self.path.join(name))?;
         self.folder(name)
     }
+
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self { path: path.into() })
     }
@@ -223,16 +241,20 @@ impl DataFolder {
         Self::open(&self.path)
     }
 
-    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
-        Ok(())
-    }
-
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
     }
 
-    pub fn with_same_name(&self, _folder: &str, _stored: &Path) -> Option<PathBuf> {
+    pub fn with_same_name(&self, _folder: &str, _stored: &Path) -> Option<String> {
         None
+    }
+
+    pub fn name_of(&self, inside: &str) -> String {
+        self.path.join(inside).display().to_string()
+    }
+
+    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
+        Ok(())
     }
 
     pub fn is_in_place(&self) -> io::Result<bool> {
@@ -250,15 +272,23 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn what_is_made_in_the_open_folder_does_not_go_by_the_path() {
+    fn a_message_names_the_path_only_as_long_as_it_leads_to_the_open_folder() {
         let dir = tempfile::tempdir().unwrap();
-        let [first, away] = ["first", "away"].map(|name| dir.path().join(name));
-        std::fs::create_dir(&first).unwrap();
-        let folder = DataFolder::open(&first).unwrap();
-        std::fs::rename(&first, &away).unwrap();
-        std::fs::create_dir(&first).unwrap();
-        folder.open_or_create("in-use.lock").unwrap();
-        assert!(away.join("in-use.lock").exists() && !first.join("in-use.lock").exists());
+        let path = dir.path().canonicalize().unwrap().join("data");
+        std::fs::create_dir(&path).unwrap();
+        let folder = DataFolder::open(&path).unwrap();
+        folder.folder_or_create("documents").unwrap().create("lease.pdf").unwrap();
+        let old = Path::new("/old/documents/lease.pdf");
+        let documents = path.join("documents").display().to_string();
+        assert_eq!((folder.with_same_name("documents", old), folder.name_of("documents")), (Some(documents.clone()), documents));
+        for is_exchanged in [false, true] {
+            match is_exchanged {
+                false => std::fs::rename(&path, dir.path().join("away")).unwrap(),
+                true => std::fs::create_dir(&path).unwrap(),
+            }
+            assert_eq!(folder.with_same_name("documents", old).unwrap(), "the data folder of this app");
+            assert_eq!(folder.name_of("documents"), "documents in the data folder of this app");
+        }
     }
 
     #[test]

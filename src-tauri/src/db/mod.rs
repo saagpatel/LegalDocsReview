@@ -90,23 +90,36 @@ pub fn is_in_place(folder: &DataFolder, conn: &Connection) -> AppResult<bool> {
 
 impl Database {
     /// There is no open database without the lock that keeps other copies of the app away.
-    /// SQLite opens its files by their paths. So the app looks whether another folder is there by now,
-    /// before SQLite makes a file and again before its first statement.
+    /// SQLite opens its files by their paths, and does not open all of them at once. So the app looks
+    /// whether another folder is there by now: before SQLite makes a file, before its first statement, and
+    /// when all of them are open.
     pub fn open(in_use: InUse) -> AppResult<Self> {
         Self::open_with(in_use, |path| Connection::open(path))
     }
 
-    /// `open` is SQLite's opening. A test can exchange the folder there.
+    /// `open` is SQLite's opening. A test can exchange the folder there. After an error the database is
+    /// closed before the lock is let go.
     fn open_with(in_use: InUse, open: impl FnOnce(&Path) -> rusqlite::Result<Connection>) -> AppResult<Self> {
-        if in_use.folder.is_in_place()? {
-            match open(&in_use.folder.path.join(FILE)) {
-                Ok(conn) if is_in_place(&in_use.folder, &conn)? => return Self::start(Some(in_use), conn),
-                // SQLite does not say that the folder is gone, only that it cannot open the file.
-                Err(error) if in_use.folder.is_in_place().unwrap_or(true) => return Err(error.into()),
-                _ => {}
-            }
+        let moved = || AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into());
+        if !in_use.folder.is_in_place()? {
+            return Err(moved());
         }
-        Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
+        // SQLite does not say that the folder is gone, only that it cannot open or write a file.
+        let unless_moved = |error: AppError, is_in_place: AppResult<bool>| if is_in_place.unwrap_or(true) { error } else { moved() };
+        let conn = match open(&in_use.folder.path.join(FILE)) {
+            Ok(conn) => conn,
+            Err(error) => return Err(unless_moved(error.into(), in_use.folder.is_in_place().map_err(AppError::from))),
+        };
+        if !is_in_place(&in_use.folder, &conn)? {
+            return Err(moved());
+        }
+        let db = Self { conn: Mutex::new(conn), in_use: Some(in_use) };
+        let started = db.start();
+        let stays = is_in_place(db.folder(), &db.conn.lock().expect("db lock poisoned"));
+        match started {
+            Err(error) => Err(unless_moved(error, stays)),
+            Ok(()) => if stays? { Ok(db) } else { Err(moved()) },
+        }
     }
 
     /// The folder this database is in.
@@ -120,22 +133,18 @@ impl Database {
 
     #[cfg(test)]
     pub fn new(path: &Path) -> AppResult<Self> {
-        Self::start(None, Connection::open(path)?)
+        let db = Self { conn: Mutex::new(Connection::open(path)?), in_use: None };
+        db.start()?;
+        Ok(db)
     }
 
-    /// The lock comes first here, because after an error the last one goes first: the database is closed
-    /// while the app still holds the lock.
-    fn start(in_use: Option<InUse>, conn: Connection) -> AppResult<Self> {
+    fn start(&self) -> AppResult<()> {
         // secure_delete overwrites what is deleted or replaced. Without it, that text stays readable in
         // the database file until its space is used again.
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
-        let db = Self {
-            conn: Mutex::new(conn),
-            in_use,
-        };
-        db.run_migrations()?;
+        self.conn.lock().expect("db lock poisoned").execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
+        self.run_migrations()?;
         {
-            let conn = db.conn.lock().expect("db lock poisoned");
+            let conn = self.conn.lock().expect("db lock poisoned");
             // Failing to tidy old statuses must not stop the app from starting.
             if let Err(e) = self::documents::reset_interrupted(&conn) {
                 log::warn!("start-up: could not reset stopped analyses: {e}");
@@ -148,7 +157,7 @@ impl Database {
                 log::warn!("start-up: could not empty the log of the database");
             }
         }
-        Ok(db)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -197,6 +206,39 @@ mod tests {
         let refused = exchanged.err().map(|error| error.to_string()).unwrap_or_default();
         rename(&first, &other).unwrap();
         assert_eq!(status("SELECT processing_status FROM documents"), "analyzing");
+        assert!(refused.contains("was moved"), "{refused}");
+    }
+
+    /// Another program holds the database, so SQLite waits with its first change until the link is turned.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_is_turned_after_the_opening_stops_the_start() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.path().join(name));
+        drop(only_one::open(&first).unwrap());
+        drop(only_one::open(&copy).unwrap());
+        symlink(&first, &link).unwrap();
+        let other = Connection::open(first.join(FILE)).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let (opened, is_open) = std::sync::mpsc::channel();
+        let in_use = only_one::lock(&link).unwrap();
+        let refused = std::thread::scope(|scope| {
+            let start = scope.spawn(move || Database::open_with(in_use, |path| {
+                let conn = Connection::open(path)?;
+                conn.busy_timeout(Duration::from_secs(60))?;
+                opened.send(()).unwrap();
+                Ok(conn)
+            }));
+            is_open.recv().unwrap();
+            // The look right after the opening takes less than that.
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(!start.is_finished());
+            std::fs::remove_file(&link).unwrap();
+            symlink(&copy, &link).unwrap();
+            other.execute_batch("COMMIT").unwrap();
+            start.join().unwrap().err().map(|error| error.to_string()).unwrap_or_default()
+        });
         assert!(refused.contains("was moved"), "{refused}");
     }
 
