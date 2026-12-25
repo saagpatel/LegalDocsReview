@@ -1,13 +1,13 @@
 use std::sync::Arc;
 
-use super::until_changed::UntilChanged;
+use super::until_changed::{UntilChanged, CHOICE};
 use super::{claude::ClaudeProvider, ollama::OllamaProvider, openai::OpenAiProvider, AiProvider};
 use crate::db::{settings, Database};
 use crate::error::{AppError, AppResult};
 
 /// Who gets the contract, as chosen in Settings. The address and the model belong to it for Ollama,
 /// because some models pass the contract on.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Recipient {
     Ollama { url: String, model: String },
     Other(String),
@@ -27,8 +27,7 @@ pub fn recipient(conn: &rusqlite::Connection) -> AppResult<Recipient> {
 /// soon as another one is chosen.
 pub fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    let chosen = recipient(&conn)?;
-    let provider: Box<dyn AiProvider> = match chosen.clone() {
+    let provider: Box<dyn AiProvider> = match recipient(&conn)? {
         Recipient::Ollama { url, model } => Box::new(OllamaProvider::new(url, model)),
         Recipient::Other(name) if name == "claude" => {
             let api_key = settings::get(&conn, "claude_api_key")?
@@ -43,7 +42,7 @@ pub fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
         Recipient::Other(name) => return Err(AppError::Validation(format!("Unknown AI provider: {name}"))),
     };
     // Still under the lock that a change in Settings needs.
-    Ok(Arc::new(UntilChanged::new(provider, chosen, &conn)?))
+    Ok(Arc::new(UntilChanged::new(provider, CHOICE.clone())))
 }
 
 #[cfg(test)]

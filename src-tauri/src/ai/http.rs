@@ -32,10 +32,17 @@ pub(super) const QUICK_ANSWER: Duration = Duration::from_secs(30);
 /// The error for a request that was started at `since` and failed. After a timeout the next request
 /// would most likely wait as long, so that ends the whole work.
 pub(super) fn request_failed(what: &str, e: &reqwest::Error, since: Instant, limit: Duration) -> AppError {
-    if !e.is_timeout() || e.is_connect() {
+    if !e.is_timeout() {
         return AppError::AiProvider(format!("{what}: {e}"));
     }
     AppError::Stopped(timed_out(since.elapsed(), limit))
+}
+
+/// The message of an answer that says there was an error. One that breaks off is an error like any other
+/// answer that does.
+pub(super) async fn error_message(who: &str, response: Response, since: Instant, limit: Duration) -> AppResult<String> {
+    let what = format!("{who} returned {} without a full message", response.status());
+    response.text().await.map_err(|e| request_failed(&what, &e, since, limit))
 }
 
 /// The system also calls it a timeout when the network is gone, long before `limit`.
@@ -215,19 +222,106 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_that_takes_a_request_and_never_answers_is_given_up() {
+        let (url, server) = answering_once("");
+        let since = Instant::now();
+        let given_up = client_for(&url, SHORT).post(&url).body("a contract").send().await.unwrap_err();
+        let error = request_failed("It failed", &given_up, since, SHORT);
+        assert!(matches!(&error, AppError::Stopped(words) if words.contains("the limit for each answer")), "{error:?}");
+        assert!(stops_the_work(&request_failed("It failed", &given_up, since, OLLAMA_ANSWER)));
+        ended(server).await;
+    }
+
+    const SHORT: Duration = Duration::from_millis(300);
+
+    fn stops_the_work(error: &AppError) -> bool {
+        matches!(error, AppError::Stopped(words) if words.contains("the connection timed out"))
+    }
+
+    /// Waits for a server while the client, which runs on this thread, closes its connections.
+    async fn ended<T: Send + 'static>(server: std::thread::JoinHandle<T>) -> T {
+        tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap()
+    }
+
+    /// A server that takes one request, says `start` and then nothing until the other side has gone.
+    fn answering_once(start: &'static str) -> (String, std::thread::JoinHandle<()>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let _open = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let _ = stream.write_all(start.as_bytes());
+            stream.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let _ = std::io::copy(&mut stream, &mut std::io::sink());
+        });
+        (url, server)
+    }
+
+    /// A connection that is refused fails at once, and one that is not made in time stops the work.
+    #[tokio::test]
+    async fn a_connection_that_times_out_stops_the_work_and_a_refused_one_does_not() {
+        /// Looks for an address and never finds one, so no connection is ever made.
+        struct Nowhere;
+        impl reqwest::dns::Resolve for Nowhere {
+            fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+                Box::pin(std::future::pending())
+            }
+        }
         let since = Instant::now();
-        let given_up = client_for(&url, Duration::from_millis(300)).post(&url).body("a contract").send().await.unwrap_err();
-        let error = request_failed("It failed", &given_up, since, Duration::from_millis(300));
-        assert!(matches!(&error, AppError::Stopped(words) if words.contains("the limit for each answer")), "{error:?}");
-        let early = request_failed("It failed", &given_up, since, OLLAMA_ANSWER);
-        assert!(matches!(&early, AppError::Stopped(words) if words.contains("the connection timed out")), "{early:?}");
-        // One that is refused has nothing to do with the time.
+        let client = Client::builder().no_proxy().dns_resolver(Arc::new(Nowhere)).connect_timeout(SHORT).build().unwrap();
+        let late = client.get("http://nowhere.test/").send().await.unwrap_err();
+        assert!(late.is_timeout() && late.is_connect(), "{late:?}");
+        assert!(stops_the_work(&request_failed("It failed", &late, since, OLLAMA_ANSWER)));
         let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let refused = client_for("http://127.0.0.1", QUICK_ANSWER).get(format!("http://{gone}")).send().await.unwrap_err();
-        assert!(matches!(request_failed("It failed", &refused, since, QUICK_ANSWER), AppError::AiProvider(_)), "{refused:?}");
+        let url = format!("http://{gone}");
+        let refused = client_for(&url, QUICK_ANSWER).get(&url).send().await.unwrap_err();
+        assert!(refused.is_connect() && !refused.is_timeout(), "{refused:?}");
+        assert!(matches!(request_failed("It failed", &refused, since, QUICK_ANSWER), AppError::AiProvider(_)));
+    }
+
+    const STALLED: &str = "HTTP/1.1 500 X\r\nContent-Length: 100\r\n\r\nThe model";
+
+    #[tokio::test]
+    async fn an_error_message_that_never_ends_stops_the_work_too() {
+        let (url, server) = answering_once(STALLED);
+        let since = Instant::now();
+        let response = client_for(&url, SHORT).post(&url).body("a contract").send().await.unwrap();
+        assert!(stops_the_work(&error_message("It", response, since, OLLAMA_ANSWER).await.unwrap_err()));
+        ended(server).await;
+        let (url, server) = answering_once("HTTP/1.1 500 X\r\nContent-Length: 4\r\n\r\nBusy");
+        let response = client_for(&url, SHORT).post(&url).body("a contract").send().await.unwrap();
+        assert_eq!(error_message("It", response, since, OLLAMA_ANSWER).await.unwrap(), "Busy");
+        ended(server).await;
+    }
+
+    /// The error of the first part stalls. No other part of the contract may follow.
+    #[tokio::test]
+    async fn after_a_stalled_error_no_other_part_of_the_contract_is_sent() {
+        use crate::analysis::reading::{read_contract, ReadPage, MAX_WINDOWS};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut open = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                let Some((path, _)) = read_request(&mut stream) else { break };
+                if path == "/api/generate" {
+                    let _ = stream.write_all(STALLED.as_bytes());
+                    open.push(stream);
+                } else {
+                    let known = r#"{"version": "0.13.0", "model_info": {"llama.context_length": 8192}}"#;
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{known}", known.len());
+                }
+            }
+            open.len()
+        });
+        let mut ollama = OllamaProvider::new(format!("http://{address}"), "llama3".into());
+        ollama.client = client_for("http://127.0.0.1", Duration::from_secs(2));
+        let pages: Vec<ReadPage> = (1..=6).map(|number| ReadPage { number, text: "The Tenant pays the rent. ".repeat(95) }).collect();
+        let provider: Arc<dyn AiProvider> = Arc::new(ollama);
+        let error = read_contract(&provider, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap_err();
+        assert!(stops_the_work(&error), "{error:?}");
+        // An empty connection ends the server.
+        drop(std::net::TcpStream::connect(address).unwrap());
+        assert_eq!(ended(server).await, 1, "parts of the contract that were sent");
     }
 
     #[test]

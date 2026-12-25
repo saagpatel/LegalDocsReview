@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
 use super::context;
-use super::http::{client_for, refuse_redirect, request_failed, OLLAMA_ANSWER, QUICK_ANSWER};
+use super::http::{client_for, error_message, refuse_redirect, request_failed, OLLAMA_ANSWER, QUICK_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -268,7 +268,7 @@ impl OllamaProvider {
             refuse_redirect(&response, "/api/generate")?;
             if !response.status().is_success() {
                 let status = response.status();
-                let body = response.text().await.unwrap_or_default();
+                let body = error_message("Ollama", response, since, OLLAMA_ANSWER).await?;
                 let reason = format!("Ollama returned {status}: {body}");
                 if let Some(l) = retry_to {
                     if status.as_u16() == 400 && body.to_lowercase().contains("context") {

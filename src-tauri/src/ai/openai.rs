@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 use crate::error::{AppError, AppResult};
-use super::http::{client_for, request_failed, ONLINE_ANSWER};
+use super::http::{client_for, error_message, request_failed, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -98,7 +98,7 @@ impl OpenAiProvider {
 
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = error_message("OpenAI", response, since, ONLINE_ANSWER).await?;
             return Err(AppError::AiProvider(format!(
                 "OpenAI returned {status}: {body}"
             )));

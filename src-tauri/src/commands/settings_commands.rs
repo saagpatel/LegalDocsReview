@@ -1,6 +1,6 @@
 use tauri::State;
 
-use crate::ai::{recipient, stop_what_is_running};
+use crate::ai::{recipient, Choice, CHOICE};
 use crate::db::Database;
 use crate::db::settings;
 use crate::error::AppResult;
@@ -20,19 +20,21 @@ pub async fn set_setting(
     key: String,
     value: String,
 ) -> AppResult<()> {
-    store(&db, &key, &value, stop_what_is_running)
+    store(&db, &key, &value, &CHOICE)
 }
 
 /// Store a setting. When it changes who gets the contract, everything that still runs with the old
-/// choice is stopped, before the change can be seen.
-fn store(db: &Database, key: &str, value: &str, stop: impl FnOnce()) -> AppResult<()> {
-    let conn = db.conn.lock().expect("db lock poisoned");
-    let before = recipient(&conn)?;
-    settings::set(&conn, key, value)?;
-    if recipient(&conn)? != before {
-        stop();
-    }
-    Ok(())
+/// choice is stopped. The database stays locked until then, so nothing new starts in between.
+fn store(db: &Database, key: &str, value: &str, choice: &Choice) -> AppResult<()> {
+    choice.change(|tell| {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        let before = recipient(&conn)?;
+        settings::set(&conn, key, value)?;
+        if recipient(&conn)? != before {
+            tell();
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -43,9 +45,10 @@ mod tests {
     fn only_a_change_of_who_gets_the_contract_stops_what_runs() {
         let db = Database::in_memory().unwrap();
         let stops = |key: &str, value: &str| {
-            let mut stopped = false;
-            store(&db, key, value, || stopped = true).unwrap();
-            stopped
+            let choice = Choice::default();
+            let news = choice.subscribe();
+            store(&db, key, value, &choice).unwrap();
+            news.has_changed().unwrap()
         };
         assert!(!stops("ai_provider", "ollama"), "the same as before, when nothing was stored");
         assert!(stops("ollama_model", "x:cloud"));

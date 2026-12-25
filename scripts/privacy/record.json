@@ -155,10 +155,10 @@
       ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
     ],
     "src-tauri/src/ai/factory.rs": [
-      "Ok(Arc::new(UntilChanged::new(provider, chosen, &conn)?))"
+      "Ok(Arc::new(UntilChanged::new(provider, CHOICE.clone())))"
     ],
     "src-tauri/src/commands/settings_commands.rs": [
-      "store(&db, &key, &value, stop_what_is_running)"
+      "store(&db, &key, &value, &CHOICE)"
     ],
     "src-tauri/src/ai/http.rs": [
       "Client::builder().redirect(Policy::none()).timeout(limit)",
