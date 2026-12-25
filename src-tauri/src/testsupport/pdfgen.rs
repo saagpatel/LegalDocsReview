@@ -64,8 +64,7 @@ pub fn add_to_page(objects: &mut [String], page: usize, resources: &str, content
 /// a free number, and so is the one after it.
 pub fn update(pdf: &[u8], stream: u32, number: u32, object: &str) -> Vec<u8> {
     let mut out = pdf.to_vec();
-    let end = String::from_utf8_lossy(&pdf[pdf.len() - 30..]).to_string();
-    let before = end.split_once("startxref\n").unwrap().1.split('\n').next().unwrap().to_string();
+    let before = list_of(pdf);
     let index = format!("{number} 0 ");
     let (first, length) = (index.len(), index.len() + object.len());
     let at = out.len() as u32;
@@ -79,6 +78,22 @@ pub fn update(pdf: &[u8], stream: u32, number: u32, object: &str) -> Vec<u8> {
     }
     out.extend(format!("\nendstream\nendobj\nstartxref\n{list}\n%%EOF\n").bytes());
     out
+}
+
+/// The same, with the new version in a second list that the newest one names by /XRefStm.
+pub fn hybrid_update(pdf: &[u8], stream: u32, number: u32, object: &str) -> Vec<u8> {
+    let mut out = update(pdf, stream, number, object);
+    let (before, second) = (list_of(pdf), list_of(&out));
+    out.truncate(out.len() - format!("startxref\n{second}\n%%EOF\n").len());
+    let list = out.len();
+    out.extend(format!("xref\n0 0\ntrailer\n<< /Size {} /Root 1 0 R /Prev {before} /XRefStm {second} >>\nstartxref\n{list}\n%%EOF\n", stream + 2).bytes());
+    out
+}
+
+/// Where the newest list of the objects stands.
+fn list_of(pdf: &[u8]) -> String {
+    let end = String::from_utf8_lossy(&pdf[pdf.len() - 30..]).to_string();
+    end.split_once("startxref\n").unwrap().1.split('\n').next().unwrap().to_string()
 }
 
 /// The same, locked with a password nobody knows.
