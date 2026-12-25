@@ -1,7 +1,22 @@
 use crate::ai::{ContractType, ExtractionResponse, RiskFlag};
 
-pub fn apply_rules(extraction: &ExtractionResponse, contract_type: &ContractType) -> Vec<RiskFlag> {
+/// True when a flag's text says a clause is missing. Used to drop such flags from model answers
+/// on a part reading, where absence proves nothing.
+pub fn claims_missing(description: &str) -> bool {
+    let d = description.to_lowercase();
+    ["missing", "absent", "not found", "not included", "not present", "not specified", "not defined", "lacks", "lacking", "does not contain", "does not include", "no clause", "no provision"]
+        .iter()
+        .any(|k| d.contains(k))
+        || (d.starts_with("no ") && (d.contains("clause") || d.contains("provision")))
+}
+
+/// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
+/// whole contract was read.
+pub fn apply_rules(extraction: &ExtractionResponse, contract_type: &ContractType, complete: bool) -> Vec<RiskFlag> {
     let mut flags = Vec::new();
+    if !complete {
+        return flags;
+    }
 
     // Universal rules
     check_missing_governing_law(extraction, &mut flags);
@@ -188,34 +203,53 @@ mod tests {
                 .collect(),
             contract_type: "nda".to_string(),
             raw_json: "{}".to_string(),
+            coverage: None,
+            unconfirmed_types: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_part_reading_raises_no_missing_flag_at_all() {
+        for ct in [ContractType::Nda, ContractType::ServiceAgreement, ContractType::Lease] {
+            let ext = make_extraction(vec![]);
+            assert!(apply_rules(&ext, &ct, false).is_empty());
+            assert!(!apply_rules(&ext, &ct, true).is_empty());
+        }
+    }
+
+    #[test]
+    fn missing_claims_are_recognised() {
+        assert!(claims_missing("No indemnification clause found."));
+        assert!(claims_missing("The governing law is missing"));
+        assert!(claims_missing("Contract lacks a cap on liability"));
+        assert!(!claims_missing("Rent increases 12 percent a year"));
     }
 
     #[test]
     fn test_missing_governing_law_flagged() {
         let ext = make_extraction(vec!["confidentiality"]);
-        let flags = apply_rules(&ext, &ContractType::Nda);
+        let flags = apply_rules(&ext, &ContractType::Nda, true);
         assert!(flags.iter().any(|f| f.category == "governing_law"));
     }
 
     #[test]
     fn test_governing_law_present_no_flag() {
         let ext = make_extraction(vec!["governing_law", "term_and_duration", "exclusions"]);
-        let flags = apply_rules(&ext, &ContractType::Nda);
+        let flags = apply_rules(&ext, &ContractType::Nda, true);
         assert!(!flags.iter().any(|f| f.category == "governing_law"));
     }
 
     #[test]
     fn test_nda_missing_exclusions() {
         let ext = make_extraction(vec!["governing_law", "term_and_duration"]);
-        let flags = apply_rules(&ext, &ContractType::Nda);
+        let flags = apply_rules(&ext, &ContractType::Nda, true);
         assert!(flags.iter().any(|f| f.category == "confidentiality"));
     }
 
     #[test]
     fn test_service_missing_indemnification() {
         let ext = make_extraction(vec!["scope_of_services", "governing_law", "term_and_termination"]);
-        let flags = apply_rules(&ext, &ContractType::ServiceAgreement);
+        let flags = apply_rules(&ext, &ContractType::ServiceAgreement, true);
         assert!(flags.iter().any(|f| f.category == "indemnification"));
         assert!(flags.iter().any(|f| f.category == "liability"));
     }
@@ -223,7 +257,7 @@ mod tests {
     #[test]
     fn test_lease_missing_deposit() {
         let ext = make_extraction(vec!["premises_description", "rent_and_payment", "lease_term", "governing_law"]);
-        let flags = apply_rules(&ext, &ContractType::Lease);
+        let flags = apply_rules(&ext, &ContractType::Lease, true);
         assert!(flags.iter().any(|f| f.category == "payment"));
     }
 }

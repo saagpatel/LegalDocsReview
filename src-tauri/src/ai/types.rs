@@ -39,6 +39,68 @@ pub struct ExtractionResponse {
     pub clauses: Vec<ExtractedClause>,
     pub contract_type: String,
     pub raw_json: String,
+    /// How much of the contract was read. Missing in results made before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+    /// Clause types the model returned but whose quote is not in the contract. Only set on the
+    /// copy handed to risk scoring, so the model counts them as present but not as evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_types: Vec<String>,
+}
+
+/// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Coverage {
+    /// Pages in the contract. 0 when unknown.
+    pub page_count: i32,
+    /// Page numbers (from 1) that a successful window contained.
+    pub read_pages: Vec<i32>,
+    pub windows_total: i32,
+    pub windows_ok: i32,
+    /// False when the stored PDF is gone and only unpaged text exists.
+    pub paged: bool,
+    /// True when every page (or, unpaged, the whole text) was read.
+    pub complete: bool,
+}
+
+impl Coverage {
+    /// The one line that heads every analysis and report.
+    pub fn line(&self) -> String {
+        if !self.paged {
+            return if self.complete {
+                "Read the whole text".to_string()
+            } else {
+                "Read part of the text".to_string()
+            };
+        }
+        if self.complete {
+            let n = self.page_count;
+            return format!("Read all {n} {}", if n == 1 { "page" } else { "pages" });
+        }
+        format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
+    }
+}
+
+/// `[1,2,3,5,7,8]` becomes `1-3, 5, 7-8`.
+pub fn page_ranges(pages: &[i32]) -> String {
+    let mut sorted: Vec<i32> = pages.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let mut parts: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < sorted.len() {
+        let mut j = i;
+        while j + 1 < sorted.len() && sorted[j + 1] == sorted[j] + 1 {
+            j += 1;
+        }
+        parts.push(if j == i { sorted[i].to_string() } else { format!("{}-{}", sorted[i], sorted[j]) });
+        i = j + 1;
+    }
+    if parts.is_empty() {
+        "none".to_string()
+    } else {
+        parts.join(", ")
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

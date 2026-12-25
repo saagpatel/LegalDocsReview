@@ -1,3 +1,4 @@
+pub(crate) mod context;
 mod provider;
 mod types;
 pub(crate) mod prompts;
