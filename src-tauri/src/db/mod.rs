@@ -15,6 +15,7 @@ use rusqlite::{Connection, ErrorCode};
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::data_folder::DataFolder;
 use crate::error::AppResult;
 use crate::only_one::InUse;
 
@@ -42,13 +43,22 @@ fn empty_log(conn: &Connection) -> rusqlite::Result<bool> {
 pub struct Database {
     pub conn: Mutex<Connection>,
     /// The last field, so that the lock is let go after the database is closed. Only a test has none.
-    _in_use: Option<InUse>,
+    in_use: Option<InUse>,
 }
 
 impl Database {
     /// There is no open database without the lock that keeps other copies of the app away.
     pub fn open(path: &Path, in_use: InUse) -> AppResult<Self> {
         Self::start(path, Some(in_use))
+    }
+
+    /// The folder of the app's files.
+    pub fn folder(&self) -> &DataFolder {
+        self.folder_if_any().expect("only a test has a database without its folder")
+    }
+
+    pub fn folder_if_any(&self) -> Option<&DataFolder> {
+        self.in_use.as_ref().map(|in_use| &in_use.folder)
     }
 
     #[cfg(test)]
@@ -63,7 +73,7 @@ impl Database {
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
-            _in_use: in_use,
+            in_use,
         };
         db.run_migrations()?;
         {
@@ -89,7 +99,7 @@ impl Database {
         conn.execute_batch("PRAGMA foreign_keys=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
-            _in_use: None,
+            in_use: None,
         };
         db.run_migrations()?;
         Ok(db)

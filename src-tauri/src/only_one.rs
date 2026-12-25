@@ -25,7 +25,7 @@ const LOCK: &str = "in-use.lock";
 #[derive(Debug)]
 pub struct InUse {
     _lock: File,
-    _folder: DataFolder,
+    pub folder: DataFolder,
 }
 
 /// Why this copy of the app does not start. The words are for the person.
@@ -57,7 +57,7 @@ fn lock(app_data: &Path) -> Result<InUse, Refused> {
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
-            Ok(()) => return Ok(InUse { _lock: file, _folder: folder }),
+            Ok(()) => return Ok(InUse { _lock: file, folder }),
             Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(100)),
             Err(TryLockError::Error(e)) => return Err(e.into()),
         }
