@@ -85,6 +85,12 @@ it("takes the open contract and the clauses away with their document", async () 
   expect(screen.queryByText("Stored")).not.toBeInTheDocument();
 });
 
+/** The word "Baseline" under the name keeps its room when it is hidden. */
+const mark = () =>
+  screen.getByText(/· Baseline$/).getAttribute("aria-hidden") === "true"
+    ? "hidden"
+    : "shown";
+
 it("marks a document as a baseline and takes the mark away again", async () => {
   open({});
   const button = await screen.findByRole("button", { name: "Use as baseline" });
@@ -92,18 +98,23 @@ it("marks a document as a baseline and takes the mark away again", async () => {
   fireEvent.click(button);
   // A second press before the answer asks for nothing.
   fireEvent.click(button);
-  expect(await screen.findByText(/· Baseline$/)).toBeInTheDocument();
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
   const asked = () =>
     invoke.mock.calls.filter(([command]) => /baseline/.test(String(command)));
   expect(asked()).toEqual([["mark_baseline", { documentId: "one" }]]);
-  expect(button).toHaveTextContent("Remove baseline mark");
+  expect(button).toHaveAccessibleName("Remove baseline mark");
   fireEvent.click(button, { detail: 2 });
   expect(asked()).toHaveLength(1);
+  // Neither does a key that is held down. The first press of a key does.
+  expect(fireEvent.keyDown(button, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(button, { key: "Enter" })).toBe(true);
 
   fireEvent.click(button);
-  await vi.waitFor(() => expect(button).toHaveTextContent("Use as baseline"));
+  await vi.waitFor(() =>
+    expect(button).toHaveAccessibleName("Use as baseline"),
+  );
   expect(asked()[1]).toEqual(["unmark_baseline", { documentId: "one" }]);
-  expect(screen.queryByText(/· Baseline$/)).not.toBeInTheDocument();
+  expect(mark()).toBe("hidden");
   // The same button all along, so the keyboard keeps its place.
   expect(button).toHaveFocus();
 });
@@ -119,8 +130,8 @@ it("keeps the button and says so when the mark is refused", async () => {
       "one.pdf could not be marked: disk full",
     ),
   );
-  expect(button).toHaveTextContent("Use as baseline");
-  expect(screen.queryByText(/· Baseline$/)).not.toBeInTheDocument();
+  expect(button).toHaveAccessibleName("Use as baseline");
+  expect(mark()).toBe("hidden");
 });
 
 it("keeps a new mark when an older read of the document arrives after it", async () => {
@@ -141,7 +152,7 @@ it("keeps a new mark when an older read of the document arrives after it", async
   fireEvent.click(analyze);
   await screen.findByText("New");
   fireEvent.click(screen.getByRole("button", { name: "Use as baseline" }));
-  await screen.findByText(/· Baseline$/);
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
   await act(async () =>
     answer({
       id: "one",
@@ -154,7 +165,8 @@ it("keeps a new mark when an older read of the document arrives after it", async
     }),
   );
   // The rest of the answer counts, only its mark is out of date.
-  expect(screen.getByText(/Analyzed · Baseline$/)).toBeInTheDocument();
+  expect(screen.getByText(/· Analyzed/)).toBeInTheDocument();
+  expect(mark()).toBe("shown");
 });
 
 it("still shows the mark when taking it away is refused", async () => {
@@ -163,12 +175,12 @@ it("still shows the mark when taking it away is refused", async () => {
   open({ unmark_baseline: refused });
   const button = await screen.findByRole("button", { name: "Use as baseline" });
   fireEvent.click(button);
-  await screen.findByText(/· Baseline$/);
+  await vi.waitFor(() => expect(mark()).toBe("shown"));
   fireEvent.click(button);
   await vi.waitFor(() =>
     expect(toast.error).toHaveBeenCalledWith(
-      "one.pdf is still a baseline: disk full",
+      "The baseline mark of one.pdf could not be removed: disk full",
     ),
   );
-  expect(button).toHaveTextContent("Remove baseline mark");
+  expect(button).toHaveAccessibleName("Remove baseline mark");
 });

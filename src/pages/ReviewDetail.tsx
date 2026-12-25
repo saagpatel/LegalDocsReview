@@ -39,6 +39,26 @@ import { useFocusMain } from "@/lib/useFocusMain";
 import { isFromEarlierReading } from "@/lib/coverage";
 
 /**
+ * The label of a button that changes after a click. It is as wide as its widest text, so that no
+ * other button slides under the pointer and gets the second click of a double click.
+ */
+function SteadyLabel({ texts, shown }: { texts: string[]; shown: string }) {
+  return (
+    <span className="grid text-left">
+      {texts.map((text) => (
+        <span
+          key={text}
+          aria-hidden={text !== shown}
+          className={`col-start-1 row-start-1 ${text === shown ? "" : "invisible"}`}
+        >
+          {text}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/**
  * Another address starts a fresh page. Nothing of the document before can stay on it, and an answer
  * that arrives late goes to the page that asked, which is gone.
  */
@@ -190,7 +210,7 @@ function Review({ id }: { id: string | undefined }) {
       const why = err instanceof Error ? err.message : String(err);
       toast.error(
         isBaseline
-          ? `${filename} is still a baseline: ${why}`
+          ? `The baseline mark of ${filename} could not be removed: ${why}`
           : `${filename} could not be marked: ${why}`,
       );
     } finally {
@@ -261,7 +281,14 @@ function Review({ id }: { id: string | undefined }) {
             <p className="text-gray-500 text-sm">
               {CONTRACT_TYPE_LABELS[doc.contract_type]} &middot;{" "}
               {STATUS_LABELS[doc.processing_status]}
-              {doc.is_baseline && " · Baseline"}
+              {/* Keeps its room without the mark, so that the buttons beside it stay in place. */}
+              <span
+                aria-hidden={!isBaseline}
+                className={isBaseline ? "" : "invisible"}
+              >
+                {" "}
+                &middot; Baseline
+              </span>
             </p>
           </div>
         </div>
@@ -277,7 +304,10 @@ function Review({ id }: { id: string | undefined }) {
               ) : (
                 <Brain className="h-4 w-4" aria-hidden="true" />
               )}
-              {analyzing ? "Analyzing..." : "Run AI Analysis"}
+              <SteadyLabel
+                texts={["Run AI Analysis", "Analyzing..."]}
+                shown={analyzing ? "Analyzing..." : "Run AI Analysis"}
+              />
             </button>
           )}
           {riskScore !== null && (
@@ -291,7 +321,10 @@ function Review({ id }: { id: string | undefined }) {
               ) : (
                 <FileBarChart className="h-4 w-4" aria-hidden="true" />
               )}
-              {generatingReport ? "Generating..." : "Generate Report"}
+              <SteadyLabel
+                texts={["Generate Report", "Generating..."]}
+                shown={generatingReport ? "Generating..." : "Generate Report"}
+              />
             </button>
           )}
           {doc.raw_text && (
@@ -300,10 +333,15 @@ function Review({ id }: { id: string | undefined }) {
               type="button"
               // The second click of a double click does not take the mark away again.
               onClick={(e) => e.detail < 2 && handleBaseline()}
+              // Nor does a key that is held down.
+              onKeyDown={(e) => e.repeat && e.preventDefault()}
               className="flex items-center gap-2 text-gray-700 hover:bg-gray-100 px-3 py-2 rounded-lg transition-colors text-sm"
             >
               <Bookmark className="h-4 w-4" aria-hidden="true" />
-              {isBaseline ? "Remove baseline mark" : "Use as baseline"}
+              <SteadyLabel
+                texts={["Use as baseline", "Remove baseline mark"]}
+                shown={isBaseline ? "Remove baseline mark" : "Use as baseline"}
+              />
             </button>
           )}
           <button
