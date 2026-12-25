@@ -13,13 +13,14 @@ pub fn label_missing_claims(flags: &mut [RiskFlag]) {
     }
 }
 
-/// True when a flag's text sounds like it says a clause is missing. A guess from wording.
+/// True when a flag's text sounds like it says a clause is missing. A guess from wording, and a
+/// wide one: it only adds a label, so a label too many does less harm than one too few.
 pub fn claims_missing(description: &str) -> bool {
-    let d = description.to_lowercase();
-    ["missing", "absent", "not found", "not included", "not present", "not specified", "not defined", "lacks", "lacking", "does not contain", "does not include", "no clause", "no provision"]
+    let d = format!(" {}", description.to_lowercase());
+    ["missing", "absent", "not found", "not included", "not present", "not specified", "not defined", "lacks", "lacking", "does not contain", "does not include", "does not specify", "does not address", "omits", "silent on"]
         .iter()
         .any(|k| d.contains(k))
-        || (d.starts_with("no ") && (d.contains("clause") || d.contains("provision")))
+        || (d.contains(" no ") && (d.contains("clause") || d.contains("provision")))
 }
 
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
@@ -234,6 +235,9 @@ mod tests {
         assert!(claims_missing("No indemnification clause found."));
         assert!(claims_missing("The governing law is missing"));
         assert!(claims_missing("Contract lacks a cap on liability"));
+        for said in ["There is no indemnification clause.", "It omits any limitation of liability", "The lease is silent on termination"] {
+            assert!(claims_missing(said), "{said}");
+        }
         assert!(!claims_missing("Rent increases 12 percent a year"));
     }
 
