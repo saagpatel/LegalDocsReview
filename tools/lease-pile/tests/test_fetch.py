@@ -1,4 +1,5 @@
 import contextlib
+import fcntl
 import gc
 import http.client
 import socket
@@ -229,6 +230,10 @@ class Fetching(unittest.TestCase):
             "packed in the second line": raw(HEAD + b"Content-Encoding: identity\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nhalf"),
             "packed on the way": raw(HEAD + b"Transfer-Encoding: gzip\r\nContent-Length: 4\r\n\r\nhalf"),
             "packed and in chunks": raw(HEAD + b"Transfer-Encoding: gzip, chunked\r\n\r\n4\r\nhalf\r\n0\r\n\r\n"),
+            "chunks nobody reads as chunks": raw(HEAD + b"Transfer-Encoding: chunked \r\n\r\n9\r\nhalf"),
+            "a part behind a broken line": raw(HEAD + b"Content-Length: 4\r\nbroken\r\nContent-Range: bytes 0-3/100\r\n\r\nhalf"),
+            "a part with a space": raw(HEAD + b"Content-Length: 4\r\nContent-Range : bytes 0-3/100\r\n\r\nhalf"),
+            "packed with a space": raw(HEAD + b"Content-Length: 4\r\nContent-Encoding : gzip\r\n\r\nhalf"),
             "a part": page(b"half", **{"Content-Range": "bytes 0-3/100"}),
             "cut between chunks": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n4\r\nhalf\r\n"),
             "cut inside a chunk": raw(HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\nhalf"),
@@ -266,8 +271,9 @@ class Fetching(unittest.TestCase):
     def test_a_block_notice_counts_wherever_it_stands(self) -> None:
         notice = b"<h1>Request Rate Threshold Exceeded</h1>"
 
+        spread = drip(HEAD + b"Content-Length: 361\r\n\r\n" + b"Undeclared" + b" " * 300, b" " * 37 + b"Automated Tool", pause=0.01)
         halves = drip(HEAD + b"Content-Length: 9999\r\n\r\n" + b"x" * 9000 + notice[:20], notice[20:], pause=0.01)
-        for answer in (page(notice, 503), page(notice, 206), page(b"x" * 100_000 + notice), page(notice, 503, promised=9999), page(notice, 404), halves):
+        for answer in (page(notice, 503), page(notice, 206), page(b"x" * 100_000 + notice), page(notice, 503, promised=9999), page(notice, 404), halves, spread):
             self.again()
             Site.answers = {"/a": answer}
             with self.assertRaises(Refused):
@@ -332,6 +338,38 @@ class Fetching(unittest.TestCase):
         with self.assertRaisesRegex(Refused, "closed"):
             self.get("/a")
 
+    def test_closing_leaves_waiting_calls_unsent(self) -> None:
+        def slow(site: Site) -> None:
+            time.sleep(0.3)
+            page(b"whole")(site)
+
+        Site.answers = {f"/{n}": slow for n in range(5)}
+        with ThreadPoolExecutor(5) as pool:
+            calls = [pool.submit(self.get, f"/{n}") for n in range(5)]
+            while not Site.asked:
+                time.sleep(0.01)
+            self.fetcher.close()
+        self.assertEqual(len(Site.asked), 1)
+        self.assertEqual(sum(isinstance(call.exception(), Refused) for call in calls), 4)
+
+    def test_a_run_that_begins_during_another_keeps_the_pace(self) -> None:
+        Site.answers = {"/a": page(b"A"), "/b": page(b"B")}
+        lock = fcntl.flock
+
+        def late(*how: object) -> None:
+            # The other run makes its last request between the start of this one and its lock.
+            self.get("/a")
+            self.fetcher.close()
+            lock(*how)  # type: ignore[arg-type]
+
+        with mock.patch("fcntl.flock", late):
+            second = Fetcher(self.cache, CONTACT)
+        self.addCleanup(second.close)
+        second._connect = self.here
+        second.get("https://www.sec.gov/b")
+        (first, _, _), (then, _, _) = Site.asked
+        self.assertGreaterEqual(then - first, 0.09)
+
     def test_the_next_run_keeps_the_pace_too(self) -> None:
         Site.answers = {"/a": page(b"A"), "/b": page(b"B")}
         self.get("/a")
@@ -339,6 +377,14 @@ class Fetching(unittest.TestCase):
         self.get("/b")
         (first, _, _), (second, _, _) = Site.asked
         self.assertGreaterEqual(second - first, 0.09)
+
+    def test_only_the_plain_address_of_the_site_is_visited(self) -> None:
+        for url in ("HTTPS://efts.sec.gov/LATEST/search-index?q=x", "https://www.sec.gov", "https://www.sec.gov:443/a"):
+            with self.assertRaises(ValueError):
+                self.fetcher.get(url)
+        Site.answers = {"/LATEST/search-index?q=x": page(b"found")}
+        self.fetcher.get("https://efts.sec.gov//LATEST/search-index?q=x")
+        self.assertEqual(self.kept(), [], "nothing from the search is kept, however it is written")
 
     def test_it_visits_nobody_else(self) -> None:
         for url in ("https://example.test/a", "http://www.sec.gov/a", "https://www.sec.gov.example.test/a", "file:///etc/hosts"):

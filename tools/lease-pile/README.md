@@ -13,8 +13,8 @@ SEC. They run by hand, outside the app.
   for it again. Search results are not kept.
 - Only one run at a time can use a cache folder, so two runs on the same folder cannot
   double the pace.
-- After a 403, a 429 or one of the two block notices it knows ("Undeclared Automated Tool"
-  and "Request Rate Threshold Exceeded"), the run sends nothing more.
+- The run sends nothing more after an answer it can read as a 403 or 429, or after a page
+  that says "Undeclared Automated Tool" or "Request Rate Threshold Exceeded" in plain text.
 
 ## Tests
 

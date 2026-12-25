@@ -1,7 +1,7 @@
 """Finds and downloads exhibits from the SEC's public filings, politely.
 
 The SEC asks automated visitors to say who they are and to stay under ten
-requests a second. This sends one request every half second, follows no
+requests a second. This sends at most one request every half second, follows no
 redirects, keeps every filing it has fetched, and stops at the first refusal.
 """
 
@@ -20,6 +20,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 SEARCH = "https://efts.sec.gov/LATEST/search-index"
+FILINGS = "https://www.sec.gov/"
+"""Only what stands under this address is kept."""
 HOSTS = {"efts.sec.gov", "www.sec.gov"}
 PAUSE_SECONDS = 0.5
 WAIT_SECONDS = 30
@@ -30,6 +32,7 @@ but a page that is late because of them is given up as well."""
 MAX_BYTES = 8_000_000
 GONE = {301, 308, 404, 410}
 BLOCKED = re.compile(rb"Undeclared\s+Automated\s+Tool|Request\s+Rate\s+Threshold\s+Exceeded", re.IGNORECASE)
+BLOCKED_TEXT = "The site blocks this visitor. Check SEC_CONTACT, and try again later."
 
 
 class Refused(Exception):
@@ -56,7 +59,7 @@ class Connection(http.client.HTTPSConnection):
 
 
 class _Clock:
-    """Shuts the socket of a connection once the time for a page is over, whatever it is waiting for."""
+    """Shuts the socket of a connection, once it has one, when the time for a page is over."""
 
     def __init__(self, connection: http.client.HTTPConnection) -> None:
         self._connection = connection
@@ -97,7 +100,7 @@ class _Clock:
 class Fetcher:
     """One at a time: a second one on the same cache would double the pace and mix up the files.
 
-    After the first refusal it sends nothing more, whoever asks.
+    After an answer that it can read as a refusal it sends nothing more, whoever asks.
     """
 
     def __init__(self, cache: Path, contact: str | None = None) -> None:
@@ -109,8 +112,6 @@ class Fetcher:
         self._cache = cache
         cache.mkdir(parents=True, exist_ok=True)
         self._stopped: str | None = None
-        # Counts as a request, so that a run right after another one keeps the pace too.
-        self._last = time.monotonic()
         self._turn = threading.Lock()
         self._alone = (cache / "in-use.lock").open("w")
         try:
@@ -120,11 +121,14 @@ class Fetcher:
             if isinstance(error, BlockingIOError):
                 raise Refused("Another run is using this folder. Wait until it is done.") from None
             raise
+        # Counts as a request, so that a run right after another one keeps the pace too.
+        self._last = time.monotonic()
 
     def close(self) -> None:
         """Waits for the page that is being fetched, then lets another run have the folder."""
+        # Said first, so that calls that still wait for their turn send nothing.
+        self._stopped = "This run is closed."
         with self._turn:
-            self._stopped = "This run is closed."
             self._alone.close()
 
     def get(self, url: str) -> bytes:
@@ -132,7 +136,7 @@ class Fetcher:
         with self._turn:
             if self._alone.closed:
                 raise Refused("This run is closed.")
-            kept = None if url.startswith(SEARCH) else self._cache / hashlib.sha256(url.encode()).hexdigest()
+            kept = self._cache / hashlib.sha256(url.encode()).hexdigest() if url.startswith(FILINGS) else None
             if kept and kept.exists():
                 return kept.read_bytes()
             if self._stopped:
@@ -154,7 +158,7 @@ class Fetcher:
 
     def _download(self, url: str) -> bytes:
         where = urllib.parse.urlsplit(url)
-        if where.scheme != "https" or where.netloc not in HOSTS:
+        if where.netloc not in HOSTS or not url.startswith(f"https://{where.netloc}/"):
             raise ValueError(f"not an address of the SEC: {url}")
         time.sleep(max(0.0, self._last + PAUSE_SECONDS - time.monotonic()))
         connection = self._connect(where.netloc)
@@ -200,19 +204,27 @@ def _read(answer: http.client.HTTPResponse) -> bytes:
         seen = max(0, len(body) - 200)
         body += piece
         if BLOCKED.search(body, seen):
-            raise Refused("The site blocks this visitor. Check SEC_CONTACT, and try again later.")
+            raise Refused(BLOCKED_TEXT)
         if len(body) > MAX_BYTES:
             raise Unusable(f"larger than {MAX_BYTES:,} bytes", for_good=True)
+    # Once more over everything, for a notice with a lot of space in it.
+    if BLOCKED.search(body):
+        raise Refused(BLOCKED_TEXT)
     _check_whole(answer, len(body))
     return bytes(body)
 
 
 def _check_whole(answer: http.client.HTTPResponse, size: int) -> None:
-    """Only two kinds of answers show that nothing is missing: one length that fits, or chunks to the last one."""
+    """Refuses every answer but two kinds: with one length that fits, or in chunks up to the last one.
+
+    What stands between chunks is not checked; http.client does not look at it.
+    """
 
     def values(name: str) -> list[str]:
         return [value.strip().lower() for line in answer.headers.get_all(name) or [] for value in line.split(",")]
 
+    if answer.headers.defects or not all(re.fullmatch(r"[A-Za-z0-9_-]+", name) for name in answer.headers):
+        raise Unusable("the headers of the page are damaged", for_good=False)
     if size == 0:
         raise Unusable("the page is empty", for_good=False)
     if values("Content-Range"):
@@ -220,7 +232,7 @@ def _check_whole(answer: http.client.HTTPResponse, size: int) -> None:
     if values("Content-Encoding") not in ([], ["identity"]):
         raise Unusable("the page is packed, which nobody asked for", for_good=False)
     framing = (values("Transfer-Encoding"), values("Content-Length"))
-    if framing == (["chunked"], []):
+    if answer.chunked and framing == (["chunked"], []):
         return
     if framing != ([], [str(size)]):
         raise Unusable(f"{size:,} bytes came, and the site does not show that this is all", for_good=False)
