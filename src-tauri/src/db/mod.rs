@@ -49,6 +49,9 @@ impl Database {
             if let Err(e) = self::documents::reset_interrupted(&conn) {
                 log::warn!("start-up: could not reset stopped analyses: {e}");
             }
+            if let Err(e) = self::documents::drop_lost_comparisons(&conn) {
+                log::warn!("start-up: could not remove comparisons with deleted documents: {e}");
+            }
         }
         Ok(db)
     }

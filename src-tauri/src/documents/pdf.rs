@@ -1,4 +1,6 @@
+mod content;
 pub(crate) mod helper;
+mod unseen;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,6 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
+pub use unseen::Unseen;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 pub struct PdfExtractionResult {
@@ -17,6 +20,10 @@ pub struct PdfExtractionResult {
     /// a normal PDF) is an empty string, so page numbers still match the PDF. Empty when the page
     /// numbers cannot be trusted (see `walk_page_tree`): the text is still there, the pages are not.
     pub pages: Vec<String>,
+    /// What the pages show and `pages` does not hold. Empty without pages.
+    pub unseen: Unseen,
+    /// The SHA-256 of the very bytes that were read.
+    pub file_hash: String,
 }
 
 /// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
@@ -124,7 +131,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
                 "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
             ));
         }
-        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new() });
+        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default(), file_hash: super::hash_of(bytes) });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -146,6 +153,8 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
         text,
         page_count: Some(pages.len() as i32),
         pages,
+        unseen: unseen::look(&doc, bytes),
+        file_hash: super::hash_of(bytes),
     })
 }
 
@@ -254,6 +263,27 @@ mod tests {
         let at = pdf.windows(6).position(|w| w == b"/Count").unwrap();
         pdf[at..at + 6].copy_from_slice(b"/Cxunt");
         assert_eq!(extract_from_bytes(&pdf).unwrap().pages.len(), 3);
+    }
+
+    #[test]
+    fn what_lies_on_top_of_a_page_is_told() {
+        use crate::testsupport::pdfgen::{build_pdf_edited, put_on_top};
+        let pages = [lines("One", 2), lines("Two", 2)];
+        let field = extract_from_bytes(&build_pdf_edited(&pages, |objects| put_on_top(objects, 1, "/Subtype /Widget /FT /Tx /T (rent) /V (1,450)"))).unwrap();
+        assert!(!field.text.contains("1,450"));
+        assert_eq!(field.unseen, Unseen { on_top: vec![2], unsure: vec![] });
+        let unseen = |list: &str| {
+            let with = format!(" /Annots {list} /Contents ");
+            let pdf = build_pdf_edited(&pages, |objects| objects[3] = objects[3].replace(" /Contents ", &with));
+            extract_from_bytes(&pdf).unwrap().unseen
+        };
+        for none in ["null", "[]", "[null]", "[<< /Subtype /Link >>]"] {
+            assert_eq!(unseen(none), Unseen::default(), "{none}");
+        }
+        assert_eq!(unseen("[<< /Subtype /Link /AP << >> >>]"), Unseen { on_top: vec![1], unsure: vec![] });
+        for odd in ["7", "[7]", "[<< /Type /Annot >>]", "99 0 R", "[99 0 R]"] {
+            assert_eq!(unseen(odd), Unseen { on_top: vec![], unsure: vec![1] }, "{odd}");
+        }
     }
 
     #[test]

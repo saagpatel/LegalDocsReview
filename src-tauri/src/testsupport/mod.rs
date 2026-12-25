@@ -11,13 +11,17 @@ use crate::db::{documents, pages, Database};
 /// Every call gets a folder of its own, so tests that run at the same time never share a file.
 /// Returns the document id.
 pub(crate) fn ingest(db: &Database, tag: &str, lines: &[Vec<String>], contract_type: &str) -> String {
+    ingest_pdf(db, tag, &pdfgen::build_pdf(lines), contract_type)
+}
+
+pub(crate) fn ingest_pdf(db: &Database, tag: &str, pdf: &[u8], contract_type: &str) -> String {
     let dir = tempfile::Builder::new()
         .prefix(&format!("ldr-test-{tag}-"))
         .tempdir()
         .unwrap()
         .keep();
     let path = dir.join("contract.pdf");
-    std::fs::write(&path, pdfgen::build_pdf(lines)).unwrap();
+    std::fs::write(&path, pdf).unwrap();
     let extracted = crate::documents::pdf::extract_text(&path).unwrap();
     let conn = db.conn.lock().unwrap();
     let doc = documents::insert(

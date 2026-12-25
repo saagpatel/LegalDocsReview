@@ -24,6 +24,8 @@ log = "0.4"
 rusqlite = { version = "0.40", features = ["bundled"] }
 reqwest = { version = "0.12", features = ["json"] }
 pdf-extract = "0.7"
+# The one that pdf-extract reads the letter tables of fonts with.
+adobe-cmap-parser = "0.4.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 sha2 = "0.10"
 thiserror = "1"
