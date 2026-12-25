@@ -11,7 +11,7 @@ pub(crate) mod pages;
 #[cfg(test)]
 mod fixture_tests;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 #[cfg(test)]
 use std::path::Path;
 use std::sync::Mutex;
@@ -21,6 +21,27 @@ use crate::error::{AppError, AppResult};
 use crate::only_one::{self, InUse};
 
 const FILE: &str = "legal_docs_review.db";
+
+/// Writes the database anew, without anything that was deleted. secure_delete alone is not enough: when
+/// SQLite moves a row to another page, a copy can stay in the old one. To be called after the delete is
+/// saved. Returns what the person has to know when that does not work.
+pub fn wipe_deleted(conn: &Connection) -> Option<String> {
+    let rewritten = conn.execute_batch("VACUUM");
+    // Also after an error: most of the text goes with the log alone.
+    let is_empty = empty_log(conn);
+    let why = match rewritten.and(is_empty) {
+        Ok(true) => return None,
+        Err(e) if e.sqlite_error_code() != Some(ErrorCode::DatabaseBusy) => format!("cleaning up failed: {e}"),
+        _ => "another program is using that".into(),
+    };
+    Some(format!("Its text may still be in the app's database for a while, because {why}."))
+}
+
+/// Writes the log into the database and empties it, because it can still hold text that is deleted or
+/// replaced. Returns whether nobody was in the way, which is no error to SQLite.
+fn empty_log(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| Ok(row.get::<_, i64>(0)? == 0))
+}
 
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -66,7 +87,9 @@ impl Database {
     }
 
     fn start(conn: Connection, in_use: Option<InUse>) -> AppResult<Self> {
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        // secure_delete overwrites what is deleted or replaced. Without it, that text stays readable in
+        // the database file until its space is used again.
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),
             _in_use: in_use,
@@ -80,6 +103,10 @@ impl Database {
             }
             if let Err(e) = self::documents::drop_lost_comparisons(&conn) {
                 log::warn!("start-up: could not remove comparisons with deleted documents: {e}");
+            }
+            // The app ends without closing the database, so the log of the last time is still there.
+            if !matches!(empty_log(&conn), Ok(true)) {
+                log::warn!("start-up: could not empty the log of the database");
             }
         }
         Ok(db)
@@ -101,5 +128,130 @@ impl Database {
         let conn = self.conn.lock().expect("db lock poisoned");
         migrations::run(&conn)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The names of the files in the folder that contain these words.
+    fn files_with(folder: &Path, words: &str) -> Vec<String> {
+        let mut found: Vec<String> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| std::fs::read(entry.path()).unwrap().windows(words.len()).any(|w| w == words.as_bytes()))
+            .map(|entry| entry.file_name().into_string().unwrap())
+            .collect();
+        found.sort();
+        found
+    }
+
+    /// Long enough for pages of its own.
+    fn text(words: &str) -> String {
+        format!("{words} ").repeat(2000)
+    }
+
+    fn document(conn: &Connection, words: &str) -> String {
+        let new = documents::CreateDocument {
+            filename: "a.pdf".into(),
+            original_path: "/x/a.pdf".into(),
+            stored_path: String::new(),
+            file_hash: "h".into(),
+            file_size: 1,
+            contract_type: "lease".into(),
+        };
+        let id = documents::insert(conn, &new).unwrap().id;
+        pages::store_extraction(conn, &id, &text(words), Some(1), &[text(words)]).unwrap();
+        id
+    }
+
+    fn delete(conn: &Connection, id: &str) -> Option<String> {
+        documents::delete(conn, id).unwrap();
+        wipe_deleted(conn)
+    }
+
+    #[test]
+    fn the_text_of_a_deleted_document_or_template_is_in_no_file_of_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("app.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let [gone, _kept] = ["secret rent", "another rent"].map(|words| document(&conn, words));
+        let template = templates::insert(&conn, "T", "lease", None, &text("secret standard")).unwrap();
+        // First in the database file itself, so that deleting has to overwrite it there.
+        assert!(empty_log(&conn).unwrap());
+        for words in ["secret rent", "secret standard", "another rent"] {
+            assert_eq!(files_with(dir.path(), words), ["app.db"], "{words}");
+        }
+        assert_eq!(delete(&conn, &gone), None);
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+        assert_eq!(templates::delete_for_good(&conn, &template.id).unwrap(), None);
+        assert!(files_with(dir.path(), "secret standard").is_empty());
+        assert_eq!(files_with(dir.path(), "another rent"), ["app.db"]);
+    }
+
+    #[test]
+    fn what_an_earlier_version_deleted_goes_with_the_next_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let [first, second] = ["secret rent", "another rent"].map(|words| document(&conn, words));
+        conn.execute_batch("PRAGMA secure_delete=OFF;").unwrap();
+        documents::delete(&conn, &first).unwrap();
+        conn.execute_batch("PRAGMA secure_delete=ON;").unwrap();
+        assert!(empty_log(&conn).unwrap());
+        assert_eq!(files_with(dir.path(), "secret rent"), ["app.db"]);
+        assert_eq!(delete(&conn, &second), None);
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+    }
+
+    #[test]
+    fn replaced_text_is_gone_after_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            let id = document(&conn, "secret rent");
+            assert!(empty_log(&conn).unwrap());
+            pages::store_extraction(&conn, &id, &text("another rent"), Some(1), &[text("another rent")]).unwrap();
+        }
+        // The app ends without closing it.
+        std::mem::forget(db);
+        assert_eq!(files_with(dir.path(), "secret rent"), ["app.db"]);
+        let _db = Database::new(&path).unwrap();
+        assert!(files_with(dir.path(), "secret rent").is_empty());
+        assert_eq!(files_with(dir.path(), "another rent"), ["app.db"]);
+    }
+
+    #[test]
+    fn a_failure_that_is_nobody_elses_fault_says_its_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("app.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        let note = wipe_deleted(&conn).unwrap();
+        assert!(note.contains("cleaning up failed: cannot VACUUM") && !note.contains("another program"), "{note}");
+    }
+
+    #[test]
+    fn another_program_that_reads_the_database_is_said_and_the_next_delete_catches_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let db = Database::new(&path).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.busy_timeout(Duration::from_millis(50)).unwrap();
+        let [first, second] = ["secret rent", "another rent"].map(|words| document(&conn, words));
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN; SELECT COUNT(*) FROM documents;").unwrap();
+        let note = delete(&conn, &first).unwrap();
+        assert!(note.contains("another program"), "{note}");
+        assert!(documents::get_by_id(&conn, &first).is_err());
+        assert!(!files_with(dir.path(), "secret rent").is_empty());
+        other.execute_batch("COMMIT").unwrap();
+        assert_eq!(delete(&conn, &second), None);
+        assert!(files_with(dir.path(), "secret rent").is_empty());
     }
 }
