@@ -110,10 +110,8 @@ def pair(seed: int) -> tuple[float, str]:
 
 def verdict(html: str) -> tuple[str, str]:
     lines = paragraphs(html)
-    clauses = split(lines).clauses
-    if reason := problem(lines, clauses):
-        return "refused", reason
-    return ("set apart", doubt) if (doubt := mixed(lines, clauses)) else ("kept", "")
+    reason, doubt = (judge(lines, split(lines).clauses) for judge in (problem, mixed))
+    return ("refused", reason) if reason else ("set apart", doubt) if doubt else ("kept", "")
 
 
 def count(seed: int, number: int) -> tuple[Counter[str], Counter[str]]:
@@ -123,8 +121,7 @@ def count(seed: int, number: int) -> tuple[Counter[str], Counter[str]]:
         html, name, good = papers(at)
         status, reason = verdict(html)
         marks[f"{'office lease' if good else 'other paper'} {status}"] += 1
-        if good != (status == "kept"):
-            wrong[f"{status}: {name} ({reason})"] += good or status == "kept"
+        wrong[f"{status}: {name} ({reason})"] += good != (status == "kept") and (good or status == "kept")
     return marks, +wrong
 
 

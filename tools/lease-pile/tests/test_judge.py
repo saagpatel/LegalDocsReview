@@ -53,6 +53,15 @@ class Refusing(unittest.TestCase):
         self.assertIsNone(mixed(lines, split(lines).clauses))
         for old, new in (("as Landlord", "as Sublandlord"), ("as Tenant.", "as Subtenant."), ("Landlord leases to Tenant the office", "Sublessor leases the office"), ("leases to Tenant", "licenses to Tenant")):
             self.assertIn("names of its parties", verdict(plain.replace(old, new)) or "", new)
+        for old, new in (
+            ("Term</u></b>.", "Surrender of Premises</u></b>. Tenant shall remove every subtenant."), ("as Tenant.</p>", "as Tenant.</p><p>Half the profit from any subtenant.</p>"),
+            ("Term</u></b>.", "Condition of Premises</u></b>. Tenant, its employees and any subtenant or licensee take care."),
+            ("Term</u></b>.", "Subletting of the Premises</u></b>. Tenant shares the rent it gets from a subtenant."),
+        ):  # fmt: skip
+            self.assertIn(old, plain)
+            self.assertIsNone(verdict(plain.replace(old, new)), new)
+        hotel = paragraphs(plain.replace("the office space", "a hotel").replace("general office work", "a hotel with administrative offices"))
+        self.assertIn("in passing", mixed(hotel, split(hotel).clauses) or "")
         self.assertIn("something else", verdict(retitled("OFFICE EQUIPMENT LEASE")) or "")
         self.assertIsNone(verdict(retitled("OFFICE AND WAREHOUSE LEASE")), "set apart by its title, not refused")
         lines = paragraphs(retitled("OFFICE AND WAREHOUSE LEASE"))
@@ -93,9 +102,5 @@ class Refusing(unittest.TestCase):
             self.assertEqual(verdict(front) is None, fine, line)
 
     def test_similarity_is_the_share_of_the_shorter_text(self) -> None:
-        text = " ".join(f"word{i}" for i in range(104))
-        half = " ".join(f"word{i}" for i in range(54))
-        self.assertEqual(similarity(shingles(text), shingles(half.upper())), 1.0)
-        other = half + " " + " ".join(f"other{i}" for i in range(50))
-        self.assertAlmostEqual(similarity(shingles(text), shingles(other)), 0.5, places=1)
-        self.assertEqual(similarity(shingles(text), set()), 0.0)
+        self.assertEqual([similarity({1, 2}, {1, 2, 3, 4}), similarity({1, 2}, {2, 3, 4}), similarity({1}, set())], [1.0, 0.5, 0.0])
+        self.assertEqual(shingles("One two, three four FIVE."), shingles("one two three four five"))

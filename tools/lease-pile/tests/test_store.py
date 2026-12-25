@@ -14,7 +14,7 @@ LINK = "https://example.test/{}.htm"
 
 
 def doubtful(seed: int) -> str:
-    """A lease in which clause 9 stands twice."""
+    """A lease whose numbers jump from 9 to 12 and back."""
     page = lease(seed, "plain")[0]
     at = page.index("<p><b>10.</b>")
     return page[:at] + "<p>12. Added Term. " + "Tenant shall keep to the added term at its own cost. " * 4 + "</p>" + page[at:]
@@ -130,6 +130,7 @@ class Command(unittest.TestCase):
     def test_one_long_list_is_judged_by_its_first_candidates(self) -> None:
         bad = {f"bad{n}": "<p>Dear Tenant</p>" for n in range(4)}
         self.assertEqual(self.run_on({**bad, "a": lease(1, "plain")[0], "b": lease(2, "plain")[0]}, want=2, most=5), 3)
+        self.assertIn("look at the 0 that are set apart", self.said)
         self.assertEqual(self.run_on({}, want=1, most=5), 0, "one of the first five is enough here")
 
     def test_an_empty_page_is_looked_at_once_it_is_there(self) -> None:
