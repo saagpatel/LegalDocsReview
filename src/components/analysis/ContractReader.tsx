@@ -7,7 +7,7 @@ interface ContractReaderProps {
   pages: ContractPage[];
   spans: QuoteSpan[];
   title: string;
-  /** Go there with the keyboard and the page. Otherwise only the text beside the clause scrolls. */
+  /** Go there with the keyboard. Otherwise the highlight only comes into view beside the clause. */
   focus: boolean;
   onClose: () => void;
 }
@@ -30,13 +30,17 @@ function ContractReader(props: ContractReaderProps) {
     if (focus) {
       mark.scrollIntoView?.({ block: "center" });
       mark.focus({ preventScroll: true });
+    } else if (window.matchMedia?.("(min-width: 1024px)").matches) {
+      // Beside the list the page moves only as far as the highlight needs. Below the list it stays,
+      // so that the clause does not go out of view.
+      mark.scrollIntoView?.({ block: "nearest" });
     }
   }, [spans, pages, focus]);
 
   return (
     <section
       aria-label="Contract text"
-      className="flex max-h-[calc(100vh-6rem)] flex-col rounded-xl border border-gray-200 bg-white"
+      className="flex max-h-[calc(100vh-6rem)] flex-col lg:sticky lg:top-4 rounded-xl border border-gray-200 bg-white"
       onKeyDown={(e) => {
         if (e.key === "Escape") onClose();
       }}
@@ -80,7 +84,7 @@ function ContractReader(props: ContractReaderProps) {
                   <mark
                     key={i}
                     tabIndex={-1}
-                    className="rounded bg-green-200 px-0.5 text-green-950 outline-none focus:ring-2 focus:ring-green-700"
+                    className="scroll-my-8 rounded bg-green-200 px-0.5 text-green-950 outline-none focus:ring-2 focus:ring-green-700"
                   >
                     {piece.text}
                   </mark>

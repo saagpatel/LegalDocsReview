@@ -46,6 +46,7 @@ fn names_of(clause_type: &str) -> &'static [&'static str] {
         "use_restrictions" => &["use restriction"],
         "non_solicitation" => &["non-solicit", "solicit"],
         "return_of_materials" => &["return of"],
+        "force_majeure" => &["force majeure"],
         _ => &[],
     }
 }
@@ -309,11 +310,12 @@ mod tests {
     /// Real warnings that also name an unconfirmed clause, and ones that do not. None is dropped.
     #[test]
     fn every_flag_stays_and_one_that_names_an_unconfirmed_type_gets_a_note() {
-        let unconfirmed: Vec<String> = ["termination_and_renewal", "limitation_of_liability", "rent_and_payment", "other", ""].map(String::from).to_vec();
+        let unconfirmed: Vec<String> = ["termination_and_renewal", "limitation_of_liability", "rent_and_payment", "force_majeure", "other", ""].map(String::from).to_vec();
         for (description, noted) in [
             ("No force majeure or termination clause was found.", true),
             ("No indemnification or limitation of liability clause found.", true),
             ("There is no cap on rent increases at renewal.", true),
+            ("No force majeure clause.", true),
             ("The Landlord may raise the price with no notice before renewal.", true),
             ("There is no termination right for the Tenant in this section.", true),
             ("There is currently no cap on what the Tenant owes.", false),
