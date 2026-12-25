@@ -10,6 +10,7 @@ import {
   Loader2,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import ConfirmDelete from "@/components/ConfirmDelete";
 import { useStatus } from "@/components/Status";
 import Loading from "@/components/Loading";
 import {
@@ -73,6 +74,8 @@ function Review({ id }: { id: string | undefined }) {
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
+  // The button that asked, while the question before a delete is open.
+  const [asking, setAsking] = useState<HTMLElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clauses, setClauses] = useState<ExtractedClause[]>([]);
   const [riskScore, setRiskScore] = useState<number | null>(null);
@@ -108,6 +111,8 @@ function Review({ id }: { id: string | undefined }) {
   const loadDocument = useCallback(async () => {
     if (!id) return;
     try {
+      // The page is drawn anew, for example after an analysis that failed, and its buttons with it.
+      setAsking(null);
       setLoading(true);
       await readDocument(id);
 
@@ -309,6 +314,19 @@ function Review({ id }: { id: string | undefined }) {
 
   return (
     <div className="p-8 max-w-7xl">
+      {asking && (
+        <ConfirmDelete
+          name={doc.filename}
+          opener={asking}
+          onClose={() => setAsking(null)}
+          onDelete={handleDelete}
+        >
+          This also deletes everything read from it, every comparison with it,
+          and its reports with their text files. The app's own copy of the PDF
+          goes too, unless another document uses it. The file you uploaded stays
+          where it is.
+        </ConfirmDelete>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
         <div className="flex min-w-0 items-center gap-4">
           <button
@@ -389,9 +407,10 @@ function Review({ id }: { id: string | undefined }) {
             </button>
           )}
           <button
-            onClick={handleDelete}
-            disabled={deleting}
-            className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 disabled:opacity-50 px-3 py-2 rounded-lg transition-colors text-sm"
+            onClick={(event) => !deleting && setAsking(event.currentTarget)}
+            // Not "disabled", which would take the keyboard away from it.
+            aria-disabled={deleting}
+            className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 aria-disabled:opacity-50 px-3 py-2 rounded-lg transition-colors text-sm"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
             Delete

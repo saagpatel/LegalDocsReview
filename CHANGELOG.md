@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Deleting a document asks first and says what goes with it
+
 ### Fixed
 
 - Deleting a document deletes the text files of its reports too. The app names a report file that is still there
