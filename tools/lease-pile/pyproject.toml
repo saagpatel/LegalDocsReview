@@ -1,0 +1,9 @@
+[project]
+name = "lease-pile"
+version = "0.1.0"
+description = "Collects office leases from public company filings and splits them into clauses."
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false
