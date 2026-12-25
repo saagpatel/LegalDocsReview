@@ -27,7 +27,9 @@ with long items, and anything behind a closing that it does not know, such as a 
 So it checks its result against the numbers that it did not use. `Split.doubts` names what
 does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that
 the clauses are right. One known case: a signed, numbered amendment in front of the lease in the
-same file is taken for the lease.
+same file is taken for the lease. A line that begins with "3D" or "100A Main Street" raises a
+doubt without need. Say how many leases were left out: those without doubts lean towards simple
+layouts.
 
 ## Collecting a pile
 

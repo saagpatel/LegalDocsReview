@@ -83,7 +83,7 @@ def lease(seed: int) -> Odd:
     contents = way("contents", "none", "dots", "cells", "bare", "numbers alone", "with parts")
     front = way("in front", "nothing", "opening", "long opening", "short summary", "long summary", "summary in cells")
     inside = way("lists", "none", "1. items", "1. sentences", "1. titles", "(1) items", "html list", "two lists", "year table")
-    odd = way("oddity", "none", "none", "gap", "reserved", "reference", "exhibit line", "short clauses", "amount alone", "twice", "number lost", "number glued", "signed inside", "lead-in")
+    odd = way("oddity", "none", "none", "gap", "reserved", "reference", "exhibit line", "short clauses", "amount alone", "twice", "number lost", "number glued", "last glued", "inserted", "signed inside", "lead-in")
     ending = way("ending", "witness", "executed", "landlord:", "landlord", "name, landlord", "exhibit only", "nothing")
     behind = way("behind", "nothing", "rules", "rules with titles", "work letter", "guaranty")
     count = dice.randint(12, 34)
@@ -178,7 +178,7 @@ def lease(seed: int) -> Odd:
                 number = f"{n}.{p:02}" if "1.01" in numbering else f"{n}.{p}"
                 clause(number, f"Section {number}" if "Section" in numbering else number, f"Part {chr(64 + p)}", short)
         else:
-            fate = {"number lost": "LOST", "number glued": "GLUED"}.get(odd, "") if n == special else ""
+            fate = {"number lost": "LOST", "number glued": "GLUED"}.get(odd, "") if n == special else "GLUED" if odd == "last glued" and n == count else ""
             clause(str(n), fate + {"1)": f"{n})", "Section 1.": f"Section {n}."}.get(numbering, f"{n}."), named(n), short)
             if "(a)" in numbering:
                 add(*(f"({'abcde'[k]}) {m.sentences(1)}" for k in range(dice.randint(2, 5))))
@@ -210,6 +210,8 @@ def lease(seed: int) -> Odd:
             elif odd == "amount alone":
                 add("Rent for each square foot:")
                 m.put(f"{dice.randint(2, 40)}.{dice.randint(10, 99)}")
+            elif odd == "inserted" and not two:
+                clause(f"{n}A", f"{n}A.", "Added Term")
             elif odd == "twice" and not two:
                 clause(str(n), f"{n}.", "Added Term")
         if dice.random() < 0.3:
