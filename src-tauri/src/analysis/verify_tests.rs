@@ -129,6 +129,23 @@ async fn a_clause_that_is_not_confirmed_moves_no_score_and_raises_no_missing_fla
     assert_eq!(stored.clauses.len(), 11, "nothing is thrown away");
 }
 
+/// Words with an open box in front are unconfirmed, but nobody says that they are missing.
+#[tokio::test]
+async fn words_beside_another_mark_are_not_called_missing_in_the_summary() {
+    let db = Database::in_memory().unwrap();
+    let id = ingest(&db, "marks", &[vec!["The Tenant shall pay rent of 900 dollars each month.".to_string(), "[ ] The Landlord pays for all repairs.".to_string()]], "lease");
+    let provider = scripted(vec![clause("rent_and_payment", "rent of 900 dollars each month"), clause("maintenance_and_repairs", "The Landlord pays for all repairs.")]);
+    let (ext, risk) = run_full_analysis(&db, provider, &id).await.unwrap();
+    let summary = risk.summary.unwrap();
+    assert!(summary.starts_with("1 of 2 clauses are not confirmed") && summary.contains("The words of 1 of them stand in the contract, but a mark beside them"), "{summary}");
+    let shown = clause_checks(&db, &ext.id).await.unwrap().checks;
+    assert_eq!((shown[1].state, shown[1].spans[0].page), ("other_mark", 1));
+
+    let only = scripted(vec![clause("maintenance_and_repairs", "The Landlord pays for all repairs.")]);
+    let error = run_full_analysis(&db, only, &id).await.unwrap_err().to_string();
+    assert!(error.contains("None of the 1 quotes") && error.contains("a mark beside them"), "{error}");
+}
+
 /// When the model calls an unconfirmed clause missing all the same, its flag stays, says what it may
 /// be about, and lifts the score like any other high flag.
 #[tokio::test]

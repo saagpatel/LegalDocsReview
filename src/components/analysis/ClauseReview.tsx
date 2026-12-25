@@ -14,6 +14,8 @@ import ContractReader from "./ContractReader";
 interface ClauseReviewProps {
   clauses: ExtractedClause[];
   extractionId: string | null;
+  /** Told how many clauses are not confirmed, once that is known. */
+  onChecked?: (unconfirmed: number) => void;
 }
 
 /**
@@ -25,7 +27,7 @@ function ClauseReview(props: ClauseReviewProps) {
   return <Review key={props.extractionId} {...props} />;
 }
 
-function Review({ clauses, extractionId }: ClauseReviewProps) {
+function Review({ clauses, extractionId, onChecked }: ClauseReviewProps) {
   const [result, setResult] = useState<ClauseChecks | null>(null);
   const [failed, setFailed] = useState(false);
   // `turn` grows with every request, so asking for the same clause again scrolls back to it.
@@ -66,9 +68,13 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
   const confirmed = checks?.filter((c) => c.state === "found").length ?? 0;
   const shownCheck = shown ? checks?.[shown.index] : undefined;
   const mismatch = result !== null && !checks;
+  const unconfirmed = checks && clauses.length - confirmed;
+  useEffect(() => {
+    if (unconfirmed !== undefined) onChecked?.(unconfirmed);
+  }, [unconfirmed, onChecked]);
 
   const line = checks
-    ? `${confirmed} of ${clauses.length} quotes found in the contract, ${clauses.length - confirmed} not confirmed.`
+    ? `${confirmed} of ${clauses.length} quotes confirmed in the contract, ${clauses.length - confirmed} not confirmed.`
     : failed || mismatch || !extractionId
       ? "The quotes could not be checked against the contract. Treat every clause as not confirmed."
       : "Checking the quotes against the contract.";
@@ -100,9 +106,9 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
           shown={shownCheck && shown?.index}
           onShow={(index, button, focus) => {
             opener.current = button;
-            // A clause that is not confirmed has no place in the contract to show.
+            // A clause whose words were not found has no place in the contract to show.
             setShown((s) =>
-              checks?.[index]?.state === "found"
+              checks?.[index]?.spans.length
                 ? { index, turn: (s?.turn ?? 0) + 1, focus }
                 : null,
             );
