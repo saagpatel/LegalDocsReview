@@ -307,6 +307,8 @@ pub async fn read_contract(
                 }
                 parts.push(r);
             }
+            // The parts that were read before a stop are not kept.
+            Err(e @ AppError::Stopped(_)) => return Err(e),
             Err(e) => {
                 good.push(false);
                 last_error = Some(e);

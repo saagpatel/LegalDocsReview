@@ -8,6 +8,7 @@ mod analysis;
 mod commands;
 mod navigation;
 mod only_one;
+mod private_file;
 #[cfg(test)]
 mod testsupport;
 
@@ -68,6 +69,8 @@ pub fn run() {
             // Settings
             get_setting,
             set_setting,
+            get_provider_choice,
+            save_provider_choice,
             // Analysis
             analyze_document,
             get_extractions,

@@ -24,9 +24,42 @@ wrong: numbers without a stop ("1 PREMISES"), "I. Title", "(1) Title", articles 
 sections each start at 1 again, a jump of more than three numbers, a numbered summary in front
 with long items, and anything behind a closing that it does not know, such as a guaranty.
 
+The last clause ends at the signatures or at the heading of an exhibit. When it plainly lists its
+exhibits itself ("These papers are attached:", then "Exhibit A - Floor Plan") and the signatures
+follow, the list and the text behind it stay in the clause. A line leads in such a list when it ends
+with a colon, or speaks of exhibits, schedules and the like with "the following", "named here" or
+"listed below". That goes by words, not meaning: if the text is really the exhibit, it is in the
+wrong clause without a doubt.
+
+A short line right above numbered parts ("23. Goats" above 23.1) is their title and no clause. It is
+both when it holds a word of duty ("shall", "may") or reads like a sentence. That goes by single words
+and small letters: "What Is Included" and "Damage by fire and other causes." become short clauses too.
+A demand in few words that shows no such sign, such as "NO PETS ON THE ROOF", "Quiet after ten" or
+"Rent due monthly", is taken for a title only and left out without a doubt.
+
 So it checks its result against the numbers that it did not use. `Split.doubts` names what
 does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that
-the clauses are right. One known case: a signed, numbered amendment in front of the lease in the
+the clauses are right. These doubts are about the end of the lease:
+
+- Neither signatures nor an exhibit follow the last clause. The file may be cut off. A whole lease
+  that ends without either gets this doubt too.
+- The contents go on to a higher number than the last clause.
+- Text stands behind the name of an exhibit, and it is not plain whether it is the exhibit or still
+  the last clause. With signatures behind it, the text is then in the clause. Or nothing numbered and no signatures follow that name. A lease without signatures
+  in front of an exhibit in plain sentences gets this doubt too.
+- A line such as "23 NOTICES", with the next number but no stop behind it, stands in the last clause.
+
+These raise no doubt, although something is wrong:
+
+- Numbered lines and then more text behind the name of an exhibit, in front of the signatures: that
+  text is lost when the line above the name neither ends with a colon nor speaks of an exhibit.
+- "ADDENDUM", "ADDENDUM A - RULES", "HOUSE RULES" and "EXHIBIT A." with a full stop are not seen as
+  the heading of an exhibit, so what stands below them stays in the last clause.
+- When a clause has a title and text of its own above its parts ("2. Use. Tenant shall use the space
+  as follows:" above 2.1), the judge does not know that the parts are about the use. A warehouse named
+  only there goes unseen.
+
+One more known case that raises none: a signed, numbered amendment in front of the lease in the
 same file is taken for the lease. A line that begins with "3D" or "100A Main Street" raises a
 doubt without need. Say how many leases were left out: those without doubts lean towards simple
 layouts.
@@ -209,15 +242,19 @@ uv run python -m tests.odd_labels --count 2000 --seed 1
 uv run python -m tests.test_booklet 2000
 ```
 
-The planted ten: ten odd clauses are hidden in ten plain made-up leases, one in each. At least nine
-have to come back as single, word for word, with at most five false finds.
+The planted ten: ten odd clauses are hidden in ten made-up leases, one in each. At least nine
+have to come back as single, word for word, with at most five false finds. Some clauses of these
+leases have a demand right above numbered parts, and half of the leases list their exhibits in the
+last clause and go on behind the list. Every sentence, not only the odd ones, has to be offered for a
+label in its own clause, and no sentence of an exhibit in any. An eleventh lease breaks off before its
+signatures and has to be set apart.
 
 ```bash
 uv run python -m tests.planted --count 200 --seed 1
 ```
 
 The labels for it are written by hand, by whoever wrote the leases. Each odd clause is a sentence of
-its own under a title that fits it, which is the easy case. So it proves that storing, counting and
+its own among others on its topic, which is the easy case. So it proves that storing, counting and
 finding work. It does not prove that a model labels well, nor that real odd clauses are found.
 
 It also shows what happens when some labels of ordinary clauses use other words than the rest, as

@@ -68,6 +68,11 @@ const usual: Replies = {
   get_risk_assessments: [],
   list_templates: [template, secondTemplate],
   get_reports: [report],
+  get_provider_choice: {
+    provider: "ollama",
+    ollamaUrl: "http://localhost:11434",
+    ollamaModel: "llama3",
+  },
   compare_documents: comparison,
 };
 

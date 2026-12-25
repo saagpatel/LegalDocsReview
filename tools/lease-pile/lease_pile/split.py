@@ -1,6 +1,7 @@
 """Splits a lease at its own numbered headings, with plain code, not a model.
 
-The signature page and the exhibits behind it are not part of any clause.
+The signature page and the exhibits behind it are not part of any clause. A list of exhibits in the last
+clause is, when the signatures follow behind it.
 
 Leases are numbered in too many ways for rules like these to be right every time. So the result
 is checked against the numbers that were not used, and `Split.doubts` says what does not add up.
@@ -32,6 +33,28 @@ BORDER = re.compile(
 PARTY = re.compile(r"(landlord|tenant|lessor|lessee)\s*(:.{0,80})?|.{1,80}, (as )?(landlord|tenant|lessor|lessee)[.:]?", re.IGNORECASE)
 SIGNS = re.compile(r"by\s*:.{0,80}", re.IGNORECASE)
 """Together, one soon behind the other, these are signatures without any words in front of them."""
+LISTED = re.compile(r":$|\b(exhibits?|schedules?|annex(es)?|appendi(x|ces)|riders?|attachments?|attached)\b", re.IGNORECASE)
+"""What a line says that may lead in a list of papers, or only mention one."""
+LEADS_IN = re.compile(
+    r":$|^(?=.*\b(exhibits|schedules|annexes|appendices|riders|attachments)\b).*\b(the following\b|following\W*$|(named|listed|described|set out) (here|below)\b)",
+    re.IGNORECASE,
+)
+"""What a line says that surely does."""
+ENTRY = re.compile(r"((?:exhibit|schedule|annex|appendix|rider|attachment)\s+[\"“']?(?:[a-z]{1,2}|[ivx]+|\d{1,2})\b)[\"”']?(?:\s*[-–—:.,(]\s*\w|\s+(?-i:[A-Z])).*", re.IGNORECASE)
+"""A paper with its name on the same line, as in a list: "Exhibit A - Floor Plan"."""
+LONGEST_TAIL = 1500
+"""More letters than this between a list of papers and the signatures are perhaps an exhibit."""
+DUTY_WORDS = re.compile(
+    r"\b(shall|must|may|will|agrees?|covenants?(?= (?:to|that|and agrees?)\b)"
+    r"|(is|are)( not)? (required|entitled|obligated|obliged|prohibited|forbidden|permitted|allowed))\b",
+    re.IGNORECASE,
+)
+VERBS = re.compile(
+    r"\b((?<!as[ -])is|are|was|were|has|have|does|do|can|cannot)\b|\b(prohibited|forbidden)\W*$"
+    r"|^\W*(tenant|landlord|lessee|lessor)( not)? to (?!(the )?(tenant|landlord|lessee|lessor)\b)|^\W*(?-i:No [a-z])",
+    re.IGNORECASE,
+)
+"""Signs that a short line says something: a verb, or "Pets prohibited", "Tenant to sweep the hall" and "No smoking"."""
 SHORT = 90
 MOST_LONG_ITEMS = 7
 """More numbered texts than this inside one clause are perhaps the clauses themselves."""
@@ -85,6 +108,16 @@ class Candidate:
     """How the number is written: its word, or the bracket behind it."""
 
 
+@dataclass(frozen=True)
+class Reading:
+    """The lease as it reads from one of its numbers 1."""
+
+    run: list[Candidate]
+    split: Split
+    at_the_end: list[str]
+    """Doubts about the end of the lease. Another start cannot settle them, so they do not count against this one."""
+
+
 def _roman(value: str) -> int:
     digits = [{"i": 1, "v": 5, "x": 10, "l": 50}[c] for c in value.lower()]
     after = [*digits[1:], 0]
@@ -114,6 +147,21 @@ def _heading(rest: str) -> str:
 
 def _looks_like_a_title(title: str) -> bool:
     return bool(title) and title[0].isupper() and len(title.split()) <= 10
+
+
+def _is_a_sentence(line: str) -> bool:
+    """Whether a short line says something, and is not only a title.
+
+    "Tenant shall keep the roof clean", "Rent is due monthly" and "No pets on the roof." do, but
+    "Repairs by Landlord." does not. A title in small letters with a full stop, such as "Damage by
+    fire and other causes.", is taken for a sentence. That costs a clause that says nothing, and the
+    parts below it still have to know it as their title.
+    """
+    if DUTY_WORDS.search(line) or VERBS.search(line):
+        return True
+    words = re.findall(r"[^\W\d_][\w'’-]*", line)
+    small = [word[0].islower() for word in words[1:] if len(word) > 3]
+    return line.rstrip().endswith((".", "!", ";", ":")) and len(words) >= 4 and 2 * sum(small) >= len(small) > 0
 
 
 def _without_lists(found: list[Candidate]) -> list[Candidate]:
@@ -183,8 +231,12 @@ def _clauses(run: list[Candidate], end: int, lease: str) -> list[Clause]:
         above = following and following.parts[0] == one.parts[0] and len(following.parts) > len(one.parts)
         rest = text[NUMBER.match(text).end() :]
         # A line behind the title that ends like a sentence is text: "Tenant shall pay the following:".
-        if above and len(rest) < SHORT and not re.search(r"[.:]\s+\S", rest) and not re.search(r"\n.*[.:;]$", rest):
+        bare = len(rest) < SHORT and not re.search(r"[.:]\s+\S", rest) and not re.search(r"\n.*[.:;]$", rest)
+        if above and bare:
             article, title = one.parts[0], one.heading
+            # A short demand is both: the title of its parts, and a clause of its own.
+            if _is_a_sentence(rest):
+                clauses.append(Clause(one.number, one.heading, text, one.start))
         else:
             clauses.append(Clause(one.number, one.heading, text, one.start, title if one.parts[0] == article else ""))
     return clauses
@@ -200,6 +252,66 @@ def _skipped(last: tuple[int, ...], new: tuple[int, ...]) -> bool:
         if a != b:
             return b - a > 1
     return len(new) > len(last) and new[len(last)] > 1
+
+
+def _is_a_list(lines: list[str]) -> bool:
+    """Whether these lines are papers by name, "Exhibit A - Floor Plan", and then nothing but text, without the heading of an exhibit."""
+    count = next((at for at, line in enumerate(lines) if not ENTRY.fullmatch(line)), len(lines))
+    papers = [match[1].lower() for line in lines if (match := ENTRY.fullmatch(line))]
+    return (
+        len(set(papers)) == len(papers) == count > 0
+        and not any(line.isupper() for line in lines)
+        and all((len(line) > SHORT or _is_a_sentence(line)) and not BORDER.fullmatch(line) for line in lines[count:])
+    )
+
+
+def _end(borders: list[tuple[int, bool]], last: Candidate, found: list[Candidate], lease: str) -> tuple[int, bool, list[str]]:
+    """Where the last clause ends, whether signatures stand there, and what is unsure about it.
+
+    An exhibit is named on a line of its own in two places: above the exhibit, and in a list of papers inside the
+    last clause. With signatures behind it, it is taken for a list without a doubt only when it plainly is one.
+    """
+    behind = [border for border in borders if border[0] > last.start]
+    if not behind:
+        return len(lease), True, [f"nothing shows where clause {last.number} ends: neither signatures nor an exhibit follow"]
+    first, by_signature = behind[0]
+    if by_signature:
+        return first, True, []
+    name = lease[first:].split("\n", 1)[0][:40]
+    signed = next((start for start, signature in behind if signature), None)
+    number = next((one.start for one in found if one.start > first), len(lease))
+    lead = lease[last.start : first].rstrip().rsplit("\n", 1)[-1]
+    if signed is not None and signed < number:
+        if LEADS_IN.search(lead) and signed - first <= LONGEST_TAIL and _is_a_list(lease[first:signed].strip().split("\n")):
+            return signed, True, []
+        return signed, True, [f"the text behind {name} may be an exhibit and not clause {last.number}"]
+    # Above an exhibit stands its title, and then come its numbers. Not so when text stands there, when nothing numbered
+    # and no signatures follow at all, or when signatures follow a list of papers with numbers in it.
+    led_in = bool(LISTED.search(lead))
+    lines = lease[first:number].strip().split("\n")
+    text = any(
+        not BORDER.fullmatch(line) and (led_in or _is_a_sentence(line) or bool(ENTRY.fullmatch(before) and not line.isupper()))
+        for before, line in zip(lines, lines[1:], strict=False)
+    )
+    if text or (signed is None and number == len(lease)) or (led_in and signed is not None):
+        return first, False, [f"clause {last.number} may go on behind {name}"]
+    return first, False, []
+
+
+def _cut_off(found: list[Candidate], run: list[Candidate]) -> list[str]:
+    """Whether the contents in front of the lease, counted on from 1, reach a higher number than its last clause."""
+    highest: tuple[int, ...] = ()
+    last: tuple[int, ...] = ()
+    for one in found:
+        if one.start >= run[0].start:
+            break
+        if one.parts in {(1,), (1, 1)} or (last and _follows(one.parts, last)):
+            last = one.parts
+            highest = max(highest, last)
+    highest = highest[: max(len(one.parts) for one in run)]
+    if highest <= run[-1].parts:
+        return []
+    return [f"the contents go on to {'.'.join(map(str, highest))}, but the clauses end with {run[-1].number}"]
 
 
 def _doubts(found: list[Candidate], run: list[Candidate], end: int, signed: bool) -> list[str]:
@@ -320,50 +432,55 @@ def split(paragraphs: list[str]) -> Split:
     if not begins:
         return Split([], ["no clause 1"] if found else ["no numbers"])
 
-    def reading(begin: int) -> tuple[list[Candidate], Split]:
+    def reading(begin: int) -> Reading:
         run = _best_run(_without_lists(found[begin:]))
         if len(run) > 1 and run[1].parts[0] == 1:
             # The title above 1.1 is the one right in front of it, not the one in the contents.
             nearest = found[found.index(run[1]) - 1]
             run[0] = nearest if nearest.parts == run[0].parts else run[0]
-        end, by_signature = next((border for border in borders if border[0] > run[-1].start), (len(lease), True))
+        end, by_signature, unsure = _end(borders, run[-1], found, lease)
         clauses = _clauses(run, end, lease)
         doubts = _doubts(found, run, end, by_signature)
         if any(signature and run[0].start < border < run[-1].start for border, signature in borders):
             doubts.append("signatures stand between the clauses")
+        # "23 NOTICES" has no stop behind its number. Elsewhere its number is missed, but behind the last clause nothing else shows it.
+        without_stop = re.compile(rf"{run[-1].parts[0] + 1}\s*[-–—]?\s*[\"“]?[A-Z]")
         odd = next((line for line in lease[run[0].start : end].split("\n") if TYPED.match(line) and not NUMBER.match(line)), None)
+        odd = odd or next((line for line in lease[run[-1].start : end].split("\n") if without_stop.match(line)), None)
         if odd:
             doubts.append(f"a line may open a clause, but its number cannot be read: {odd[:30]}")
-        return run, Split(clauses, too_many + doubts)
+        return Reading(run, Split(clauses, too_many + doubts), unsure + _cut_off(found, run))
 
     first = _first_with_text(found, begins, reading)
-    if first.doubts:
+    if first.split.doubts:
         # Another start may add up.
         for begin in begins:
-            _, other = reading(begin)
-            if not other.doubts and _has_text(other.clauses):
-                return other
-    return first
+            other = reading(begin)
+            if not other.split.doubts and _has_text(other.split.clauses):
+                first = other
+                break
+    return Split(first.split.clauses, first.split.doubts + first.at_the_end)
 
 
-def _first_with_text(found: list[Candidate], begins: list[int], reading: Callable[[int], tuple[list[Candidate], Split]]) -> Split:
+def _first_with_text(found: list[Candidate], begins: list[int], reading: Callable[[int], Reading]) -> Reading:
     """The contents, or a summary in front, are numbered too, but have no text behind their numbers.
 
     The first run that has is the lease, even when an exhibit behind it is longer.
     """
-    best: tuple[int, Split] = (0, Split([], []))
+    best: tuple[int, Reading] = (0, Reading([], Split([], []), []))
     unsure = False
     for begin in begins:
-        run, one = reading(begin)
+        read = reading(begin)
+        run, one = read.run, read.split
         # A numbered summary can run on into the lease, so its own part has to hold text as well.
         again = next((other.start for other in found[begin + 1 :] if other.parts == found[begin].parts), None)
         front = [clause for clause in one.clauses if again is None or clause.start < again]
         if _has_text(one.clauses):
             if _has_text(front):
                 if not unsure or _has_text(one.clauses[:1]):
-                    return one
+                    return read
             else:
                 # Or the lease begins with short clauses. Then no better start follows.
                 unsure = True
-        best = max(best, (sum(other.weight for other in run), one), key=lambda pair: pair[0])
+        best = max(best, (sum(other.weight for other in run), read), key=lambda pair: pair[0])
     return best[1]

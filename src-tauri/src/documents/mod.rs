@@ -1,4 +1,5 @@
 pub(crate) mod pdf;
+pub(crate) mod store;
 
 use sha2::{Digest, Sha256};
 use std::path::Path;

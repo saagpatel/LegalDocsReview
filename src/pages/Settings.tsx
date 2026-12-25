@@ -1,31 +1,26 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { Settings as SettingsIcon, Save } from "lucide-react";
 import toast from "react-hot-toast";
 import Loading from "@/components/Loading";
 import PrivacyBox from "@/components/settings/PrivacyBox";
-import { getSetting, setSetting } from "@/lib/commands";
+import {
+  getProviderChoice,
+  saveProviderChoice,
+  setSetting,
+} from "@/lib/commands";
 import { hostOf } from "@/lib/privacy";
 import type { ProviderChoice } from "@/lib/privacy";
 
-// The same as create_provider in the Rust commands.
+// The same as in src-tauri/src/ai/factory.rs.
 const DEFAULTS: ProviderChoice = {
   provider: "ollama",
   ollamaUrl: "http://localhost:11434",
   ollamaModel: "llama3",
 };
 
-async function readSaved(): Promise<ProviderChoice> {
-  const [provider, ollamaUrl, ollamaModel] = await Promise.all([
-    getSetting("ai_provider"),
-    getSetting("ollama_url"),
-    getSetting("ollama_model"),
-  ]);
-  return {
-    provider: provider ?? DEFAULTS.provider,
-    ollamaUrl: ollamaUrl ?? DEFAULTS.ollamaUrl,
-    ollamaModel: ollamaModel ?? DEFAULTS.ollamaModel,
-  };
-}
+// Outlives the page: one that is opened again waits for a save that still runs, or it would show the
+// choice from before.
+let lastSave: Promise<unknown> = Promise.resolve();
 
 const reason = (err: unknown) =>
   err instanceof Error ? err.message : String(err);
@@ -41,10 +36,14 @@ function Settings() {
   };
   // Null while nobody knows what is stored. Then the box about it is not shown.
   const [saved, setSaved] = useState<ProviderChoice | null>(null);
+  // What is being saved right now.
+  const [saving, setSaving] = useState<ProviderChoice | null>(null);
+  const busy = useRef(false);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    readSaved()
+    lastSave
+      .then(getProviderChoice)
       .then((stored) => {
         setSaved(stored);
         setAiProvider(stored.provider);
@@ -62,20 +61,24 @@ function Settings() {
       );
       return;
     }
-    // Wait for all three, also when one fails, so that what is read below is what stays.
-    const results = await Promise.allSettled([
-      setSetting("ai_provider", aiProvider),
-      setSetting("ollama_url", ollamaUrl),
-      setSetting("ollama_model", ollamaModel),
-    ]);
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) {
-      toast.error(`Failed to save: ${reason(failed.reason)}`);
-    } else {
+    // For a double click. After that the button waits until this save is done, and what was changed
+    // since then stays "Not saved".
+    if (busy.current) return;
+    busy.current = true;
+    const next = { provider: aiProvider, ollamaUrl, ollamaModel };
+    setSaving(next);
+    const save = saveProviderChoice(next);
+    lastSave = save.catch(() => {});
+    try {
+      await save;
       toast.success("Settings saved");
+    } catch (err) {
+      toast.error(`Not saved: ${reason(err)}`);
     }
-    // Read again, because a save that failed can have stored a part.
-    setSaved(await readSaved().catch(() => null));
+    // Read again, so that the box says what is stored and not what should be.
+    setSaved(await getProviderChoice().catch(() => null));
+    setSaving(null);
+    busy.current = false;
   }, [aiProvider, ollamaUrl, ollamaModel]);
 
   if (loading) {
@@ -191,14 +194,21 @@ function Settings() {
         )}
       </div>
 
-      {saved && <PrivacyBox choice={choice} saved={saved} />}
+      {saved && (
+        <PrivacyBox
+          choice={saving ?? choice}
+          saved={saved}
+          saving={saving !== null}
+        />
+      )}
 
       <button
         onClick={handleSave}
-        className="mt-6 flex items-center gap-2 bg-brand-600 text-white px-6 py-2.5 rounded-lg font-medium hover:bg-brand-700 transition-colors text-sm"
+        disabled={saving !== null}
+        className="mt-6 flex items-center gap-2 bg-brand-600 text-white px-6 py-2.5 rounded-lg font-medium hover:bg-brand-700 disabled:opacity-50 transition-colors text-sm"
       >
         <Save className="h-4 w-4" aria-hidden="true" />
-        Save Settings
+        {saving ? "Saving..." : "Save Settings"}
       </button>
     </div>
   );

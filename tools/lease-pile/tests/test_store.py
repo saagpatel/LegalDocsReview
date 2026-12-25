@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import sqlite3
 import tempfile
 import unittest
@@ -42,6 +43,17 @@ class Storing(unittest.TestCase):
         self.assertTrue(self.pile.db.execute("SELECT doubt FROM doubts WHERE lease = 1").fetchall())
         self.assertGreater(self.pile.db.execute("SELECT count(*) FROM clauses").fetchone()[0], 15)
         self.assertEqual(self.pile.reasons(), [("its clauses do not add up", 1)])
+
+    def test_the_judge_finds_the_use_below_a_title_that_reads_like_a_sentence(self) -> None:
+        page = lease(1, "plain")[0].replace("OFFICE LEASE", "LEASE AGREEMENT").replace("Premises</u>", "Grant</u>").replace(". Premises . ", ". Grant . ")
+        page = page.replace("the office space shown", "the space shown")
+        before, clause, after = re.split(r"<p><b>(\d+)\.</b>&#160;<b><u>Use</u></b>\. [^\n]*", page)
+        titles = ("Use of the Premises", "Use of the premises by tenant.", "How Tenant May Use the Premises", "Tenant shall use the Premises with care.")
+        for at, title in enumerate(titles):
+            for use, status, reason in (("for general office use", "kept", ""), ("for office use and as a warehouse", "doubtful", "it may be more or something else than an office")):
+                parts = f"<p>{clause}. {title}</p><p>{clause}.1 Purpose. Tenant shall use the space {use}.</p><p>{clause}.2 Care. Tenant shall keep it clean at all times.</p>"
+                with self.subTest(title=title, use=use):
+                    self.assertEqual(Pile(":memory:").add(LINK.format(at), before + parts + after), (status, reason))
 
     def test_a_copy_counts_once(self) -> None:
         page = lease(1, "plain")[0]

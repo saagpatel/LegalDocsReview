@@ -158,8 +158,11 @@ function Review({ id }: { id: string | undefined }) {
     loadDocument();
   }, [loadDocument]);
 
+  // A double click must not start a second one: its refusal would look like the end of the first.
+  const isAnalyzing = useRef(false);
   const handleAnalyze = useCallback(async () => {
-    if (!id) return;
+    if (!id || isAnalyzing.current) return;
+    isAnalyzing.current = true;
     setAnalyzing(true);
     try {
       const result: AnalysisResult = await analyzeDocument(id);
@@ -187,6 +190,7 @@ function Review({ id }: { id: string | undefined }) {
       // with an older risk result marked as such.
       await loadDocument();
     } finally {
+      isAnalyzing.current = false;
       setAnalyzing(false);
     }
   }, [id, doc?.filename, loadDocument, readDocument]);

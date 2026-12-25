@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Laptop, Send } from "lucide-react";
 import outbound from "@/lib/outbound.json";
 import { describePrivacy } from "@/lib/privacy";
@@ -8,6 +8,8 @@ interface PrivacyBoxProps {
   choice: ProviderChoice;
   /** What the app uses until the form is saved. */
   saved: ProviderChoice;
+  /** `choice` is on its way into the database, so either may apply. */
+  saving?: boolean;
 }
 
 function Lines({ lines }: { lines: PrivacyLines }) {
@@ -23,22 +25,31 @@ function Lines({ lines }: { lines: PrivacyLines }) {
   );
 }
 
-function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
+function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
   const next = describePrivacy(choice);
   const now = describePrivacy(saved);
   const unsaved = now.to !== next.to;
   const leaves = now.leavesThisMac || next.leavesThisMac;
   const Icon = leaves ? Send : Laptop;
 
-  const sentence = unsaved
-    ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
-    : `In use now: ${now.toShort}.`;
-  // Spoken once the typing stops, not after every letter.
+  // Nobody here knows the moment at which the change is made, so until then both can be true.
+  const sentence = saving
+    ? unsaved
+      ? `Being saved. Until that is done, it can be either: ${now.toShort}, or ${next.toShort}. After that: ${next.toShort}.`
+      : `Being saved: ${next.toShort}.`
+    : unsaved
+      ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
+      : `In use now: ${now.toShort}.`;
+  // Spoken once the typing stops, not after every letter. The start of a save and how
+  // it ended are spoken at once.
   const [spoken, setSpoken] = useState(sentence);
+  const wasSaving = useRef(saving);
   useEffect(() => {
-    const wait = setTimeout(() => setSpoken(sentence), 1000);
+    const atOnce = saving || wasSaving.current;
+    wasSaving.current = saving;
+    const wait = setTimeout(() => setSpoken(sentence), atOnce ? 0 : 1000);
     return () => clearTimeout(wait);
-  }, [sentence]);
+  }, [sentence, saving]);
 
   return (
     <section
@@ -62,12 +73,18 @@ function PrivacyBox({ choice, saved }: PrivacyBoxProps) {
         {spoken}
       </p>
       {unsaved && (
-        <h3 className="mt-4 text-sm font-semibold">Until you save</h3>
+        <h3 className="mt-4 text-sm font-semibold">
+          {saving ? "Possible until it is saved" : "Until you save"}
+        </h3>
       )}
       <Lines lines={now} />
       {unsaved && (
         <>
-          <h3 className="mt-4 text-sm font-semibold">After saving</h3>
+          <h3 className="mt-4 text-sm font-semibold">
+            {saving
+              ? "Possible already, and certain once it is saved"
+              : "After saving"}
+          </h3>
           <Lines lines={next} />
         </>
       )}
