@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The text of a deleted document or template is overwritten in the database file. Before, it stayed readable there until its space was used again
 - Deleting one of two older documents that share a PDF keeps the file for the other one. Comparisons that name a deleted document go with it, and the app says when a stored file was not found or is still there
 - Each upload keeps a PDF of its own, so deleting one document no longer removes the file of another that was uploaded since
 - An analysis no longer waits for ever for an answer: it ends after 10 minutes with OpenAI and Claude, after 60 minutes with Ollama, and after 30 seconds when Ollama does not even say its version

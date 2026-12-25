@@ -75,5 +75,6 @@ pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
     if rows == 0 {
         return Err(AppError::NotFound(format!("Template {id} not found")));
     }
+    super::empty_log(conn);
     Ok(())
 }
