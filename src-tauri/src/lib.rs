@@ -4,6 +4,8 @@ mod ai;
 mod documents;
 mod analysis;
 mod commands;
+#[cfg(test)]
+mod testsupport;
 
 use tauri::Manager;
 
@@ -47,6 +49,7 @@ pub fn run() {
             upload_document,
             extract_document_text,
             get_document,
+            get_document_pages,
             list_documents,
             delete_document,
             get_document_stats,
