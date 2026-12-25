@@ -67,7 +67,7 @@ async function compare() {
 }
 async function uploadFile() {
   await press("Select a PDF");
-  await screen.findByText("Selected: lease.pdf");
+  await screen.findByText("A PDF is selected");
   await press(/^Upload & Extract/);
 }
 const never = new Promise(() => {});
@@ -87,7 +87,7 @@ const SCREENS: [
   ["Dashboard, waiting", "/", "Loading documents", undefined, { list_documents: never }],
   ["Dashboard, error", "/", /^Failed to load/, undefined, { list_documents: failed }],
   ["Upload", "/upload", "Select a PDF"],
-  ["Upload, chosen", "/upload", "Selected: lease.pdf", () => press("Select a PDF")],
+  ["Upload, chosen", "/upload", "A PDF is selected", () => press("Select a PDF")],
   ["Upload, busy", "/upload", /^Uploading/, uploadFile, { upload_document: never }],
   ["Document, not analyzed", "/documents/d1", "Extracted Text"],
   ["Document, busy", "/documents/d1", /^Analyzing the/, () => press(/^Run/), { analyze_document: never }],
@@ -111,6 +111,8 @@ const SCREENS: [
 function show(path: string, replies: Replies = {}) {
   const all: Replies = { ...usual, ...replies };
   invoke.mockImplementation(async (command: string) => {
+    // Answers take a moment, so that the page is drawn in between.
+    await new Promise((done) => setTimeout(done));
     if (all[command] === failed) throw new Error(failed.fails);
     return all[command] ?? null;
   });
@@ -195,6 +197,49 @@ it("keeps the keyboard in place when a file is chosen and removed", async () => 
   expect(select).toHaveFocus();
   await press(/^Remove/);
   expect(select).toHaveFocus();
+});
+
+it("leaves the keyboard alone at the start and on a menu link", async () => {
+  show("/");
+  await screen.findByText("Recent Documents");
+  expect(document.body).toHaveFocus();
+  const link = screen.getByRole("link", { name: "Settings" });
+  link.focus();
+  fireEvent.click(link);
+  await screen.findByLabelText("Ollama URL");
+  expect(link).toHaveFocus();
+});
+
+it("speaks through one region that is there before, during and after", async () => {
+  let fail = (_: Error) => {};
+  const job = new Promise((_, reject) => (fail = reject));
+  job.catch(() => {});
+  show("/documents/d1", { analyze_document: job });
+  const run = await screen.findByRole("button", { name: /^Run/ });
+  const region = screen.getByTestId("status");
+  expect(region).toHaveAttribute("role", "status");
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
+  run.focus();
+  fireEvent.click(run);
+  await vi.waitFor(() =>
+    expect(region).toHaveTextContent("Analyzing the contract"),
+  );
+  fail(new Error("It broke"));
+  // The page is read again, so its button is a new one.
+  await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+  expect(screen.getByTestId("status")).toBe(region);
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
+});
+
+it("goes on from the page after a template is created", async () => {
+  show("/templates");
+  await press("New Template");
+  await choose("Name", "Mine");
+  await choose("Contract Text", "Section 1.");
+  const create = screen.getByRole("button", { name: "Create Template" });
+  create.focus();
+  fireEvent.click(create);
+  await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
 });
 
 it("goes on from the new page when the button that led to it is gone", async () => {

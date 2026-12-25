@@ -4,6 +4,7 @@ import toast from "react-hot-toast";
 import Loading from "@/components/Loading";
 import { listTemplates, createTemplate, deleteTemplate } from "@/lib/commands";
 import type { Template } from "@/lib/commands";
+import { useFocusMain } from "@/lib/useFocusMain";
 import { CONTRACT_TYPE_LABELS } from "@/types";
 import type { ContractType } from "@/types";
 
@@ -15,6 +16,8 @@ function Templates() {
   const [contractType, setContractType] = useState<ContractType>("nda");
   const [description, setDescription] = useState("");
   const [rawText, setRawText] = useState("");
+
+  useFocusMain(loading);
 
   const refresh = useCallback(async () => {
     try {
