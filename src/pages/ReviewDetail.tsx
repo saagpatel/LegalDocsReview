@@ -242,19 +242,35 @@ function Review({ id }: { id: string | undefined }) {
     }
   }, [id]);
 
+  const isDeleting = useRef(false);
+  const [deleting, setDeleting] = useState(false);
+  // This page belongs to one document. Its delete can end after the person went elsewhere.
+  const isOpen = useRef(true);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
+  const name = doc?.filename ?? "Document";
   const handleDelete = useCallback(async () => {
-    if (!id) return;
+    if (!id || isDeleting.current) return;
+    isDeleting.current = true;
+    setDeleting(true);
     try {
       const note = await deleteDocument(id);
-      if (note) toastUntilClosed(`Document deleted. ${note}`);
-      else toast.success("Document deleted");
-      navigate("/");
+      // The only place that says where a contract may still be, so it stays until it is closed.
+      if (note) toastUntilClosed(`${name} was deleted. ${note}`);
+      else toast.success(`${name} was deleted`);
+      if (isOpen.current) navigate("/");
     } catch (err) {
+      isDeleting.current = false;
+      setDeleting(false);
       toast.error(
-        `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+        `${name} could not be deleted: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
-  }, [id, navigate]);
+  }, [id, name, navigate]);
 
   if (loading) {
     return <Loading label="Loading document" />;
@@ -358,7 +374,8 @@ function Review({ id }: { id: string | undefined }) {
           )}
           <button
             onClick={handleDelete}
-            className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"
+            disabled={deleting}
+            className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 disabled:opacity-50 px-3 py-2 rounded-lg transition-colors text-sm"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
             Delete

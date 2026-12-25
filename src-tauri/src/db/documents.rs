@@ -155,6 +155,11 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// Whether reports were written for a document.
+pub fn has_reports(conn: &Connection, id: &str) -> AppResult<bool> {
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM reports WHERE document_id = ?1)", params![id], |row| row.get(0))?)
+}
+
 /// Deletes a document with everything read from it. Foreign keys take most of it along. A
 /// comparison quotes both of its documents, so it goes with either one.
 /// Call it inside a transaction.

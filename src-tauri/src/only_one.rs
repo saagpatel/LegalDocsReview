@@ -336,8 +336,8 @@ mod tests {
     #[test]
     fn a_pipe_in_place_of_the_lock_is_refused_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let pipe = std::ffi::CString::new(dir.path().join("in-use.lock").to_str().unwrap()).unwrap();
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::{ffi::OsStringExt, fs::OpenOptionsExt};
+        let pipe = std::ffi::CString::new(dir.path().join(LOCK).into_os_string().into_vec()).unwrap();
         // SAFETY: `pipe` ends in a zero byte and lives through the call, which only reads it.
         assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o600) }, 0);
         let (done, ended) = std::sync::mpsc::channel();

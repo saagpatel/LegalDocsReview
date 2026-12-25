@@ -150,23 +150,6 @@ mod unix {
             }
         }
 
-        /// The name of the file at a stored path, if that is byte for byte the path of a file directly in
-        /// this folder of the open one. As a `Path` it would also be equal with a slash or a dot too many.
-        pub fn own_name<'a>(&self, folder: &str, stored: &'a Path) -> Option<&'a str> {
-            let (_, name) = stored.to_str()?.rsplit_once('/')?;
-            let is_own = |own: &PathBuf| own.join(folder).join(name).as_os_str() == stored.as_os_str();
-            (!matches!(name, "" | "." | "..") && (is_own(&self.path) || is_own(&self.given))).then_some(name)
-        }
-
-        /// Removes the own file at a stored path. The path itself is not followed, because it can come to
-        /// lead to another installation.
-        pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
-            match self.own_name(folder, stored) {
-                Some(name) => self.folder(folder)?.remove(name),
-                None => Err(io::Error::other("the path is not one that this app gives its files")),
-            }
-        }
-
         /// Where a plain file with the name of the stored one is, if it is in this folder of the open one
         /// and the stored path does not lead there. That does not make it the same file.
         pub fn with_same_name(&self, folder: &str, stored: &Path) -> Option<String> {
@@ -219,7 +202,8 @@ mod unix {
     }
 }
 
-/// Here everything goes by the path, which can come to lead to another installation.
+/// Here everything goes by the path. It can come to lead to another installation at any moment, so
+/// nothing is removed.
 #[cfg(not(unix))]
 impl OpenFolder {
     pub fn create(&self, name: &str) -> io::Result<File> {
@@ -231,7 +215,8 @@ impl OpenFolder {
     }
 
     pub fn remove(&self, name: &str) -> io::Result<()> {
-        std::fs::remove_file(self.0.join(name))
+        std::fs::symlink_metadata(self.0.join(name))?;
+        Err(io::Error::other("the app has no safe way to delete it on this system"))
     }
 }
 
@@ -258,14 +243,6 @@ impl DataFolder {
 
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
-    }
-
-    pub fn own_name<'a>(&self, _folder: &str, _stored: &'a Path) -> Option<&'a str> {
-        None
-    }
-
-    pub fn remove(&self, _folder: &str, stored: &Path) -> io::Result<()> {
-        std::fs::remove_file(stored)
     }
 
     pub fn with_same_name(&self, _folder: &str, _stored: &Path) -> Option<String> {

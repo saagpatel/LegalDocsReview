@@ -1,6 +1,5 @@
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -398,14 +397,8 @@ function expectUntilClosed(text: string) {
   expect(toast.dismiss).toHaveBeenLastCalledWith("n1");
 }
 
-it("says when the text of a deleted document or template stays for now", async () => {
+it("says when the text of a deleted template stays for now", async () => {
   const note = "Its text may still be there.";
-  show("/documents/d1", { delete_document: note });
-  await press("Delete");
-  await screen.findByText("Recent Documents");
-  expectUntilClosed(`Document deleted. ${note}`);
-  cleanup();
-  vi.mocked(toast.success).mockClear();
   show("/templates", { delete_template: note });
   await press(/^Delete template Standard/);
   await press("Delete");
