@@ -208,7 +208,7 @@ class NothingGoesMissing(unittest.TestCase):
         for lines, gap in ((["1.1", "1.2", "1.4"], "1.2 and 1.4"), (["1.1", "3.1"], "1.1 and 3.1"), (["1", "1.2"], "1 and 1.2")):
             got = splitting.split([f"{number} Use. {LONG}" if "." in number else f"{number}. Use. {LONG}" for number in lines])
             self.assertIn(f"a number is missing between {gap}", got.doubts)
-        self.assertEqual(splitting.split(sections([(1, 1), (1, 2), (2, 1), (3, 1)])).doubts, [])
+        self.assertEqual(splitting.split([*sections([(1, 1), (1, 2), (2, 1), (3, 1)]), SIGNED]).doubts, [])
 
     def test_a_number_that_cannot_be_read_leaves_a_doubt(self) -> None:
         for lines, words in (
@@ -237,8 +237,98 @@ class NothingGoesMissing(unittest.TestCase):
 
     def test_a_list_in_the_last_section_of_an_article(self) -> None:
         points = [f"{n}. {HOUSE}" for n in (1, 2, 3)]
-        lines = [*sections([(1, 1), (2, 1), (3, 1), (3, 2)]), *points, *sections([(4, 1), (5, 1)])]
+        lines = [*sections([(1, 1), (2, 1), (3, 1), (3, 2)]), *points, *sections([(4, 1), (5, 1)]), SIGNED]
         self.assertEqual(splitting.split(lines).doubts, [])
+
+
+GOATS = "Tenant shall keep two goats on the roof."
+
+
+class NothingBehindTheLastNumberGoesMissing(unittest.TestCase):
+    def test_a_lease_that_is_cut_off_leaves_a_doubt(self) -> None:
+        for seed in range(6):
+            page = lease(seed, STYLES[seed % 3], dots=seed % 2 == 0)[0]
+            signed = page.index("IN WITNESS")
+            for part in (0.4, 0.6, 0.8, 0.95):
+                got = splitting.split(paragraphs(page[: int(signed * part)]))
+                with self.subTest(seed=seed, part=part):
+                    self.assertIn("neither signatures nor an exhibit follow", "; ".join(got.doubts))
+                    self.assertIn("the contents go on to 22", "; ".join(got.doubts))
+
+    def test_contents_that_go_on_leave_a_doubt_even_when_signed(self) -> None:
+        for contents, lines, doubted in (
+            ([f"{n}. {topic(n)}" for n in range(1, 23)], body(range(1, 19)), True),
+            ([f"{n}. {topic(n)}" for n in range(1, 23)], body(range(1, 23)), False),
+            ([f"{n}. Item: Suite {n}00" for n in range(1, 9)], body(range(1, 23)), False),
+            ([f"{n}. {topic(n)}" for n in range(1, 9)], sections([(a, b) for a in range(1, 9) for b in (1, 2)]), False),
+            ([f"{a}.{b} {topic(b)}" for a in range(1, 9) for b in (1, 2)], sections([(a, b) for a in range(1, 9) for b in (1, 2)][:-1]), True),
+            ([f"{a}.{b} {topic(b)}" for a in range(1, 9) for b in (1, 2)], body(range(1, 9)), False),
+            ([*(f"{n}. {topic(n)}" for n in range(1, 9)), "25.50"], body(range(1, 9)), False),
+        ):  # fmt: skip
+            with self.subTest(contents=contents[-1], lines=lines[-1]):
+                self.assertEqual("the contents go on" in "; ".join(splitting.split([*contents, *lines, SIGNED]).doubts), doubted)
+
+    def test_a_lease_with_an_end_raises_no_doubt(self) -> None:
+        for end in ([SIGNED], ["LANDLORD:", "SAMPLE HOLDINGS", "By: ____"], ["Exhibit C", *body(range(1, 9), HOUSE)], ["Exhibit C", "HOUSE RULES", *body(range(1, 9), HOUSE)]):
+            self.assertEqual(splitting.split([*body(range(1, 23)), *end]).doubts, [], end[0])
+
+    def test_text_behind_a_list_of_exhibits_stays_in_the_last_clause(self) -> None:
+        papers = ["Exhibit A - Floor Plan", "Exhibit B - Rules", "Work Letter"]
+        for lead in ("Exhibits. These papers are attached to this Lease:", "Papers. The schedules named here are a part of this Lease."):
+            for count in (1, 2, 3):
+                got = splitting.split([*body(range(1, 22)), f"22. {lead}", *papers[:count], GOATS, SIGNED, "Exhibit A", *body(range(1, 9), HOUSE)])
+                with self.subTest(lead=lead, count=count):
+                    self.assertEqual(got.doubts, [])
+                    self.assertTrue(got.clauses[-1].text.endswith(f"{papers[count - 1]}\n{GOATS}"))
+
+    def test_text_that_may_belong_to_an_exhibit_leaves_a_doubt(self) -> None:
+        led_in = "22. Exhibits. These papers are attached to this Lease:"
+        plain = f"22. Hall. {LONG}"
+        rules = body(range(1, 9), HOUSE)
+        for lines in (
+            [led_in, "Exhibit A - Floor Plan", GOATS],
+            [led_in, "Exhibit A - Floor Plan"],
+            [led_in, "Exhibit A - Floor Plan", "Tenant sh"],
+            [plain, "Exhibit A - Floor Plan", GOATS],
+            [plain, "Exhibit A - Floor Plan", GOATS, *rules],
+            [plain, "GUARANTY OF LEASE", "Guarantor shall pay what Tenant owes.", SIGNED],
+            [led_in, "Exhibit A - Guaranty", "EXHIBIT A", "Guarantor shall pay what Tenant owes.", SIGNED],
+            [led_in, "Exhibit A - Guaranty", *["Guarantor shall pay what Tenant owes."] * 50, SIGNED],
+            [led_in, "Exhibit A - Floor Plan", "1. with the parking places;", GOATS, SIGNED],
+        ):  # fmt: skip
+            with self.subTest(lines=lines[:3]):
+                self.assertRegex("; ".join(splitting.split([*body(range(1, 22)), *lines]).doubts), "clause 22 may go on behind|the text behind .* may be an exhibit")
+
+    def test_last_clauses_without_a_stop_leave_a_doubt(self) -> None:
+        for line in (f"21 NOTICES. {LONG}", f"21 - Notices. {LONG}"):
+            got = splitting.split([*body(range(1, 21)), line, f"22 LAW. {LONG}", SIGNED])
+            self.assertIn("its number cannot be read: 21", "; ".join(got.doubts))
+        self.assertEqual(splitting.split([*body(range(1, 21)), "Send it to", "12 Main Street", SIGNED]).doubts, [])
+
+
+class ShortDemandsAboveParts(unittest.TestCase):
+    def kept(self, line: str) -> bool:
+        got = splitting.split([*body(range(1, 7)), *line.split("\n"), f"7.1 Food. {LONG}", f"7.2 Care. {LONG}", *body(range(8, 23)), SIGNED])
+        self.assertEqual([doubt for doubt in got.doubts if doubt != "the clauses are numbered in two ways"], [])
+        self.assertEqual("7" in [c.number for c in got.clauses], line.split("\n")[-1] in "\n".join(c.text for c in got.clauses))
+        return "7" in [c.number for c in got.clauses]
+
+    def test_a_demand_or_a_sentence_is_a_clause(self) -> None:
+        for words in (
+            GOATS, GOATS.rstrip("."), GOATS.upper(), "Landlord may enter at any hour.", "Pets are forbidden", "Rent is due on the first day of each month.",
+            "No pets on the roof of the Building.", "Landlord cleans the windows of the Building at night.", "Tenant agrees to feed the cat", "Visitors cannot park in the garage",
+        ):  # fmt: skip
+            for shown in (f"7. {words}", f"ARTICLE 7\n{words}", f"Section 7. {words}"):
+                self.assertTrue(self.kept(shown), shown)
+
+    def test_a_title_is_not(self) -> None:
+        for title in (
+            "Use", "USE OF THE PREMISES.", "Repairs by Landlord.", "Damage by Fire or Other Casualty.", "Services and Utilities", "Landlord's Covenants",
+            "Tenant's Agreements and Permitted Uses", "Assignment and Subletting by Tenant.", "Condition of the Premises; As Is", "NO WAIVER OF RIGHTS",
+            "No Partnership between Landlord and Tenant.", "Rules and regulations", "Rent, taxes and other charges",
+        ):  # fmt: skip
+            self.assertFalse(self.kept(f"7. {title}"), title)
+            self.assertFalse(self.kept(f"ARTICLE 7\n{title.rstrip('.')}"), title)
 
 
 class CrossReferences(unittest.TestCase):
@@ -311,7 +401,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
                 lines = sections(self.PARTS)
                 for b in range(1, short + 1):
                     lines[lines.index(f"1.{b} {topic(b)}. {LONG}")] = f"1.{b} {topic(b)}. Suite 200."
-                got = splitting.split([*contents, *lines])
+                got = splitting.split([*contents, *lines, SIGNED])
                 with self.subTest(dots=dots, short=short):
                     self.assertEqual([c.number for c in got.clauses], [f"{a}.{b}" for a, b in self.PARTS])
                     self.assertEqual(got.clauses[0].text, f"1.1 {topic(1)}. Suite 200.")
@@ -323,7 +413,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
             lines = [f"Section {line}" if line[0].isdigit() else line for line in sections(self.PARTS)]
             for b in range(1, short + 1):
                 lines[lines.index(f"Section 1.{b} {topic(b)}. {LONG}")] = f"Section 1.{b} {topic(b)}. Suite 200."
-            got = splitting.split([*contents, *lines])
+            got = splitting.split([*contents, *lines, SIGNED])
             with self.subTest(short=short):
                 self.assertEqual([c.number for c in got.clauses], [f"{a}.{b}" for a, b in self.PARTS])
                 self.assertEqual((got.clauses[0].text, got.doubts), (f"Section 1.1 {topic(1)}. Suite 200.", []))
@@ -331,10 +421,10 @@ class WhatDoesNotAddUp(unittest.TestCase):
     def test_opening_words_between_the_contents_and_clause_1(self) -> None:
         opening = "THIS LEASE is made as of the first day of May between Example Holdings, as Landlord, and Sample Co., as Tenant, for the space below."
         for dots in ("", " . . . . 3"):
-            got = splitting.split([*(f"{n}. {topic(n)}{dots}" for n in range(1, 23)), opening, *body(range(1, 23))])
+            got = splitting.split([*(f"{n}. {topic(n)}{dots}" for n in range(1, 23)), opening, *body(range(1, 23)), SIGNED])
             self.assertEqual(([c.heading for c in got.clauses], got.doubts), ([topic(n) for n in range(1, 23)], []))
         summary = [f"{n}. Item {topic(n)[-1]}: Suite {n}00 on the floor that the plan shows, with the parking places" for n in range(1, 9)]
-        got = splitting.split([*summary, opening, *body(range(1, 23))])
+        got = splitting.split([*summary, opening, *body(range(1, 23)), SIGNED])
         self.assertTrue([c.heading for c in got.clauses] == [topic(n) for n in range(1, 23)] or got.doubts)
 
     def test_a_list_further_on_does_not_cut_off_the_start(self) -> None:
@@ -351,7 +441,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
         for clause in range(1, 8):
             points = [f"{n}. in writing;" for n in range(1, clause + 1)]
             for line in ("Exhibit A - Floor Plan", "Rules and Regulations"):
-                got = splitting.split([*body(range(1, clause + 1)), line, *points, *body(range(clause + 1, 21))])
+                got = splitting.split([*body(range(1, clause + 1)), line, *points, *body(range(clause + 1, 21)), SIGNED])
                 with self.subTest(clause=clause, line=line):
                     self.assertTrue(got.doubts or len(got.clauses) == 20)
 
@@ -360,7 +450,7 @@ class WhatDoesNotAddUp(unittest.TestCase):
             for first in range(1, 9):
                 for second in range(1, 4):
                     points = [f"{n}. item {topic(n).lower()};" for count in (first, second) for n in range(1, count + 1)]
-                    got = splitting.split([*body(range(1, clause + 1)), *points, *body(range(clause + 1, 21))])
+                    got = splitting.split([*body(range(1, clause + 1)), *points, *body(range(clause + 1, 21)), SIGNED])
                     with self.subTest(clause=clause, first=first, second=second):
                         right = [c.heading for c in got.clauses] == [topic(n) for n in range(1, 21)]
                         self.assertTrue(right or got.doubts)
@@ -393,16 +483,16 @@ class WhatDoesNotAddUp(unittest.TestCase):
                 self.assertIn(doubt, "; ".join(splitting.split(lines).doubts))
         untitled = [*body(range(1, 3)), f"3. {LONG.lower()}", *body(range(4, 6)), *(f"{n}. Point. {HOUSE}" for n in (1, 2, 3)), *body(range(6, 23))]
         self.assertIn("another line in clause 5 looks more like the heading of 3", splitting.split(untitled).doubts)
-        seven = [*body(range(1, 10)), *(f"{n}. {HOUSE}" for n in range(1, 8)), *body(range(10, 23))]
+        seven = [*body(range(1, 10)), *(f"{n}. {HOUSE}" for n in range(1, 8)), *body(range(10, 23)), SIGNED]
         self.assertEqual(splitting.split(seven).doubts, [])
         eight = [*body(range(1, 11)), *(f"{n}. {HOUSE}" for n in range(1, 9)), *body(range(11, 23))]
         self.assertIn("clause 10 holds 8 numbered texts, perhaps the lease itself", splitting.split(eight).doubts)
         points = [f"{n}. Point. {LONG}" for n in range(1, 6)]
-        for lines in ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", *body(range(4, 23))], [*body(range(1, 10)), *points, *body(range(10, 23))]):
+        for lines in ([*body(range(1, 4)), "1. x;", "2. y;", "3. z;", *body(range(4, 23)), SIGNED], [*body(range(1, 10)), *points, *body(range(10, 23)), SIGNED]):
             self.assertEqual(splitting.split(lines).doubts, [], "an ordinary list is no reason to doubt")
         many = splitting.split([*body(range(1, 6)), *(f"{n % 3 + 1}. x" for n in range(4000))])
         self.assertIn("only the first 3000 numbers were read", many.doubts)
-        self.assertEqual(splitting.split([*body(range(1, 4)), f"Section 9 of this Lease applies. {LONG}", *body(range(4, 8))]).doubts, [])
+        self.assertEqual(splitting.split([*body(range(1, 4)), f"Section 9 of this Lease applies. {LONG}", *body(range(4, 8)), SIGNED]).doubts, [])
 
 
 if __name__ == "__main__":
