@@ -83,7 +83,8 @@ pub struct Contract<'a> {
 impl<'a> Contract<'a> {
     pub fn new(pages: Vec<PageText<'a>>) -> Self {
         let texts: Vec<&str> = pages.iter().map(|p| p.text).collect();
-        let edges = edge_lines(&texts);
+        // A repeated "$1,450.00" may be the end of a sentence, and a quote must not jump over it.
+        let edges = edge_lines(&texts, false);
         let (whole, without_edges) = (fold_pages(&texts, &[]), fold_pages(&texts, &edges));
         Self { pages, whole, edges, without_edges }
     }
@@ -463,8 +464,9 @@ fn is_contract_text(line: &str) -> bool {
 /// - a page number, one for each page, when the page before or after goes on counting in the same
 ///   shape. One that says "Page 3 of 9" on the third of nine pages needs no neighbour.
 /// - a line of the same shape on at least 60 percent of all pages, or on 80 percent of the left or
-///   of the right pages (at least three, or both pages of two).
-pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
+///   of the right pages (at least three, or both pages of two). A line without a letter, such as
+///   "$1,450.00" or "4711-22", is one only with `without_letters`.
+pub fn edge_lines(pages: &[&str], without_letters: bool) -> Vec<Vec<EdgeLine>> {
     let lines: Vec<Vec<(usize, &str)>> = pages
         .iter()
         .map(|text| {
@@ -511,7 +513,7 @@ pub fn edge_lines(pages: &[&str]) -> Vec<Vec<EdgeLine>> {
                             numbered = true;
                             return Some((shape, ahead));
                         }
-                    } else if !is_contract_text(line) && runs(on, page) {
+                    } else if !is_contract_text(line) && (without_letters || line.contains(char::is_alphabetic)) && runs(on, page) {
                         return Some((shape, ahead));
                     }
                 }
@@ -701,7 +703,7 @@ mod tests {
 
     #[test]
     fn edge_lines_are_told_from_the_text() {
-        let shapes = |pages: &[&str]| edge_lines(pages).into_iter().map(|p| p.into_iter().map(|l| l.shape).collect::<Vec<_>>().join("|")).collect::<Vec<_>>();
+        let shapes = |pages: &[&str], without_letters| edge_lines(pages, without_letters).into_iter().map(|p| p.into_iter().map(|l| l.shape).collect::<Vec<_>>().join("|")).collect::<Vec<_>>();
         for (pages, want) in [
             (vec!["One.\n- 1 -", "Two.\n- 2 -"], vec!["- # -", "- # -"]),
             (vec!["One.\nPage 1 of 1"], vec!["Page # of #"]),
@@ -710,7 +712,6 @@ mod tests {
             (vec!["Lease\nOne.", "Lease\nTwo."], vec!["Lease", "Lease"]),
             (vec!["Left\nA.", "Right\nB.", "Left\nC.", "Right\nD.", "Left\nE.", "Right\nF."], vec!["Left", "Right", "Left", "Right", "Left", "Right"]),
             (vec!["Lease, page 7\nA.", "Lease, page 8\nB.", "Lease, page 9\nC."], vec!["Lease, page #"; 3]),
-            (vec!["4711-22\nA.", "4711-22\nB.", "4711-22\nC."], vec!["4711-22"; 3]),
             // Numbers and lines that belong to the contract.
             (vec!["a share of\n1/2", "of all costs."], vec!["", ""]),
             (vec!["a share of\n5/12", "of all costs and\n7/12", "of the rest."], vec!["", "", ""]),
@@ -724,7 +725,18 @@ mod tests {
             (vec!["1.1 The Tenant pays\na b", "1.1 The Tenant pays\nc d", "1.1 The Tenant pays\ne f"], vec!["", "", ""]),
             (vec!["stays tidy.\na b", "stays tidy.\nc d"], vec!["", ""]),
         ] {
-            assert_eq!(shapes(&pages), want, "{pages:?}");
+            for without_letters in [false, true] {
+                assert_eq!(shapes(&pages, without_letters), want, "{pages:?}");
+            }
+        }
+        // Repeated lines without a letter: text for a quote, left out and named in a comparison.
+        for line in ["12/2031", "$1,450.00", "30", "1/2", "4711-22"] {
+            let pages = ["A.", "B.", "C."].map(|text| format!("{text}\n{line}"));
+            let pages = pages.each_ref().map(String::as_str);
+            assert_eq!((shapes(&pages, false), shapes(&pages, true)), (vec![String::new(); 3], vec![line.to_string(); 3]));
+            let texts = [format!("The rent for the flat is\n{line}"), format!("each month and the deposit is\n{line}")];
+            let contract = Contract::new(texts.iter().zip(1..).map(|(text, page)| PageText { page, text }).collect());
+            assert_eq!(contract.find("The rent for the flat is each month"), Lookup::Missing, "{line}");
         }
     }
 }
