@@ -158,6 +158,16 @@ class Counting(unittest.TestCase):
         demands = [Demand(at, "1", 0, RENT, "tenant", "must", f"pay rent {'monthly' if at % 2 else 'by the month'}", "", "") for at in range(10)]
         self.assertEqual([(group.mark, len(group.compare)) for group in count(Labels(demands), 10)], [("common", 1)] * 2)
 
+    def test_a_sentence_inside_a_longer_one_can_be_labelled(self) -> None:
+        for text in (f"{PIANO[17:]} {PIANO}", f"{PIANO} {PIANO[17:]}"):
+            made = pile(leases=1)
+            made.db.execute("DELETE FROM clauses")
+            made.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, '1', '', '', 0, ?)", (f"1. Use. {text}",))
+            short, long = label(1, 1, PIANO[17:], "play the piano"), label(1, 1, PIANO, "play the piano if asked")
+            for rows, left in (([short], [PIANO]), ([long], [PIANO[17:]]), ([short, long], [])):
+                found = read(lines(rows), made)
+                self.assertEqual((found.refused, [one for row in found.open for one in row["open"]]), ([], left), text)
+
     def test_five_neighbors_are_asked_about(self) -> None:
         demands = [Demand(at, "1", 0, RENT, "tenant", "must", f"pay rent way{'abcdefgh'[at]}", "", "") for at in range(8)]
         self.assertEqual({len(group.compare) for group in count(Labels(demands), 100)}, {5})

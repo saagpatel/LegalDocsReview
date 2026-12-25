@@ -5,15 +5,20 @@ import json
 import sqlite3
 import sys
 from collections import Counter
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 from . import labels as reading
+from .booklet import choose, fingerprint, page
 from .clean import decode
 from .count import NEIGHBORS, Group, contradictions, count
 from .store import Pile, made_up
 
 DATA = Path(__file__).resolve().parent.parent / "data"
+OWN_FILES = {"links.tsv", "decisions.tsv", "labels.jsonl", "pile.sqlite", "rarity.json", "booklet.html"}
+OWN_FILES |= {"to-label.jsonl", "to-compare.jsonl", "to-check.jsonl", "to-search.json"}
+"""What the commands read, write and delete. No saved page may have such a name."""
 WANT, MOST = 20, 200
 """Fewer clean leases than this from so many candidates: this way of finding leases does not work."""
 
@@ -25,8 +30,8 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
         if not line.strip():
             continue
         name, _, url = line.partition("\t")
-        if not name or not url.strip() or Path(name).name != name or name in {".", ".."} or (folder / name).is_symlink():
-            raise ValueError(f"line {at} of links.tsv is not a file name in this folder, a tab and a link")
+        if not name or not url.strip() or Path(name).name != name or name in {".", ".."} or (folder / name).is_symlink() or name.lower() in OWN_FILES:
+            raise ValueError(f"line {at} of links.tsv is not the name of a saved page in this folder, a tab and a link")
         pages.append((folder / name, url.strip()))
     if len({made_up(url) for _, url in pages}) > 1:
         raise ValueError("made-up leases and real ones do not go into one pile")
@@ -136,6 +141,36 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
     return found, groups, done
 
 
+def booklet(folder: Path) -> int:
+    """Writes the page, but only when no question is open, and somebody has searched the whole list for a twin of each clause."""
+    path, search = folder / "booklet.html", folder / "to-search.json"
+    # An older page would pass for the one of this run.
+    path.unlink(missing_ok=True)
+    search.unlink(missing_ok=True)
+    labels, groups, done = tally(folder)
+    if not done:
+        print("No booklet while there are open questions.")
+        return 1
+    pile = Pile(folder / "pile.sqlite")
+    entries, left = choose(groups, pile)
+    for group, reason in left:
+        print(f"left out  {group.keys[0]}: {reason}")
+    if not entries:
+        print("No booklet: no single demand is called odd.")
+        return 1
+    # Another list than the one that was read can hold a twin that nobody has seen.
+    read_list = fingerprint(labels.demands)
+    unsure = [{"alone": one.demand.key, "list": read_list, "says": one.quote} for one in entries if labels.alone.get(one.demand.key) != read_list]
+    if unsure:
+        every = [{"key": group.keys[0], "says": group.demands[0].quote[:200]} for group in groups]
+        search.write_text(json.dumps({"search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        print(f"No booklet yet: look for a twin of {len(unsure)} clauses among all {len(groups)} demands. See to-search.json")
+        return 1
+    path.write_text(page(entries, pile.count("kept"), len(groups), date.today(), pile.left_out()), encoding="utf-8")
+    print(f"{len(entries)} clauses in {path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="lease_pile", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,11 +178,13 @@ def main() -> int:
     storing.add_argument("folder", type=Path, nargs="?", default=DATA)
     counting = commands.add_parser("count", help="read labels.jsonl, count the demands, and list what is still to be labelled or compared")
     counting.add_argument("folder", type=Path, nargs="?", default=DATA)
+    printing = commands.add_parser("booklet", help="count, and write the twelve strangest single demands as a web page")
+    printing.add_argument("folder", type=Path, nargs="?", default=DATA)
     options = parser.parse_args()
     try:
         if options.command == "count":
             return 0 if tally(options.folder)[2] else 1
-        return store(options.folder)
+        return booklet(options.folder) if options.command == "booklet" else store(options.folder)
     except (OSError, ValueError, sqlite3.Error) as error:
         print(f"Stopped: {error}", file=sys.stderr)
         return 2

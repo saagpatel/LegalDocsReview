@@ -94,8 +94,8 @@ line is one label in a fixed form:
 - `odd`, from 0 to 10, says how surprising the demand is. It can be left out.
 - A sentence that only defines or repeats something gets the words "no demand" as its `what`.
 
-A label is refused when its quote is not word for word in that clause or runs over more than one
-sentence, when its limit or trigger is not in the quote, or when it has another form. The command
+A label is refused when its quote is not word for word in that clause, runs over more than one
+sentence, or stands in two different ones, when its limit or trigger is not in the quote, or when it has another form. The command
 names each refused line.
 
 Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
@@ -125,6 +125,62 @@ nobody is asked about, even then:
 - two sentences that look like one, because the space after the full stop is missing, the next one
   begins with a small letter or a bullet, or the first one ends with "St." or "No.".
 
+## The booklet
+
+```bash
+uv run python -m lease_pile booklet data
+```
+
+It counts once more and writes `data/booklet.html`: the twelve single demands with the highest
+`odd`, word for word, each with the link of its filing. There is no page while there are open
+questions.
+
+"Single" only means that no twin was found nearby. So before anything is printed, somebody has to
+look for a twin of each of the twelve in the whole list of demands. The command writes both into
+`data/to-search.json`. For a clause without a twin, add its line to `labels.jsonl`, such as
+`{"alone": "tenant must: ...", "list": "..."}` as it stands there; for one with a twin, add a `same`
+line. `list` is the fingerprint of the list that was read. When a demand or a quote in it changes,
+the search has to be done again.
+
+The words of the lease come first and largest. The label stands below them, small, and the page says
+that it can be wrong. Under it is the whole clause, closed until one opens it, with the quote marked
+and with every clause above it (2 above 2.2). The quote itself runs to the full stop, takes the words
+that lead into a list with it, and a next sentence that begins like "However". Above it stand the
+title of its clause and what the clauses above it say. Such rules miss cases. That is why the whole
+clause is there. On paper only the quotes are shown, and it says at each one where the clause goes on.
+
+A clause that seems to name a company, anywhere in what is shown, is left out, because companies
+appear only through the link. That check knows the parties named at the top of the lease and endings such as "Inc.". It
+knows no other names, and it also drops some clauses that name nobody. So read the quotes before
+you show the page to anybody. The page loads nothing from outside.
+
+To see it with twelve made-up clauses, marked as made up on the page:
+
+```bash
+uv run python -m tests.sample /tmp/lease-sample
+```
+
+## With real leases
+
+This has not been done yet. Step by step:
+
+1. Read the SEC's current rules for automated access. It asks visitors to name a contact address.
+   Set one for your own shell, `export SEC_CONTACT=...`, and never commit it.
+2. Put up to 200 filed leases into `data/` as web pages, and list them in `data/links.tsv`. The
+   program that fetches them, and uses the address, is not in this folder yet.
+3. `uv run python -m lease_pile store data`. When it ends with 3, **stop**: 200 candidates gave
+   fewer than 20 clean leases. That is a result. Note the reasons it prints. When it ends with 1,
+   add more candidates. When it ends with 0, go on.
+4. Read the premises and the use of every lease that is kept or set apart, and write what the judge
+   got wrong into `data/decisions.tsv`. Compare 100 clauses with their filings by eye, and go on
+   only if at least 90 begin and end where they should. Note how many leases were left out.
+5. `uv run python -m lease_pile count data`. Have a model or a person label what is in
+   `data/to-label.jsonl`, compare what is in `data/to-compare.jsonl`, and look at
+   `data/to-check.jsonl`. Add the answers to `data/labels.jsonl`. Repeat until the command ends
+   with 0.
+6. `uv run python -m lease_pile booklet data`, and the search for twins that it asks for. Then open
+   every link and compare every quote.
+
 ## Tests
 
 ```bash
@@ -134,7 +190,7 @@ uv run python -m unittest
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
 
-Four longer counts run by hand. They make odd but plausible leases, amounts, papers and labels, know the truth
+Five longer counts run by hand. They make odd but plausible leases, amounts, papers, labels and booklets, know the truth
 about each, and print how many came out wrong. For leases, the number that matters is "wrong
 without a doubt".
 
@@ -143,6 +199,7 @@ uv run python -m tests.odd --count 2000 --seed 1
 uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
 uv run python -m tests.odd_labels --count 2000 --seed 1
+uv run python -m tests.test_booklet 2000
 ```
 
 The planted ten: ten odd clauses are hidden in ten plain made-up leases, one in each. At least nine
