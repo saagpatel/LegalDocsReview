@@ -28,7 +28,8 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
     return () => shown?.close();
   }, []);
 
-  const keep = () => {
+  /** Closes, and gives the keyboard back. If a delete takes the button away, the page goes on. */
+  const close = () => {
     dialog.current?.close();
     opener.focus();
     onClose();
@@ -53,10 +54,10 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
       onKeyDown={onKeyDown}
       onCancel={(event) => {
         event.preventDefault();
-        keep();
+        close();
       }}
       // The dialog's own area is covered by its content, so this is the backdrop.
-      onClick={(event) => event.target === event.currentTarget && keep()}
+      onClick={(event) => event.target === event.currentTarget && close()}
       className="m-auto w-full max-w-md rounded-xl p-0 shadow-xl backdrop:bg-black/40"
     >
       <div className="p-6">
@@ -70,7 +71,7 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
           <button
             ref={keepButton}
             type="button"
-            onClick={keep}
+            onClick={close}
             className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium hover:bg-gray-50"
           >
             Keep
@@ -79,7 +80,7 @@ function ConfirmDelete(props: ConfirmDeleteProps) {
             ref={deleteButton}
             type="button"
             onClick={() => {
-              onClose();
+              close();
               onDelete();
             }}
             className="rounded-lg bg-red-700 px-4 py-2 text-sm font-medium text-white hover:bg-red-800"

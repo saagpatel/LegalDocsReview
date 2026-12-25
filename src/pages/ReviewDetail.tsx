@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { useParams, useNavigate } from "react-router";
 import {
   ArrowLeft,
@@ -44,11 +44,21 @@ function ReviewDetail() {
   const [loading, setLoading] = useState(true);
   const [analyzing, setAnalyzing] = useState(false);
   const [generatingReport, setGeneratingReport] = useState(false);
-  // The button that asked to delete, and whether another document shares the stored file.
+  // The question before a delete holds the document it is about, because the page can move on to
+  // another one while it is open, for example when an upload ends.
   const [asking, setAsking] = useState<{
+    document: Document;
     opener: HTMLElement;
     shared: boolean;
   } | null>(null);
+  const shownId = useRef(id);
+  useEffect(() => {
+    shownId.current = id;
+    return () => {
+      shownId.current = undefined;
+      setAsking(null);
+    };
+  }, [id]);
   const [error, setError] = useState<string | null>(null);
   const [clauses, setClauses] = useState<ExtractedClause[]>([]);
   const [riskScore, setRiskScore] = useState<number | null>(null);
@@ -169,38 +179,39 @@ function ReviewDetail() {
     }
   }, [id]);
 
-  const askToDelete = useCallback(
-    async (opener: HTMLElement) => {
-      if (!doc) return;
-      try {
-        // On a Mac, names that differ only in case are one file.
-        const file = (d: Document) => d.stored_path.normalize().toLowerCase();
-        const all = await listDocuments();
-        const shared = all.some(
-          (d) => d.id !== doc.id && file(d) === file(doc),
-        );
-        setAsking({ opener, shared });
-      } catch (err) {
-        toast.error(
-          `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    },
-    [doc],
-  );
+  const deleteFailed = (err: unknown) =>
+    toast.error(
+      `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
 
-  const handleDelete = useCallback(async () => {
-    if (!id) return;
+  const askToDelete = async (document: Document, opener: HTMLElement) => {
     try {
-      await deleteDocument(id);
-      toast.success("Document deleted");
-      navigate("/");
-    } catch (err) {
-      toast.error(
-        `Delete failed: ${err instanceof Error ? err.message : String(err)}`,
+      // On a Mac, names that differ only in case are one file.
+      const file = (d: Document) => d.stored_path.normalize().toLowerCase();
+      const all = await listDocuments();
+      const shared = all.some(
+        (d) => d.id !== document.id && file(d) === file(document),
       );
+      if (shownId.current === document.id)
+        setAsking({ document, opener, shared });
+    } catch (err) {
+      deleteFailed(err);
     }
-  }, [id, navigate]);
+  };
+
+  const handleDelete = async (documentId: string) => {
+    try {
+      const left = await deleteDocument(documentId);
+      toast.success("Document deleted");
+      if (left)
+        toast(`This file is not in the app's folder and was left: ${left}`, {
+          duration: 15000,
+        });
+      if (shownId.current === documentId) navigate("/");
+    } catch (err) {
+      deleteFailed(err);
+    }
+  };
 
   if (loading) {
     return <Loading label="Loading document" />;
@@ -223,12 +234,12 @@ function ReviewDetail() {
 
   return (
     <div className="p-8 max-w-7xl">
-      {asking && (
+      {asking && asking.document.id === id && (
         <ConfirmDelete
-          name={doc.filename}
+          name={asking.document.filename}
           opener={asking.opener}
           onClose={() => setAsking(null)}
-          onDelete={handleDelete}
+          onDelete={() => handleDelete(asking.document.id)}
         >
           {asking.shared
             ? "The app's own copy of the file stays, because another document here uses it too. This deletes everything read from the file for this document,"
@@ -284,7 +295,7 @@ function ReviewDetail() {
             </button>
           )}
           <button
-            onClick={(e) => askToDelete(e.currentTarget)}
+            onClick={(e) => askToDelete(doc, e.currentTarget)}
             className="flex items-center gap-2 text-red-700 hover:text-red-800 hover:bg-red-50 px-3 py-2 rounded-lg transition-colors text-sm"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />

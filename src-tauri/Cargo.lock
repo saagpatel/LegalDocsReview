@@ -1869,6 +1869,7 @@ name = "legal-docs-review"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "libc",
  "log",
  "pdf-extract",
  "reqwest 0.12.28",

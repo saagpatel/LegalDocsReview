@@ -4,10 +4,11 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
 import { open as pickFile } from "@/__mocks__/tauri-dialog";
+import toast from "react-hot-toast";
 import App from "./App";
 
 vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn() },
+  default: Object.assign(vi.fn(), { error: vi.fn(), success: vi.fn() }),
 }));
 
 const doc = {
@@ -38,6 +39,7 @@ const analyzed = {
   get_risk_assessments: [{ ...risk, flags: JSON.stringify([flag]) }],
 };
 const template = { id: "t1", name: "Standard lease", raw_text: "Section 1." };
+const secondTemplate = { ...template, id: "t2", name: "Old lease" };
 const report = { id: "p1", report_type: "full_analysis", content: "Report" };
 const comparison = {
   summary: "The rent goes up.",
@@ -59,7 +61,7 @@ const usual: Replies = {
   get_document_stats: { total: 2, analyzed: 2, pending: 0, failed: 0 },
   get_extractions: [],
   get_risk_assessments: [],
-  list_templates: [template],
+  list_templates: [template, secondTemplate],
   get_reports: [report],
   compare_documents: comparison,
 };
@@ -111,7 +113,7 @@ const SCREENS: [
   ["Templates", "/templates", "Standard lease"],
   ["Templates, empty", "/templates", "No templates yet", undefined, { list_templates: [] }],
   ["Templates, new", "/templates", "Contract Text", () => press(/^New/)],
-  ["Template, asked to delete", "/templates", /^Delete “Standard/, () => press(/^Delete/)],
+  ["Template, asked to delete", "/templates", /^Delete “Standard/, () => press(/^Delete template Standard/)],
   ["Reports", "/reports/d1", "Report Preview"],
   ["Reports, empty", "/reports/d1", /^No reports/, undefined, { get_reports: [] }],
   ["Settings, Ollama", "/settings", "Ollama URL"],
@@ -121,11 +123,12 @@ const SCREENS: [
 
 function show(path: string, replies: Replies = {}) {
   const all: Replies = { ...usual, ...replies };
-  invoke.mockImplementation(async (command: string) => {
+  invoke.mockImplementation(async (command: string, args: unknown) => {
     // Answers take a moment, so that the page is drawn in between.
     await new Promise((done) => setTimeout(done));
     if (all[command] === failed) throw new Error(failed.fails);
-    return all[command] ?? null;
+    const reply = all[command] ?? null;
+    return typeof reply === "function" ? reply(args) : reply;
   });
   render(
     <MemoryRouter initialEntries={[path]}>
@@ -265,6 +268,7 @@ it("goes on from the new page when the button that led to it is gone", async () 
 describe.each([
   {
     what: "document",
+    named: "sample.pdf",
     path: "/documents/d1",
     button: "Delete",
     command: ["delete_document", { documentId: "d1" }],
@@ -272,12 +276,13 @@ describe.each([
   },
   {
     what: "template",
+    named: "Old lease",
     path: "/templates",
-    button: "Delete template Standard lease",
-    command: ["delete_template", { templateId: "t1" }],
+    button: "Delete template Old lease",
+    command: ["delete_template", { templateId: "t2" }],
     says: "The template and its contract text are deleted from this app. This cannot be undone.",
   },
-])("Deleting a $what", ({ path, button, command, says }) => {
+])("Deleting a $what", ({ path, named, button, command, says }) => {
   const deletes = () =>
     invoke.mock.calls.filter(([name]) => String(name).startsWith("delete_"));
 
@@ -286,17 +291,20 @@ describe.each([
     const opener = await screen.findByRole("button", { name: button });
     fireEvent.click(opener);
     const question = await screen.findByRole("alertdialog", {
-      name: /^Delete “.*”\?$/,
+      name: `Delete “${named}”?`,
     });
     const answer = (name: string) =>
       within(question).getByRole("button", { name });
     return { opener, question, keep: answer("Keep"), yes: answer("Delete") };
   }
 
-  it("asks first, says what goes with it, and starts on Keep", async () => {
+  it("asks first, says what goes with it, and a held Return is no answer", async () => {
     const { question, keep } = await ask();
     expect(question).toHaveAccessibleDescription(says);
     expect(keep).toHaveFocus();
+    // False means that the press was stopped.
+    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(keep, { key: "Enter" })).toBe(true);
     expect(deletes()).toEqual([]);
   });
 
@@ -314,13 +322,6 @@ describe.each([
     expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
     expect(asked.opener).toHaveFocus();
     expect(deletes()).toEqual([]);
-  });
-
-  it("does not take a held Return for an answer", async () => {
-    const { keep } = await ask();
-    // False means that the press was stopped.
-    expect(fireEvent.keyDown(keep, { key: "Enter", repeat: true })).toBe(false);
-    expect(fireEvent.keyDown(keep, { key: "Enter" })).toBe(true);
   });
 
   it("deletes after a move to Delete, and the keyboard goes on", async () => {
@@ -344,4 +345,57 @@ it("says that a stored copy stays when another document uses it", async () => {
   expect(await screen.findByRole("alertdialog")).toHaveAccessibleDescription(
     /^The app's own copy of the file stays, because another document here/,
   );
+});
+
+it("never lets a question about one document delete another", async () => {
+  // An upload is running, an older document is open and its question is asked. Then the upload ends
+  // and moves the page to the new document.
+  const old = { ...doc, id: "old", filename: "old.pdf" };
+  const fresh = { ...doc, id: "new", filename: "new.pdf" };
+  let finish = (_: unknown) => {};
+  let list = (_: unknown) => {};
+  show("/upload", {
+    list_documents: [old],
+    upload_document: new Promise((done) => (finish = done)),
+    get_document: ({ documentId }: { documentId: string }) =>
+      documentId === "old" ? old : fresh,
+  });
+  const follow = async (name: string | RegExp) =>
+    fireEvent.click(await screen.findByRole("link", { name }));
+  await uploadFile();
+  await follow("Dashboard");
+  await follow(/old\.pdf/);
+  await press("Delete");
+  const question = await screen.findByRole("alertdialog");
+  expect(question).toHaveAccessibleName("Delete “old.pdf”?");
+
+  finish(fresh);
+  await screen.findByRole("heading", { name: "new.pdf" });
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+  // The same, with the answer that the question waits for coming late.
+  await follow("Dashboard");
+  await follow(/old\.pdf/);
+  const button = await screen.findByRole("button", { name: "Delete" });
+  const usualReply = invoke.getMockImplementation()!;
+  invoke.mockImplementation((command: string, args: unknown) =>
+    command === "list_documents"
+      ? new Promise((done) => (list = done))
+      : usualReply(command, args),
+  );
+  fireEvent.click(button);
+  await follow("Settings");
+  list([old]);
+  await screen.findByLabelText("Ollama URL");
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  expect(invoke).not.toHaveBeenCalledWith("delete_document", expect.anything());
+});
+
+it("gives the keyboard back when a delete failed", async () => {
+  show("/documents/d1", { delete_document: failed });
+  await press("Delete");
+  const question = await screen.findByRole("alertdialog");
+  fireEvent.click(within(question).getByRole("button", { name: "Delete" }));
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
+  expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
 });

@@ -28,8 +28,11 @@ export async function listDocuments(): Promise<Document[]> {
   return invoke<Document[]>("list_documents");
 }
 
-export async function deleteDocument(documentId: string): Promise<void> {
-  return invoke<void>("delete_document", { documentId });
+/** Answers with the path of a stored file that was left, because it is not in the app's folder. */
+export async function deleteDocument(
+  documentId: string,
+): Promise<string | null> {
+  return invoke<string | null>("delete_document", { documentId });
 }
 
 export async function getDocumentStats(): Promise<DocumentStats> {

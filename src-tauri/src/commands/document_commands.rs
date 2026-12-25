@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -12,20 +13,70 @@ use crate::documents::{compute_file_hash, get_file_size};
 use crate::documents::pdf;
 use crate::error::AppResult;
 
-fn docs_dir(app_handle: &tauri::AppHandle) -> PathBuf {
+pub(crate) fn docs_dir(app_handle: &tauri::AppHandle) -> PathBuf {
     app_handle.path().app_data_dir().expect("failed to get app data dir").join("documents")
 }
 
+const UNFINISHED: &str = "part";
+
 /// Copies a file under a name of its own first, so that a copy that fails never cuts short the
-/// stored file that another document already uses.
+/// stored file that another document already uses. Only the content is copied: Finder's lock on the
+/// original would make the copy one that cannot be renamed or deleted.
 fn copy_aside(source: &Path, docs_dir: &Path) -> AppResult<PathBuf> {
-    let aside = docs_dir.join(format!("{}.part", uuid::Uuid::new_v4()));
-    if let Err(e) = std::fs::copy(source, &aside) {
+    let aside = docs_dir.join(format!("{}.{UNFINISHED}", uuid::Uuid::new_v4()));
+    let copied = File::open(source)
+        .and_then(|mut from| std::io::copy(&mut from, &mut File::create_new(&aside)?));
+    if let Err(e) = copied {
         let _ = std::fs::remove_file(&aside);
         return Err(e.into());
     }
     Ok(aside)
 }
+
+/// Removes copies that were not finished when the app stopped.
+pub(crate) fn remove_unfinished(docs_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(docs_dir) else { return };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        let is_ours = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| uuid::Uuid::parse_str(s).is_ok());
+        if is_ours && path.extension().is_some_and(|e| e == UNFINISHED) {
+            if let Err(e) = std::fs::remove_file(&path) {
+                log::warn!("start-up: an unfinished copy was not removed: {e}");
+            }
+        }
+    }
+}
+
+/// Runs a change to the app's own copy of a contract. If it is refused, Finder's lock may be on the
+/// copy, because earlier versions copied it along: then the lock is taken off and it is tried again.
+fn unlocking(copy: &Path, change: impl Fn() -> std::io::Result<()>) -> std::io::Result<()> {
+    match change() {
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            take_lock_off(copy);
+            change()
+        }
+        other => other,
+    }
+}
+
+/// Takes off only the lock a person can set in Finder, and leaves every other flag as it is.
+#[cfg(target_os = "macos")]
+fn take_lock_off(copy: &Path) {
+    use std::os::macos::fs::MetadataExt;
+    use std::os::unix::ffi::OsStrExt;
+    // Not through a link: the file behind it is not the app's own.
+    let Ok(meta) = std::fs::symlink_metadata(copy) else { return };
+    let flags = meta.st_flags();
+    if !meta.is_file() || flags & libc::UF_IMMUTABLE == 0 {
+        return;
+    }
+    if let Ok(path) = std::ffi::CString::new(copy.as_os_str().as_bytes()) {
+        // SAFETY: `path` ends in a zero byte and lives through the call, which only reads it.
+        unsafe { libc::chflags(path.as_ptr(), flags & !libc::UF_IMMUTABLE) };
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn take_lock_off(_copy: &Path) {}
 
 #[tauri::command]
 pub async fn upload_document(
@@ -54,11 +105,11 @@ pub async fn upload_document(
 
     // Locked before the file gets its name, so that a delete never sees it without its document.
     let conn = db.conn.lock().expect("db lock poisoned");
-    if let Err(e) = std::fs::rename(&aside, &stored_path) {
+    if let Err(e) = unlocking(&stored_path, || std::fs::rename(&aside, &stored_path)) {
         let _ = std::fs::remove_file(&aside);
         return Err(e.into());
     }
-    let doc = documents::insert(
+    let inserted = documents::insert(
         &conn,
         &CreateDocument {
             filename,
@@ -68,9 +119,11 @@ pub async fn upload_document(
             file_size,
             contract_type,
         },
-    )?;
-
-    Ok(doc)
+    );
+    if inserted.is_err() && !is_used_by_another(&conn, "", &stored_path, &docs_dir)? {
+        let _ = std::fs::remove_file(&stored_path);
+    }
+    inserted
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
@@ -145,38 +198,50 @@ pub async fn list_documents(db: State<'_, Database>) -> AppResult<Vec<Document>>
     documents::list_all(&conn)
 }
 
+/// Returns the path of a stored file that was left, because it is not in the app's folder.
 #[tauri::command]
 pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
     app_handle: tauri::AppHandle,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     delete_with_files(&conn, &document_id, &docs_dir(&app_handle), &reports_dir(&app_handle))
 }
 
 /// Deletes a document, everything read from it and its files. The rows only go for good once the files
 /// are gone, so a document whose file cannot be removed stays in the list and can be deleted again.
-fn delete_with_files(conn: &Connection, id: &str, docs_dir: &Path, reports_dir: &Path) -> AppResult<()> {
+fn delete_with_files(
+    conn: &Connection,
+    id: &str,
+    docs_dir: &Path,
+    reports_dir: &Path,
+) -> AppResult<Option<String>> {
     let tx = conn.unchecked_transaction()?;
     let stored = PathBuf::from(documents::get_by_id(&tx, id)?.stored_path);
     let report_files: Vec<PathBuf> =
         reports::list_by_document(&tx, id)?.iter().map(|r| export_path(reports_dir, &r.id)).collect();
-    let remove_stored = !is_used_by_another(&tx, id, &stored)? && lies_in(&stored, docs_dir)?;
+    let copy = own_copy(&stored, docs_dir)?;
+    let shared = match &copy {
+        Some(copy) => is_used_by_another(&tx, id, copy, docs_dir)?,
+        None => false,
+    };
     documents::delete(&tx, id)?;
-    if remove_stored {
-        remove_if_there(&stored).map_err(|e| kept(format!("its stored file could not be removed: {e}")))?;
+    if let (Some(copy), false) = (&copy, shared) {
+        unlocking(copy, || remove_if_there(copy)).map_err(|e| kept(format!("its stored file could not be removed: {e}")))?;
     }
     for file in &report_files {
         remove_if_there(file).map_err(|e| {
+            let gone = if shared { "" } else { " The contract's stored file is already gone." };
             std::io::Error::other(format!(
-                "A report file could not be removed: {e}. The document stays in the list, so that you can delete it again."
+                "A report file could not be removed: {e}.{gone} The document stays in the list, so that you can delete it again."
             ))
         })?;
     }
     tx.commit()?;
     empty_log(conn);
-    Ok(())
+    let left = copy.is_none() && !is_missing(&stored);
+    Ok(left.then(|| stored.to_string_lossy().to_string()))
 }
 
 fn kept(why: String) -> std::io::Error {
@@ -191,24 +256,38 @@ fn remove_if_there(file: &Path) -> std::io::Result<()> {
     }
 }
 
-/// True when the stored file lies in the app's folder, and false when its folder is gone (a database
-/// brought over from another Mac). A file anywhere else is not the app's to remove.
-fn lies_in(stored: &Path, docs_dir: &Path) -> AppResult<bool> {
-    match std::fs::canonicalize(stored.parent().unwrap_or(stored)) {
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(kept(format!("its stored file could not be found: {e}")).into()),
-        Ok(folder) if std::fs::canonicalize(docs_dir).is_ok_and(|own| own == folder) => Ok(true),
-        Ok(_) => Err(kept("its stored file is not in the app's folder".to_string()).into()),
+fn is_missing(file: &Path) -> bool {
+    std::fs::symlink_metadata(file).is_err_and(|e| e.kind() == ErrorKind::NotFound)
+}
+
+/// Where the app's own copy is. The database can come from another home folder, so a path that does
+/// not lead to today's folder is looked up there by its name. `None` means the app has no copy: a
+/// file anywhere else is not the app's to remove.
+fn own_copy(stored: &Path, docs_dir: &Path) -> AppResult<Option<PathBuf>> {
+    let folder = stored.parent().and_then(|p| std::fs::canonicalize(p).ok());
+    if folder.is_some() && folder == std::fs::canonicalize(docs_dir).ok() {
+        return Ok(Some(stored.to_path_buf()));
+    }
+    let Some(name) = stored.file_name() else { return Ok(None) };
+    let moved = docs_dir.join(name);
+    match std::fs::symlink_metadata(&moved) {
+        Ok(_) => Ok(Some(moved)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(kept(format!("the app's folder could not be read: {e}")).into()),
     }
 }
 
 /// Uploading a file twice makes two documents with one stored copy between them. The disk decides
 /// what is one file, because on a Mac `Lease.pdf` and `lease.pdf` are.
-fn is_used_by_another(conn: &Connection, id: &str, stored: &Path) -> AppResult<bool> {
-    let real = std::fs::canonicalize(stored).ok();
-    Ok(documents::other_stored_paths(conn, id)?.iter().map(Path::new).any(|other| {
-        other == stored || (real.is_some() && std::fs::canonicalize(other).ok() == real)
-    }))
+fn is_used_by_another(conn: &Connection, id: &str, copy: &Path, docs_dir: &Path) -> AppResult<bool> {
+    let real = std::fs::canonicalize(copy).ok();
+    for other in documents::other_stored_paths(conn, id)? {
+        let Some(other) = own_copy(Path::new(&other), docs_dir)? else { continue };
+        if other == copy || (real.is_some() && std::fs::canonicalize(&other).ok() == real) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[tauri::command]
@@ -328,6 +407,10 @@ mod tests {
         assert_eq!(serde_json::to_value(&set).unwrap()["missing"], "pending");
     }
 
+    fn empty() -> (tempfile::TempDir, Database) {
+        (tempfile::tempdir().unwrap(), Database::in_memory().unwrap())
+    }
+
     fn store(conn: &Connection, folder: &Path, name: &str) -> Document {
         let stored = folder.join(name);
         std::fs::write(&stored, "a contract").unwrap();
@@ -359,31 +442,20 @@ mod tests {
         file
     }
 
-    fn compare(conn: &Connection, a: &str, b: &str) {
-        conn.execute(
-            "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences)
-             VALUES (?1, ?2, ?3, 'document', '[]')",
-            [format!("{a}-{b}").as_str(), a, b],
-        )
-        .unwrap();
+    fn count(conn: &Connection, table: &str, condition: &str) -> i64 {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {condition}");
+        conn.query_row(&sql, [], |r| r.get(0)).unwrap()
     }
 
-    /// How many rows of each table with a document in it name this document.
+    /// How many rows name this document, for each column in the database that holds a document.
     fn rows_of(conn: &Connection, id: &str) -> Vec<(String, i64)> {
-        let mut stmt = conn
-            .prepare(
-                "SELECT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
-                 WHERE m.type = 'table' AND f.\"table\" = 'documents' ORDER BY 1, 2",
-            )
-            .unwrap();
-        let columns: Vec<(String, String)> =
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(|c| c.unwrap()).collect();
+        let sql = "SELECT m.name, f.\"from\" FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+             WHERE m.type = 'table' AND f.\"table\" = 'documents'";
+        let mut stmt = conn.prepare(sql).unwrap();
+        let columns = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))).unwrap();
         columns
-            .iter()
-            .map(|(table, column)| {
-                let sql = format!("SELECT COUNT(*) FROM {table} WHERE {column} = ?1");
-                (format!("{table}.{column}"), conn.query_row(&sql, [id], |r| r.get(0)).unwrap())
-            })
+            .map(|c| c.unwrap())
+            .map(|(table, column)| (format!("{table}.{column}"), count(conn, &table, &format!("{column} = '{id}'"))))
             .collect()
     }
 
@@ -396,9 +468,11 @@ mod tests {
         let [gone, kept, third] = ["gone.pdf", "kept.pdf", "third.pdf"].map(|n| store(&conn, dir.path(), n));
         let gone_report = fill(&conn, dir.path(), &gone.id);
         let kept_report = fill(&conn, dir.path(), &kept.id);
-        compare(&conn, &gone.id, &kept.id);
-        compare(&conn, &kept.id, &gone.id);
-        compare(&conn, &kept.id, &third.id);
+        for (a, b) in [(&gone.id, &kept.id), (&kept.id, &gone.id), (&kept.id, &third.id)] {
+            let sql = "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences)
+                 VALUES (?1 || ?2, ?1, ?2, 'document', '[]')";
+            conn.execute(sql, [a, b]).unwrap();
+        }
         let before = rows_of(&conn, &gone.id);
         assert_eq!(before.len(), 7, "a new table with a document in it: fill it in this test");
         assert!(before.iter().all(|(_, n)| *n > 0), "{before:?}");
@@ -410,42 +484,28 @@ mod tests {
         assert!(documents::get_by_id(&conn, &gone.id).is_err());
         let after = rows_of(&conn, &gone.id);
         assert!(after.iter().all(|(_, n)| *n == 0), "{after:?}");
-        let count = |sql: &str| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
-        assert_eq!(count("SELECT COUNT(*) FROM comparisons"), 1);
-        assert_eq!(count("SELECT COUNT(*) FROM document_pages"), 2);
-        assert_eq!(count("SELECT COUNT(*) FROM reports"), 1);
+        for (table, left) in [("comparisons", 1), ("document_pages", 2), ("reports", 1)] {
+            assert_eq!(count(&conn, table, "1"), left, "{table}");
+        }
     }
 
     #[test]
     fn a_stored_copy_stays_until_its_last_document_is_deleted() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::in_memory().unwrap();
-        let conn = db.conn.lock().unwrap();
-        let first = store(&conn, dir.path(), "same.pdf");
-        let second = store(&conn, dir.path(), "same.pdf");
-        delete_with_files(&conn, &first.id, dir.path(), dir.path()).unwrap();
-        assert!(Path::new(&second.stored_path).exists());
-        delete_with_files(&conn, &second.id, dir.path(), dir.path()).unwrap();
-        assert!(!Path::new(&second.stored_path).exists());
-    }
-
-    #[test]
-    fn a_stored_copy_stays_when_another_document_names_it_by_another_path() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
-        let db = Database::in_memory().unwrap();
-        let conn = db.conn.lock().unwrap();
-        let first = store(&conn, dir.path(), "same.pdf");
-        let second = store(&conn, dir.path(), "sub/../same.pdf");
-        assert_ne!(first.stored_path, second.stored_path);
-        delete_with_files(&conn, &first.id, dir.path(), dir.path()).unwrap();
-        assert!(Path::new(&second.stored_path).exists());
+        for second_path in ["same.pdf", "sub/../same.pdf"] {
+            let (dir, db) = empty();
+            std::fs::create_dir(dir.path().join("sub")).unwrap();
+            let conn = db.conn.lock().unwrap();
+            let [first, second] = ["same.pdf", second_path].map(|n| store(&conn, dir.path(), n));
+            delete_with_files(&conn, &first.id, dir.path(), dir.path()).unwrap();
+            assert!(Path::new(&second.stored_path).exists());
+            delete_with_files(&conn, &second.id, dir.path(), dir.path()).unwrap();
+            assert!(!Path::new(&second.stored_path).exists());
+        }
     }
 
     #[test]
     fn a_document_stays_when_its_file_cannot_be_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::in_memory().unwrap();
+        let (dir, db) = empty();
         let conn = db.conn.lock().unwrap();
         let doc = store(&conn, dir.path(), "a.pdf");
         let report = fill(&conn, dir.path(), &doc.id);
@@ -462,10 +522,9 @@ mod tests {
     #[test]
     fn a_document_stays_when_its_folder_cannot_be_searched() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().unwrap();
+        let (dir, db) = empty();
         let docs = dir.path().join("documents");
         std::fs::create_dir(&docs).unwrap();
-        let db = Database::in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
         let doc = store(&conn, &docs, "a.pdf");
         let allow = |mode| std::fs::set_permissions(&docs, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -481,18 +540,48 @@ mod tests {
     }
 
     #[test]
-    fn a_file_outside_the_folder_of_the_app_is_never_removed() {
-        let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let db = Database::in_memory().unwrap();
+    fn a_file_outside_the_folder_of_the_app_is_left_and_named() {
+        let ((dir, db), elsewhere) = (empty(), tempfile::tempdir().unwrap());
         let conn = db.conn.lock().unwrap();
         let doc = store(&conn, elsewhere.path(), "a.pdf");
-        let err = delete_with_files(&conn, &doc.id, dir.path(), dir.path()).unwrap_err();
-        assert!(err.to_string().contains("not in the app's folder"), "{err}");
-        assert!(documents::get_by_id(&conn, &doc.id).is_ok() && Path::new(&doc.stored_path).exists());
-        // The folder is gone as a whole: there is nothing to remove, and the document can go.
-        elsewhere.close().unwrap();
-        delete_with_files(&conn, &doc.id, dir.path(), dir.path()).unwrap();
+        let left = delete_with_files(&conn, &doc.id, dir.path(), dir.path()).unwrap();
+        assert_eq!(left.as_deref(), Some(doc.stored_path.as_str()));
+        assert!(Path::new(&doc.stored_path).exists());
         assert!(documents::get_by_id(&conn, &doc.id).is_err());
+    }
+
+    #[test]
+    fn a_copy_that_moved_with_its_home_folder_is_found_and_still_shared() {
+        for old_home_is_there in [true, false] {
+            let ((new, db), old) = (empty(), tempfile::tempdir().unwrap());
+            let conn = db.conn.lock().unwrap();
+            let [first, second] = ["a.pdf", "a.pdf"].map(|n| store(&conn, old.path(), n));
+            let moved = new.path().join("a.pdf");
+            std::fs::copy(&first.stored_path, &moved).unwrap();
+            if !old_home_is_there {
+                std::fs::remove_dir_all(old.path()).unwrap();
+            }
+            delete_with_files(&conn, &first.id, new.path(), new.path()).unwrap();
+            assert!(moved.exists(), "the second document still uses it");
+            delete_with_files(&conn, &second.id, new.path(), new.path()).unwrap();
+            assert!(!moved.exists());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_lock_from_finder_stops_neither_a_copy_nor_a_delete() {
+        let (dir, db) = empty();
+        let conn = db.conn.lock().unwrap();
+        let doc = store(&conn, dir.path(), "a.pdf");
+        let path = std::ffi::CString::new(doc.stored_path.as_str()).unwrap();
+        // SAFETY: `path` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::chflags(path.as_ptr(), libc::UF_IMMUTABLE) }, 0);
+        assert!(std::fs::remove_file(&doc.stored_path).is_err());
+        let aside = copy_aside(Path::new(&doc.stored_path), dir.path()).unwrap();
+        std::fs::remove_file(aside).expect("the copy is not locked");
+        delete_with_files(&conn, &doc.id, dir.path(), dir.path()).unwrap();
+        assert!(!Path::new(&doc.stored_path).exists());
     }
 
     #[test]
@@ -518,5 +607,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert!(copy_aside(&dir.path().join("missing.pdf"), dir.path()).is_err());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+        // One that was cut off when the app stopped goes at the next start, and nothing else does.
+        std::fs::write(dir.path().join("a.part"), "a contract somebody named so").unwrap();
+        copy_aside(&dir.path().join("a.part"), dir.path()).unwrap();
+        remove_unfinished(dir.path());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert!(dir.path().join("a.part").exists());
     }
 }

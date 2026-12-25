@@ -19,8 +19,11 @@ use crate::error::AppResult;
 /// Folds the write-ahead log into the database file and empties it, so that text deleted just now is
 /// not left in the log. The delete itself is done by then, so a failure is only logged.
 pub(crate) fn empty_log(conn: &Connection) {
-    if let Err(e) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
-        log::warn!("delete: the write-ahead log was not emptied: {e}");
+    // The first column is 1 when something else was using the database, which is no error to SQLite.
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => log::warn!("delete: the write-ahead log was not emptied, the database was busy"),
+        Err(e) => log::warn!("delete: the write-ahead log was not emptied: {e}"),
     }
 }
 

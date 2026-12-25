@@ -43,6 +43,7 @@ pub fn run() {
                 .expect("failed to initialize database");
 
             app.manage(database);
+            remove_unfinished(&docs_dir(app.handle()));
 
             Ok(())
         })
