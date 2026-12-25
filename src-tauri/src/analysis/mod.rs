@@ -126,15 +126,16 @@ pub async fn run_risk_assessment(
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
 
     if !complete {
-        risk_rules::limit_to_part_reading(&mut risk_result.flags);
+        let left_out = risk_rules::limit_to_part_reading(&mut risk_result.flags);
         let line = extraction
             .coverage
             .as_ref()
             .map(|c| c.line())
             .unwrap_or_else(|| "How much was read is not recorded".to_string());
         risk_result.summary = format!(
-            "{}. The score and this summary cover only what was read. {}",
+            "{}. The score and this summary cover only what was read.{} {}",
             line.trim_end_matches('.'),
+            if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because the rest was not read.") },
             risk_result.summary
         );
     }
@@ -314,6 +315,7 @@ mod tests {
         let summary = ra.summary.unwrap();
         assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
         assert!(summary.contains("cover only what was read"));
+        assert!(summary.contains("1 flag(s) about something missing were left out"), "{summary}");
     }
 
     #[tokio::test]
