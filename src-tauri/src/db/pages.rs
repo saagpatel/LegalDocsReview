@@ -31,7 +31,7 @@ pub fn store_extraction(
     conn: &Connection,
     document_id: &str,
     text: &str,
-    page_count: i32,
+    page_count: Option<i32>,
     pages: &[String],
 ) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
@@ -244,7 +244,7 @@ mod tests {
 
     fn store(conn: &Connection, id: &str, pages: &[&str]) {
         let owned: Vec<String> = pages.iter().map(|s| s.to_string()).collect();
-        store_extraction(conn, id, "text", owned.len() as i32, &owned).unwrap();
+        store_extraction(conn, id, "text", Some(owned.len() as i32), &owned).unwrap();
     }
 
     fn marker(db: &Database, id: &str) -> Option<String> {
@@ -283,15 +283,15 @@ mod tests {
         let db = Database::in_memory().unwrap();
         let conn = db.conn.lock().unwrap();
         let id = doc(&conn);
-        store_extraction(&conn, &id, "old text", 2, &["a".into(), "b".into()]).unwrap();
+        store_extraction(&conn, &id, "old text", Some(2), &["a".into(), "b".into()]).unwrap();
         conn.execute_batch("CREATE TRIGGER boom BEFORE INSERT ON document_pages WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END;").unwrap();
-        assert!(store_extraction(&conn, &id, "new text", 40, &["x".into(), "boom".into()]).is_err());
+        assert!(store_extraction(&conn, &id, "new text", Some(40), &["x".into(), "boom".into()]).is_err());
         let d = documents::get_by_id(&conn, &id).unwrap();
         assert_eq!(d.raw_text.as_deref(), Some("old text"));
         assert_eq!(d.page_count, Some(2));
         assert_eq!(list(&conn, &id).unwrap().len(), 2);
         // A document that does not exist is an error and writes nothing.
-        assert!(store_extraction(&conn, "missing", "t", 1, &["x".into()]).is_err());
+        assert!(store_extraction(&conn, "missing", "t", Some(1), &["x".into()]).is_err());
     }
 
     #[test]

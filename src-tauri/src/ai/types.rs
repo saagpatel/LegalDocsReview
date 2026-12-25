@@ -39,6 +39,32 @@ pub struct ExtractionResponse {
     pub clauses: Vec<ExtractedClause>,
     pub contract_type: String,
     pub raw_json: String,
+    /// How much of the contract was read. Missing in results made before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+    /// Clause types the model returned but whose quote is not in the contract. Only set on the
+    /// copy handed to risk scoring, so the model counts them as present but not as evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_types: Vec<String>,
+}
+
+/// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Coverage {
+    /// Pages in the contract. 0 when unknown.
+    pub page_count: i32,
+    /// Page numbers (from 1) that a successful window contained.
+    pub read_pages: Vec<i32>,
+    pub windows_total: i32,
+    pub windows_ok: i32,
+    /// False when the stored PDF is gone and only unpaged text exists.
+    pub paged: bool,
+    /// True when every page (or, unpaged, the whole text) was read.
+    pub complete: bool,
+    /// Pages with no letters in them (a scanned page inside a normal PDF). They are never sent
+    /// to the model, so they are never counted as read.
+    #[serde(default)]
+    pub empty_pages: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

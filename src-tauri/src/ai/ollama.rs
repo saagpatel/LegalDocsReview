@@ -169,6 +169,8 @@ fn parse_extraction_response(json_str: &str) -> AppResult<ExtractionResponse> {
         clauses,
         contract_type: raw.contract_type.unwrap_or_default(),
         raw_json: json_str.to_string(),
+        coverage: None,
+        unconfirmed_types: Vec::new(),
     })
 }
 
@@ -280,9 +282,9 @@ impl AiProvider for OllamaProvider {
         contract_type: &ContractType,
     ) -> AppResult<RiskAssessmentResponse> {
         let system = prompts::risk_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
-        let prompt = prompts::risk_user_prompt(&extraction_json, contract_type);
+        let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.generate_json(&system, &prompt).await?;
         parse_risk_response(&response)
     }
@@ -305,7 +307,7 @@ impl AiProvider for OllamaProvider {
         risk: &RiskAssessmentResponse,
     ) -> AppResult<String> {
         let system = prompts::summary_system_prompt().to_string();
-        let extraction_json = serde_json::to_string_pretty(extraction)
+        let extraction_json = prompts::prompt_json(extraction)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize risk: {e}")))?;

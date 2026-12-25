@@ -1,4 +1,4 @@
-use crate::ai::types::ContractType;
+use crate::ai::types::{ContractType, ExtractionResponse};
 
 pub fn extraction_system_prompt(contract_type: &ContractType) -> String {
     format!(
@@ -16,7 +16,8 @@ pub fn extraction_user_prompt(text: &str, contract_type: &ContractType) -> Strin
          RULES:\n\
          1. Quote exact text from the document — do not paraphrase\n\
          2. Use null for any clause or field not found in the document\n\
-         3. Respond with ONLY the JSON object below — no other text\n\n\
+         3. Lines like [Page 3] only mark where a page starts. Never copy them into a quote\n\
+         4. Respond with ONLY the JSON object below — no other text\n\n\
          JSON Schema:\n{}\n\n\
          DOCUMENT TEXT:\n---\n{}\n---",
         contract_type.display_name(),
@@ -33,12 +34,42 @@ fn extraction_schema(contract_type: &ContractType) -> &'static str {
     }
 }
 
+/// The extraction as written into the risk and summary prompts. `raw_json` is the model's own
+/// answer again, so leaving it in would send every clause twice.
+pub fn prompt_json(extraction: &ExtractionResponse) -> serde_json::Result<String> {
+    let mut slim = extraction.clone();
+    slim.raw_json.clear();
+    serde_json::to_string_pretty(&slim)
+}
+
 pub fn risk_system_prompt() -> &'static str {
     "You are a legal risk assessment expert. Analyze the extracted clauses and identify potential risks. \
      You MUST respond with valid JSON only — no markdown, no explanations, no preamble."
 }
 
-pub fn risk_user_prompt(extraction_json: &str, contract_type: &ContractType) -> String {
+/// Lines added to the risk prompt so the model does not report what was never read or never confirmed.
+fn risk_reading_note(extraction: &ExtractionResponse) -> String {
+    let mut note = String::new();
+    if extraction.coverage.as_ref().is_some_and(|c| !c.complete) {
+        note.push_str(
+            "6. Only part of the contract was read. Do NOT report any clause as missing or absent.\n",
+        );
+    }
+    if !extraction.unconfirmed_types.is_empty() {
+        note.push_str(&format!(
+            "7. These clause types are present but unconfirmed: {}. Do NOT report them as missing and do not score them.\n",
+            extraction.unconfirmed_types.join(", ")
+        ));
+    }
+    note
+}
+
+pub fn risk_user_prompt(
+    extraction: &ExtractionResponse,
+    extraction_json: &str,
+    contract_type: &ContractType,
+) -> String {
+    let note = risk_reading_note(extraction);
     format!(
         "Analyze the following extracted clauses from a {} and provide a risk assessment.\n\n\
          RULES:\n\
@@ -47,10 +78,11 @@ pub fn risk_user_prompt(extraction_json: &str, contract_type: &ContractType) -> 
          3. Flag specific issues with severity, description, and fix suggestions\n\
          4. Common risks: missing indemnification cap, one-sided termination, auto-renewal traps, \
             broad non-compete, unlimited liability, missing governing law\n\
-         5. Respond with ONLY the JSON object below — no other text\n\n\
+         5. Respond with ONLY the JSON object below — no other text\n{}\n\
          JSON Schema:\n{}\n\n\
          EXTRACTED CLAUSES:\n---\n{}\n---",
         contract_type.display_name(),
+        note,
         RISK_ASSESSMENT_SCHEMA,
         extraction_json
     )
@@ -189,3 +221,46 @@ const COMPARISON_SCHEMA: &str = r#"{
   ],
   "summary": "Overall comparison summary"
 }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::Coverage;
+
+    fn extraction(coverage: Option<Coverage>) -> ExtractionResponse {
+        ExtractionResponse {
+            parties: vec![],
+            effective_date: None,
+            termination_date: None,
+            clauses: vec![],
+            contract_type: "lease".into(),
+            raw_json: "{\"the model's own answer\": true}".into(),
+            coverage,
+            unconfirmed_types: vec!["governing_law".into()],
+        }
+    }
+
+    fn coverage(complete: bool) -> Coverage {
+        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![] }
+    }
+
+    #[test]
+    fn the_part_note_appears_only_when_a_reading_is_known_to_be_partial() {
+        let say = "Do NOT report any clause as missing or absent";
+        let none = risk_user_prompt(&extraction(None), "{}", &ContractType::Lease);
+        let full = risk_user_prompt(&extraction(Some(coverage(true))), "{}", &ContractType::Lease);
+        let part = risk_user_prompt(&extraction(Some(coverage(false))), "{}", &ContractType::Lease);
+        // Claude and OpenAI send no coverage: their missing-clause risks must not be suppressed.
+        assert!(!none.contains(say) && !full.contains(say));
+        assert!(part.contains(say));
+        // Unconfirmed types are always named.
+        assert!(none.contains("governing_law"));
+    }
+
+    #[test]
+    fn the_prompt_json_does_not_repeat_the_models_own_answer() {
+        let json = prompt_json(&extraction(None)).unwrap();
+        assert!(!json.contains("the model's own answer"));
+        assert!(!json.contains("raw_json") || json.contains("\"raw_json\": \"\""));
+    }
+}
