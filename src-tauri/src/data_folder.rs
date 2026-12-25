@@ -67,6 +67,26 @@ mod unix {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     const TO_WORK_IN: libc::c_int = 0;
 
+    fn plain(name: &str, file: File) -> io::Result<File> {
+        if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
+    }
+
+    /// A folder in the data folder, open for as long as something is done with its files.
+    pub struct OpenFolder(File);
+
+    impl OpenFolder {
+        /// Removes a plain file. If a link takes its place right after the look, at most the link
+        /// itself is removed, and never what it leads to.
+        pub fn remove(&self, name: &str) -> io::Result<()> {
+            let name = CString::new(name)?;
+            if look(&self.0, &name, libc::AT_SYMLINK_NOFOLLOW)?.st_mode & libc::S_IFMT != libc::S_IFREG {
+                return Err(io::Error::other("there is a link or a folder in its place"));
+            }
+            // SAFETY: the folder stays open and the name lives through the call.
+            checked(unsafe { libc::unlinkat(self.0.as_raw_fd(), name.as_ptr(), 0) }).map(|_| ())
+        }
+    }
+
     impl DataFolder {
         pub fn open(path: &Path) -> io::Result<Self> {
             let given = path.to_path_buf();
@@ -84,15 +104,34 @@ mod unix {
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
         pub fn open_or_create(&self, name: &str) -> io::Result<File> {
-            let file = open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT, 0o666).map_err(|error| {
-                match look(&self.open, &CString::new(name).unwrap_or_default(), libc::AT_SYMLINK_NOFOLLOW) {
-                    Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
-                        io::Error::other(format!("{} is a link. The app needs the real file in its place.", self.path.join(name).display()))
-                    }
-                    _ => error,
+            plain(name, open_in(&self.open, name, libc::O_WRONLY | libc::O_CREAT, 0o666).map_err(|error| self.say_link(name, error))?)
+        }
+
+        /// The system's own words for a refused link do not say what to do.
+        fn say_link(&self, name: &str, error: io::Error) -> io::Error {
+            match look(&self.open, &CString::new(name).unwrap_or_default(), libc::AT_SYMLINK_NOFOLLOW) {
+                Ok(found) if found.st_mode & libc::S_IFMT == libc::S_IFLNK => {
+                    io::Error::other(format!("{} is a link. The app needs the real file or folder in its place.", self.path.join(name).display()))
                 }
-            })?;
-            if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
+                _ => error,
+            }
+        }
+
+        /// Opens a folder in this one. A link in its place is refused, because it could lead to the
+        /// files of another installation.
+        pub fn folder(&self, name: &str) -> io::Result<OpenFolder> {
+            open_in(&self.open, name, TO_WORK_IN | libc::O_DIRECTORY, 0).map(OpenFolder).map_err(|error| self.say_link(name, error))
+        }
+
+        /// Removes the file at a stored path, if that path is one directly in this folder of the open
+        /// one. The path itself is not followed, because it can come to lead to another installation.
+        pub fn remove(&self, folder: &str, stored: &Path) -> io::Result<()> {
+            let is_own = [&self.path, &self.given].iter().any(|own| stored.parent() == Some(&own.join(folder)));
+            let Some(name) = stored.file_name().and_then(|name| name.to_str()).filter(|_| is_own) else {
+                std::fs::symlink_metadata(stored)?;
+                return Err(io::Error::other("it is not in the data folder of this app"));
+            };
+            self.folder(folder)?.remove(name)
         }
 
         /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
@@ -135,6 +174,10 @@ impl DataFolder {
 
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
+    }
+
+    pub fn remove(&self, _folder: &str, stored: &Path) -> io::Result<()> {
+        std::fs::remove_file(stored)
     }
 
     pub fn is_in_place(&self) -> io::Result<bool> {

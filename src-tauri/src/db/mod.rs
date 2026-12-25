@@ -107,9 +107,9 @@ impl Database {
         Err(AppError::Validation("The data folder was moved or changed while the app started. Please open the app again.".into()))
     }
 
-    /// Whether the database is still that of the locked folder, and the paths still lead there.
-    pub fn is_in_place(&self, conn: &Connection) -> AppResult<bool> {
-        self.in_use.as_ref().map_or(Ok(true), |in_use| is_in_place(&in_use.folder, conn))
+    /// The folder this database is in.
+    pub fn folder(&self) -> &DataFolder {
+        &self.in_use.as_ref().expect("only a test has a database without its folder").folder
     }
 
     #[cfg(test)]
