@@ -5,6 +5,7 @@ use crate::ai::{create_provider, page_ranges, AiProvider, ExtractionResponse, Ri
 use crate::analysis::{self, verify};
 use crate::db::Database;
 use crate::db::{extractions, reports, risk_assessments};
+use crate::documents::exports;
 use crate::error::{AppError, AppResult};
 use crate::quote_match::Lookup;
 
@@ -24,11 +25,7 @@ pub async fn generate_report(
     // Also export as text file
     let app_data = app_handle.path().app_data_dir()
         .expect("failed to get app data dir");
-    let reports_dir = app_data.join("reports");
-    std::fs::create_dir_all(&reports_dir)?;
-    let filename = format!("report_{}.txt", &report.id[..8]);
-    let export_path = reports_dir.join(&filename);
-    std::fs::write(&export_path, &report_content)?;
+    exports::write(&conn, &app_data.join("reports"), &report)?;
 
     Ok(report)
 }

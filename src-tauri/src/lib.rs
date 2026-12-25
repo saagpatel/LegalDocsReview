@@ -7,6 +7,7 @@ mod quote_match;
 mod analysis;
 mod commands;
 mod navigation;
+mod private_file;
 #[cfg(test)]
 mod testsupport;
 
