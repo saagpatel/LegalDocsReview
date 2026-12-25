@@ -143,11 +143,17 @@ async fn text_with_more_tokens_than_the_estimate_is_not_refused_after_a_good_ans
     let r = p.extract_clauses(&text, &ContractType::Lease).await;
     assert!(r.is_ok(), "a valid contract must not fail after the model answered: {r:?}");
     assert_eq!(known.generate_requests().len(), 1);
-    // Where the version is unknown, the model's own count is still checked afterwards.
+    // Where the version is unknown, the model's own count is still checked afterwards. With a known
+    // limit that uses the one retry at the limit; with no known limit it is an error.
     let unknown = MockOllama::start_full(Some(131072), "0.0.0", 2.0, reply());
     let q = OllamaProvider::new(unknown.url.clone(), "m".into());
-    let err = q.extract_clauses(&text, &ContractType::Lease).await.unwrap_err();
+    assert!(q.extract_clauses(&text, &ContractType::Lease).await.is_ok());
+    assert_eq!(unknown.generate_requests().len(), 2);
+    let nolimit = MockOllama::start_full(None, "0.0.0", 2.0, reply());
+    let r = OllamaProvider::new(nolimit.url.clone(), "m".into());
+    let err = r.extract_clauses(&text, &ContractType::Lease).await.unwrap_err();
     assert!(err.to_string().contains("do not fit"), "{err}");
+    assert_eq!(nolimit.generate_requests().len(), 1);
 }
 
 #[tokio::test]
@@ -170,11 +176,21 @@ async fn a_400_at_the_limit_is_an_error_after_exactly_one_retry() {
     let p = OllamaProvider::new(server.url.clone(), "m".into());
     let err = p.extract_clauses(&"word ".repeat(400), &ContractType::Lease).await.unwrap_err();
     assert!(err.to_string().contains("400"), "{err}");
+    assert!(err.to_string().contains("The first try had failed too"), "both reasons are named: {err}");
     assert_eq!(server.generate_requests().len(), 2);
 }
 
 #[tokio::test]
-async fn a_reply_that_ran_out_of_room_is_retried_once_at_the_limit() {
+async fn a_400_that_is_not_about_the_context_is_not_repeated() {
+    let server = MockOllama::start_full(Some(131072), "0.13.0", -1.0, reply());
+    let p = OllamaProvider::new(server.url.clone(), "m".into());
+    let err = p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("busy"), "{err}");
+    assert_eq!(server.generate_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_reply_that_ran_out_of_context_room_is_retried_once_at_the_limit() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let c = calls.clone();
@@ -182,12 +198,24 @@ async fn a_reply_that_ran_out_of_room_is_retried_once_at_the_limit() {
         let first = c.fetch_add(1, Ordering::SeqCst) == 0;
         if first { "CUT:part".to_string() } else { reply()(p) }
     });
-    let server = MockOllama::start(Some(32768), handler);
+    // 30 KB counted at 2 x bytes / 4 tokens: prompt plus the reply allowance is above num_ctx,
+    // but the prompt itself still fits, so Ollama answers and ends the reply at "length".
+    let text = "1234567890 ".repeat(2700);
+    let server = MockOllama::start_full(Some(131072), "0.13.0", 2.0, handler);
     let p = OllamaProvider::new(server.url.clone(), "m".into());
-    assert!(p.extract_clauses("A short lease.", &ContractType::Lease).await.is_ok());
+    assert!(p.extract_clauses(&text, &ContractType::Lease).await.is_ok());
     let reqs = server.generate_requests();
     assert_eq!(reqs.len(), 2);
-    assert_eq!(reqs[1]["options"]["num_ctx"].as_u64().unwrap(), 32768);
+    assert_eq!(reqs[1]["options"]["num_ctx"].as_u64().unwrap(), 131072);
+}
+
+#[tokio::test]
+async fn a_reply_cut_with_room_to_spare_is_sent_exactly_once() {
+    let cut = MockOllama::start(Some(131072), Arc::new(|_| "CUT:partial".to_string()));
+    let p = OllamaProvider::new(cut.url.clone(), "m".into());
+    let err = p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("length limit"), "{err}");
+    assert_eq!(cut.generate_requests().len(), 1, "a second try would stop at the same place");
 }
 
 #[tokio::test]

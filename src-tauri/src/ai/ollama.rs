@@ -212,50 +212,74 @@ impl OllamaProvider {
 
         let url = format!("{}/api/generate", self.base_url);
         let mut num_ctx = plan.num_ctx;
-        // The headroom in num_ctx is a guess. When Ollama says the prompt or the reply did not fit
-        // and num_ctx is below the model's known limit, the call is repeated once at the limit.
-        let mut retried = false;
+        // The headroom in num_ctx is a guess. When Ollama says the prompt did not fit (a 400 that
+        // names the context length, or a prompt count that with the reply allowance is above
+        // num_ctx) and num_ctx is below the model's known limit, the call is repeated once with
+        // num_ctx at the limit. A reply that merely reached our own reply allowance is not
+        // repeated: a second try would stop at the same place.
+        let mut first_reason: Option<String> = None;
         loop {
             request.options.num_ctx = num_ctx as i32;
+            let retry_to = match limit {
+                Some(l) if first_reason.is_none() && num_ctx < l => Some(l),
+                _ => None,
+            };
+            let fail = |reason: String| -> AppError {
+                AppError::AiProvider(match &first_reason {
+                    Some(first) => format!("{reason} The first try had failed too: {first}"),
+                    None => reason,
+                })
+            };
             let response = self
                 .client
                 .post(&url)
                 .json(&request)
                 .send()
                 .await
-                .map_err(|e| AppError::AiProvider(format!("Ollama connection failed: {e}")))?;
+                .map_err(|e| fail(format!("Ollama connection failed: {e}")))?;
 
-            let can_retry = !retried && limit.is_some_and(|l| num_ctx < l);
             if !response.status().is_success() {
                 let status = response.status();
-                if can_retry && status.as_u16() == 400 {
-                    retried = true;
-                    num_ctx = limit.unwrap_or(num_ctx);
-                    continue;
-                }
                 let body = response.text().await.unwrap_or_default();
-                return Err(AppError::AiProvider(format!(
-                    "Ollama returned {status}: {body}"
-                )));
+                let reason = format!("Ollama returned {status}: {body}");
+                if let Some(l) = retry_to {
+                    if status.as_u16() == 400 && body.to_lowercase().contains("context") {
+                        first_reason = Some(reason);
+                        num_ctx = l;
+                        continue;
+                    }
+                }
+                return Err(fail(reason));
             }
 
-            let ollama_resp: OllamaResponse = response.json().await
-                .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
+            let ollama_resp: OllamaResponse = response
+                .json()
+                .await
+                .map_err(|e| fail(format!("Failed to parse Ollama response: {e}")))?;
 
             // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false).
             // Only where the version is unknown is the model's own count checked.
             if !truncate_known {
-                check_counts(ollama_resp.prompt_eval_count, num_ctx, num_predict)?;
+                if let Err(e) = check_counts(ollama_resp.prompt_eval_count, num_ctx, num_predict) {
+                    if let (Some(l), Some(_)) = (retry_to, ollama_resp.prompt_eval_count) {
+                        first_reason = Some(e.to_string());
+                        num_ctx = l;
+                        continue;
+                    }
+                    return Err(fail(e.to_string()));
+                }
             }
             if ollama_resp.done_reason.as_deref() == Some("length") {
-                if can_retry {
-                    retried = true;
-                    num_ctx = limit.unwrap_or(num_ctx);
+                let reason = "The model stopped at its length limit, so its answer is incomplete.".to_string();
+                let ran_out_of_room = ollama_resp
+                    .prompt_eval_count
+                    .is_some_and(|counted| counted + num_predict > num_ctx);
+                if let (Some(l), true) = (retry_to, ran_out_of_room) {
+                    first_reason = Some(reason);
+                    num_ctx = l;
                     continue;
                 }
-                return Err(AppError::AiProvider(
-                    "The model stopped at its length limit, so its answer is incomplete.".to_string(),
-                ));
+                return Err(fail(reason));
             }
             return Ok(ollama_resp.response);
         }
