@@ -300,7 +300,7 @@ pub async fn read_contract(
         carries_edge.push(whole);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
-                let named = r.clauses.iter().any(|c| !c.text.trim().is_empty());
+                let named = r.clauses.iter().any(|c| c.is_named());
                 good.push(named);
                 if !named {
                     silent.extend(w.first..=w.last);
@@ -487,7 +487,7 @@ mod tests {
         budget: Option<usize>,
         /// Windows (0-based call numbers) that fail.
         fail: Vec<usize>,
-        /// Windows that answer without a clause.
+        /// Windows that answer with a filler instead of a clause.
         silent: Vec<usize>,
         seen: Mutex<Vec<String>>,
         dates: Vec<Option<String>>,
@@ -516,7 +516,7 @@ mod tests {
             if self.fail.contains(&n) {
                 return Err(AppError::AiProvider("window failed".into()));
             }
-            let clauses = if self.silent.contains(&n) { vec![] } else { vec![clause("other", "Lorem ipsum.")] };
+            let clauses = vec![clause("other", if self.silent.contains(&n) { "Not specified." } else { "Lorem ipsum." })];
             let mut r = part(&[], clauses);
             r.effective_date = self.dates.get(n).cloned().flatten();
             Ok(r)

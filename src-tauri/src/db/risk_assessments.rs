@@ -1,8 +1,9 @@
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::ai::{level_of, ExtractionResponse, RiskFlag};
 use crate::analysis::risk_rules::UNCHECKED_NOTE;
+use crate::db::extractions;
 use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,15 +105,17 @@ pub fn get_by_document(conn: &Connection, document_id: &str) -> AppResult<Vec<Ri
 /// An older app called a reading whole although a part of it had failed. Its score counted flags
 /// about something missing, so they stay, but they say what they are worth.
 fn label_what_a_failed_part_may_hold(conn: &Connection, result: &mut RiskAssessment) -> AppResult<()> {
-    let reading: Option<String> = conn
-        .query_row("SELECT extracted_data FROM extractions WHERE id = ?1", params![result.extraction_id], |row| row.get(0))
-        .optional()?;
-    let coverage = reading.and_then(|data| serde_json::from_str::<ExtractionResponse>(&data).ok()?.coverage);
+    let reading = match extractions::get_by_id(conn, &result.extraction_id) {
+        Ok(reading) => reading.extracted_data,
+        Err(AppError::NotFound(_)) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let coverage = serde_json::from_str::<ExtractionResponse>(&reading).ok().and_then(|r| r.coverage);
     if coverage.is_none_or(|c| !c.complete || c.every_part_answered()) {
         return Ok(());
     }
     let Ok(mut flags) = serde_json::from_str::<Vec<RiskFlag>>(&result.flags) else { return Ok(()) };
-    for flag in flags.iter_mut().filter(|f| f.about_absence != Some(false) && !f.description.ends_with(UNCHECKED_NOTE)) {
+    for flag in flags.iter_mut().filter(|f| f.about_absence != Some(false) && !f.description.contains(UNCHECKED_NOTE)) {
         flag.description.push_str(UNCHECKED_NOTE);
     }
     result.flags = serde_json::to_string(&flags)?;
@@ -127,7 +130,7 @@ mod tests {
     fn a_level_stored_by_an_older_app_does_not_contradict_its_score() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE extractions (id, extracted_data);
+            "CREATE TABLE extractions (id, document_id, ai_provider, ai_model, contract_type, extracted_data, confidence_score, processing_time_ms, created_at);
              CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
              INSERT INTO risk_assessments VALUES ('r', 'd', 'e', 85, 'low', '[]', NULL, 'ollama', 'now', NULL, NULL);
              INSERT INTO risk_assessments VALUES ('t', 'g', 'e', 8, 'Very low risk', '[]', NULL, 'ollama', 'now', NULL, NULL);
@@ -144,7 +147,7 @@ mod tests {
     fn what_an_older_app_called_missing_is_labelled_when_a_part_had_failed() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE extractions (id, extracted_data);
+            "CREATE TABLE extractions (id, document_id, ai_provider, ai_model, contract_type, extracted_data, confidence_score, processing_time_ms, created_at);
              CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);",
         )
         .unwrap();
@@ -152,19 +155,27 @@ mod tests {
             serde_json::json!({"category": "other", "severity": "high", "description": text, "clause_reference": null, "suggestion": null, "about_absence": about_absence})
         };
         let flags = serde_json::json!([flag("No repairs clause found.", Some(true)), flag("The late fee is high.", Some(false)), flag("Unclear.", None)]).to_string();
-        for (id, parts_read) in [("whole", 3), ("part", 2)] {
+        let rent = serde_json::json!([{"clause_type": "rent", "title": "Rent", "text": "Rent is due monthly.", "section_reference": null, "importance": "high"}]);
+        for (id, parts_read, clauses) in [("whole", 3, rent.clone()), ("part", 2, rent), ("nothing", 3, serde_json::json!([]))] {
             let reading = serde_json::json!({
-                "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+                "parties": [], "effective_date": null, "termination_date": null, "clauses": clauses, "contract_type": "lease", "raw_json": "",
                 "coverage": {"page_count": 6, "read_pages": [1, 2, 3, 4, 5, 6], "windows_total": 3, "windows_ok": parts_read, "paged": true, "complete": true},
             });
-            conn.execute("INSERT INTO extractions VALUES (?1, ?2)", params![id, reading.to_string()]).unwrap();
+            conn.execute("INSERT INTO extractions VALUES (?1, ?1, 'ollama', NULL, 'lease', ?2, NULL, NULL, 'now')", params![id, reading.to_string()]).unwrap();
             conn.execute("INSERT INTO risk_assessments VALUES (?1, ?1, ?1, 70, 'high', ?2, NULL, 'ollama', 'now', NULL, NULL)", params![id, flags]).unwrap();
         }
         let whole = &get_by_document(&conn, "whole").unwrap()[0];
         assert_eq!((&whole.flags, &whole.left_out_flags), (&flags, &None));
-        let part = &get_by_document(&conn, "part").unwrap()[0];
-        let said: Vec<RiskFlag> = serde_json::from_str(&part.flags).unwrap();
-        let labelled = said.iter().map(|f| f.description.ends_with(UNCHECKED_NOTE)).collect::<Vec<_>>();
-        assert_eq!((labelled, &part.left_out_flags), (vec![true, false, true], &None));
+        for id in ["part", "nothing"] {
+            let part = &get_by_document(&conn, id).unwrap()[0];
+            let said: Vec<RiskFlag> = serde_json::from_str(&part.flags).unwrap();
+            let labelled = said.iter().map(|f| f.description.ends_with(UNCHECKED_NOTE)).collect::<Vec<_>>();
+            assert_eq!((labelled, &part.left_out_flags), (vec![true, false, true], &None), "{id}");
+        }
+        // The label can stand before another note, and is not written twice.
+        let both = format!("No repairs clause found.{UNCHECKED_NOTE}{}", crate::analysis::risk_rules::UNCONFIRMED_NOTE);
+        conn.execute("UPDATE risk_assessments SET flags = ?1 WHERE id = 'part'", params![serde_json::json!([flag(&both, None)]).to_string()]).unwrap();
+        let said: Vec<RiskFlag> = serde_json::from_str(&get_by_document(&conn, "part").unwrap()[0].flags).unwrap();
+        assert_eq!(said[0].description, both);
     }
 }
