@@ -229,10 +229,12 @@ it("speaks through one region that is there before, during and after", async () 
   const run = await screen.findByRole("button", { name: /^Run/ });
   const region = screen.getByTestId("status");
   expect(region).toHaveAttribute("role", "status");
-  expect(region).toBeEmptyDOMElement();
+  await vi.waitFor(() => expect(region).toBeEmptyDOMElement());
   run.focus();
   fireEvent.click(run);
-  expect(region).toHaveTextContent("Analyzing the contract");
+  await vi.waitFor(() =>
+    expect(region).toHaveTextContent("Analyzing the contract"),
+  );
   fail(new Error("It broke"));
   // The page is read again, so its button is a new one.
   await vi.waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
