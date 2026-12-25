@@ -230,6 +230,7 @@ async fn the_risk_call_has_the_same_guard() {
         raw_json: String::new(),
         coverage: None,
         unconfirmed_types: vec![],
+        skipped: vec![],
     };
     let err = p.score_risk(&ext, &ContractType::Lease).await.unwrap_err();
     assert!(err.to_string().contains("too long for the model"), "{err}");
