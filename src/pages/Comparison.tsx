@@ -85,7 +85,7 @@ function Comparison() {
           with form fields, stamps or comments, which are not compared either.
           Words inside pictures or drawn as lines cannot be seen here, nor can
           text that is hidden or moved to another place on the page, nor a file
-          that names other letters than it shows.
+          that shows something other than its own text says.
         </p>
       </div>
 

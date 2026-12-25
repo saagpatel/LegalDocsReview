@@ -93,6 +93,6 @@ it("says what a comparison cannot see", () => {
   expect(
     screen.getByText(/Words inside pictures or drawn as lines cannot be seen/),
   ).toHaveTextContent(
-    "nor can text that is hidden or moved to another place on the page, nor a file that names other letters than it shows.",
+    "nor can text that is hidden or moved to another place on the page, nor a file that shows something other than its own text says.",
   );
 });
