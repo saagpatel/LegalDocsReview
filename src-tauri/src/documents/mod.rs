@@ -13,8 +13,3 @@ pub fn compute_file_hash(path: &Path) -> AppResult<String> {
 fn hash_of(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
-
-pub fn get_file_size(path: &Path) -> AppResult<i64> {
-    let metadata = std::fs::metadata(path)?;
-    Ok(metadata.len() as i64)
-}

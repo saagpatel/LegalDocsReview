@@ -47,24 +47,20 @@ impl<E: Into<AppError>> From<E> for Refused {
 /// whatever the reason, nothing in the folder is opened.
 pub fn open(app_data: &Path) -> Result<Database, Refused> {
     fs::create_dir_all(app_data)?;
-    let database = Database::open(&app_data.join(DATABASE), lock(app_data)?)?;
-    match database.is_in_its_folder()? {
-        true => Ok(database),
-        false => Err(moved()),
-    }
+    Ok(Database::open(&app_data.join(DATABASE), lock(app_data)?)?)
 }
 
 /// The folder, the lock and the database are opened one after the other by their paths. If those led
 /// to different places, the app would lock one folder, or delete in one, and use another.
-fn moved() -> Refused {
-    std::io::Error::other("the data folder was moved while the app started").into()
+pub fn moved() -> AppError {
+    AppError::Validation("Its database or its lock is a link, or the data folder was moved while the app started.".into())
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
     let folder = DataFolder::open(app_data)?;
     let file = File::options().create(true).truncate(false).write(true).open(app_data.join(LOCK))?;
     if !folder.holds(LOCK, &file.metadata()?)? {
-        return Err(moved());
+        return Err(moved().into());
     }
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
@@ -172,16 +168,29 @@ mod tests {
         lead_to(&first);
         let in_use = lock(&link).unwrap();
         lead_to(&copy);
-        let database = Database::open(&link.join(DATABASE), in_use).unwrap();
+        // Nothing is written there: at a start this status would be set back.
+        let of_the_copy = || rusqlite::Connection::open(copy.join(DATABASE)).unwrap();
+        of_the_copy().execute_batch("INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
+            VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing');").unwrap();
+        let refused = Database::open(&link.join(DATABASE), in_use);
         lead_to(&first);
-        assert!(database.folder().is_at_its_path().unwrap());
-        assert!(!database.is_in_its_folder().unwrap());
-        drop(database);
-        assert!(open(&link).unwrap().is_in_its_folder().unwrap());
+        assert!(refused.err().unwrap().to_string().contains("was moved"));
+        let status: String = of_the_copy().query_row("SELECT processing_status FROM documents", [], |row| row.get(0)).unwrap();
+        assert_eq!(status, "analyzing");
+        drop(open(&link).unwrap());
         let folder = DataFolder::open(&first).unwrap();
         for (other, held) in [(&first, true), (&copy, false)] {
             assert_eq!(folder.holds(LOCK, &fs::metadata(other.join(LOCK)).unwrap()).unwrap(), held);
         }
+        // A link in the folder itself would let two installations share one database or one lock.
+        for name in [DATABASE, LOCK] {
+            let away = first.join("away");
+            fs::rename(first.join(name), &away).unwrap();
+            symlink(copy.join(name), first.join(name)).unwrap();
+            assert!(matches!(open(&first), Err(Refused::Failed(_))), "{name}");
+            fs::rename(&away, first.join(name)).unwrap();
+        }
+        drop(open(&first).unwrap());
     }
 
     #[cfg(unix)]

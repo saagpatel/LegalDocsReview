@@ -9,18 +9,17 @@
 //! Nothing looks for such a file at the start: a file without a row need not be the app's own.
 
 use std::fs::{self, File};
-use std::io::{self, ErrorKind};
+use std::io::{self, ErrorKind, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use uuid::{Variant, Version};
 
-use super::{compute_file_hash, get_file_size};
-use crate::data_folder::{DataFolder, Removed};
+use super::hash_of;
+use crate::data_folder::{is_same, DataFolder, OpenFolder, Removed};
 use crate::db::documents::{self, CreateDocument, Document};
 use crate::db::Database;
 use crate::error::{AppError, AppResult};
-use crate::private_file;
 
 const DOCUMENTS: &str = "documents";
 
@@ -45,25 +44,32 @@ fn is_uploaded(id: &str) -> bool {
 }
 
 /// Copies a file into the app's folder and adds it as a document.
-pub fn upload(db: &Database, source: &Path, docs_dir: &Path, contract_type: String) -> AppResult<Document> {
-    fs::create_dir_all(docs_dir)?;
+pub fn upload(db: &Database, source: &Path, folder: &DataFolder, contract_type: String) -> AppResult<Document> {
+    let docs = folder.to_write(DOCUMENTS)?;
+    save(db, source, &docs, &docs_dir(&folder.path), contract_type)
+}
+
+/// The copy is made and, after an error, removed in the open folder. The path is only what the row says.
+fn save(db: &Database, source: &Path, docs: &OpenFolder, docs_dir: &Path, contract_type: String) -> AppResult<Document> {
     let id = uuid::Uuid::new_v4().to_string();
     let stored = stored_path(docs_dir, &id);
-    copy_into(source, &stored)?;
-    add(db, &id, source, &stored, contract_type).map_err(|error| undo(&stored, error))
+    let copy = copy_into(source, docs, &file_name(&id), &stored)?;
+    add(db, &id, source, &stored, copy, contract_type).map_err(|error| undo(docs, &file_name(&id), &stored, error))
 }
 
 /// Removes the copy that this upload made, and says so if that fails: no document leads to it.
-fn undo(copy: &Path, error: AppError) -> AppError {
-    match fs::remove_file(copy) {
-        Ok(()) => error,
-        Err(left) => AppError::Validation(format!("{error}. The copy of the contract could not be removed: {} ({left})", copy.display())),
-    }
+fn undo(docs: &OpenFolder, name: &str, stored: &Path, error: AppError) -> AppError {
+    let left = match docs.remove(name) {
+        Ok(Removed::Yes) => return error,
+        Ok(_) => "something else has taken its place".into(),
+        Err(left) => left.to_string(),
+    };
+    AppError::Validation(format!("{error}. The copy of the contract could not be removed: {} ({left})", stored.display()))
 }
 
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
-fn copy_into(source: &Path, dest: &Path) -> AppResult<()> {
+fn copy_into(source: &Path, docs: &OpenFolder, name: &str, stored: &Path) -> AppResult<File> {
     // Opening a pipe would wait for somebody who writes, and a device may never end.
     let not_a_file = || AppError::Validation("This is not a file that can be uploaded.".into());
     if !fs::metadata(source)?.is_file() {
@@ -77,22 +83,29 @@ fn copy_into(source: &Path, dest: &Path) -> AppResult<()> {
     if !from.metadata()?.is_file() {
         return Err(not_a_file());
     }
-    let mut to = private_file::create_new(dest)?;
+    let mut to = docs.create(name)?;
     if let Err(e) = io::copy(&mut from, &mut to).and_then(|_| to.sync_all()) {
         drop(to);
-        return Err(undo(dest, e.into()));
+        return Err(undo(docs, name, stored, e.into()));
     }
-    Ok(())
+    Ok(to)
 }
 
 /// Hash and size are those of the finished copy, because the original can change at any time.
-fn add(db: &Database, id: &str, source: &Path, stored: &Path, contract_type: String) -> AppResult<Document> {
+fn add(db: &Database, id: &str, source: &Path, stored: &Path, mut copy: File, contract_type: String) -> AppResult<Document> {
+    let mut content = Vec::new();
+    copy.rewind()?;
+    copy.read_to_end(&mut content)?;
+    // The row must lead to this very copy.
+    if !fs::metadata(stored).is_ok_and(|found| copy.metadata().is_ok_and(|made| is_same(&found, &made))) {
+        return Err(AppError::Validation("The data folder was moved while the app was open. Please open the app again".into()));
+    }
     let new = CreateDocument {
         filename: source.file_name().map_or("unknown.pdf".into(), |n| n.to_string_lossy().to_string()),
         original_path: source.to_string_lossy().to_string(),
         stored_path: stored.to_string_lossy().to_string(),
-        file_hash: compute_file_hash(stored)?,
-        file_size: get_file_size(stored)?,
+        file_hash: hash_of(&content),
+        file_size: content.len() as i64,
         contract_type,
     };
     let conn = db.conn.lock().expect("db lock poisoned");
@@ -138,9 +151,9 @@ impl Leftover {
     /// files that are still there. It can wait for a slow disk, so do not hold the database here.
     pub fn clean_up(self) -> Option<String> {
         // The paths can lead to another installation then.
-        let is_moved = matches!(self.folder.is_at_its_path(), Ok(false));
+        let is_moved = !matches!(self.folder.is_at_its_path(), Ok(true));
         let reports = self.reports.as_ref().map(|folder| match is_moved {
-            true => "The text files of its reports may still be in the data folder that was moved".into(),
+            true => "The text files of its reports may still be in the data folder that the app had open".into(),
             false => format!("The text files of its reports may still be in the folder {}", folder.display()),
         });
         let copies = self.copies.as_ref().filter(|_| !is_moved).map(|folder| format!("A copy of it may be in the folder {}", folder.display()));
@@ -156,15 +169,15 @@ impl Leftover {
         let removed = match own {
             Some(name) => folder.remove(DOCUMENTS, &name),
             None => match fs::symlink_metadata(&stored) {
-                Ok(_) if !matches!(folder.is_at_its_path(), Ok(false)) => return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it. If none does, you can delete it yourself.")),
+                Ok(_) if matches!(folder.is_at_its_path(), Ok(true)) => return Some(format!("Its file was kept: {stored}. It comes from an earlier version or another data folder of the app, and another document may use it.")),
                 found => found.map(|_| Removed::NotHere),
             },
         };
         match removed {
             Ok(Removed::Yes) => None,
-            // What is at that path now can belong to another installation, so give no advice to delete it.
-            _ if matches!(folder.is_at_its_path(), Ok(false)) => Some(format!("Its file may still be there, because the data folder was moved while the app was open. Please open the app again. The file was stored as {stored}")),
-            Ok(Removed::NotHere) => Some(format!("Its file was kept, because the app has no safe way to delete it on this system. You can delete it yourself: {stored}")),
+            // What is at that path now can belong to another installation.
+            _ if !matches!(folder.is_at_its_path(), Ok(true)) => Some(format!("Its file may still be there, but the data folder is not where it was when the app was opened. Please open the app again. The file was stored as {stored}")),
+            Ok(Removed::NotHere) => Some(format!("Its file was kept, because the app has no safe way to delete it on this system. It was stored as {stored}")),
             Ok(Removed::NotAPlainFile) => Some(format!("There is a link or a folder in place of its file or of the folder it was in, which was left alone: {stored}")),
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
                 Some(format!("Its file was not found: {stored}. It may still be somewhere else, for example on a disk that is not connected or in a folder that was moved."))
@@ -197,8 +210,12 @@ mod tests {
             source
         }
 
+        fn folder(&self) -> DataFolder {
+            DataFolder::open(self.dir.path()).unwrap()
+        }
+
         fn upload(&self, content: &str) -> AppResult<Document> {
-            upload(&self.db, &self.source(content), &self.docs, "lease".into())
+            upload(&self.db, &self.source(content), &self.folder(), "lease".into())
         }
 
         fn files(&self) -> Vec<String> {
@@ -233,12 +250,10 @@ mod tests {
     #[test]
     fn a_file_that_is_there_already_is_never_replaced() {
         let app = app();
-        fs::create_dir(&app.docs).unwrap();
+        let docs = app.folder().to_write(DOCUMENTS).unwrap();
         let taken = app.docs.join("taken.pdf");
         fs::write(&taken, "old").unwrap();
-        assert!(private_file::create_new(&taken).is_err());
-        assert_eq!(fs::read_to_string(&taken).unwrap(), "old");
-        assert!(copy_into(&app.source("new"), &taken).is_err());
+        assert!(copy_into(&app.source("new"), &docs, "taken.pdf", &taken).is_err());
         assert_eq!(fs::read_to_string(&taken).unwrap(), "old");
     }
 
@@ -249,7 +264,7 @@ mod tests {
         let app = app();
         let source = app.source("a contract");
         fs::set_permissions(&source, fs::Permissions::from_mode(0o644)).unwrap();
-        let doc = upload(&app.db, &source, &app.docs, "lease".into()).unwrap();
+        let doc = upload(&app.db, &source, &app.folder(), "lease".into()).unwrap();
         assert_eq!(fs::metadata(&doc.stored_path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
@@ -281,7 +296,7 @@ mod tests {
         let app = app();
         let source = app.source("a contract");
         let _lock = Locked::new(&source);
-        let doc = upload(&app.db, &source, &app.docs, "lease".into()).unwrap();
+        let doc = upload(&app.db, &source, &app.folder(), "lease".into()).unwrap();
         fs::remove_file(&doc.stored_path).expect("the copy is not locked");
     }
 
@@ -289,13 +304,13 @@ mod tests {
     fn the_hash_and_size_are_those_of_the_copy() {
         let app = app();
         let source = app.source("first");
-        fs::create_dir_all(&app.docs).unwrap();
+        let docs = app.folder().to_write(DOCUMENTS).unwrap();
         let stored = stored_path(&app.docs, "one");
-        copy_into(&source, &stored).unwrap();
+        let copy = copy_into(&source, &docs, "one.pdf", &stored).unwrap();
         fs::write(&source, "changed since").unwrap();
-        let doc = add(&app.db, "one", &source, &stored, "lease".into()).unwrap();
+        let doc = add(&app.db, "one", &source, &stored, copy, "lease".into()).unwrap();
         assert_eq!(text(&doc), "first");
-        assert_eq!(doc.file_hash, compute_file_hash(&stored).unwrap());
+        assert_eq!(doc.file_hash, hash_of(b"first"));
         assert_eq!(doc.file_size, 5);
     }
 
@@ -308,7 +323,7 @@ mod tests {
         // SAFETY: `name` ends in a zero byte and lives through the call, which only reads it.
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         for source in [pipe.as_path(), Path::new("/dev/zero")] {
-            let refused = upload(&app.db, source, &app.docs, "lease".into());
+            let refused = upload(&app.db, source, &app.folder(), "lease".into());
             assert!(matches!(refused, Err(AppError::Validation(_))), "{refused:?}");
         }
         assert!(app.files().is_empty());
@@ -318,8 +333,8 @@ mod tests {
     fn an_upload_that_fails_leaves_neither_a_file_nor_a_row() {
         let app = app();
         let kept = app.upload("kept").unwrap();
-        assert!(upload(&app.db, &app.dir.path().join("missing.pdf"), &app.docs, "lease".into()).is_err());
-        assert!(upload(&app.db, app.dir.path(), &app.docs, "lease".into()).is_err());
+        assert!(upload(&app.db, &app.dir.path().join("missing.pdf"), &app.folder(), "lease".into()).is_err());
+        assert!(upload(&app.db, app.dir.path(), &app.folder(), "lease".into()).is_err());
         for (breaks, mended) in [
             ("CREATE TRIGGER no BEFORE INSERT ON documents BEGIN SELECT RAISE(ABORT, 'no'); END;", "DROP TRIGGER no;"),
             // The row is saved but cannot be read back.
@@ -342,15 +357,16 @@ mod tests {
         let app = app();
         let doc = app.upload("a contract").unwrap();
         let stored = Path::new(&doc.stored_path);
+        let docs = app.folder().to_write(DOCUMENTS).unwrap();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
-        let error = undo(stored, AppError::Validation("no".into())).to_string();
+        let error = undo(&docs, &file_name(&doc.id), stored, AppError::Validation("no".into())).to_string();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(error.contains(&doc.stored_path), "{error}");
     }
 
     impl App {
         fn delete(&self, conn: &Connection, id: &str) -> AppResult<Option<String>> {
-            Ok(forget(conn, id, &DataFolder::open(self.dir.path())?)?.clean_up())
+            Ok(forget(conn, id, &self.folder())?.clean_up())
         }
     }
 
@@ -440,11 +456,12 @@ mod tests {
         fs::create_dir(&first).unwrap();
         symlink(&first, &link).unwrap();
         let db = crate::only_one::open(&link).unwrap();
-        let docs = [0, 1].map(|_| upload(&db, &source, &docs_dir(&link), "lease".into()).unwrap());
+        let docs = [0, 1].map(|_| upload(&db, &source, db.folder(), "lease".into()).unwrap());
         fs::create_dir_all(docs_dir(&copy)).unwrap();
         for doc in &docs {
             fs::copy(&doc.stored_path, stored_path(&docs_dir(&copy), &doc.id)).unwrap();
         }
+        let write = db.folder().to_write(DOCUMENTS).unwrap();
         let delete = |doc: &Document| forget(&db.conn.lock().unwrap(), &doc.id, db.folder()).unwrap();
         // Before the row is deleted, and between the row and the file.
         let early = delete(&docs[0]);
@@ -452,7 +469,15 @@ mod tests {
         symlink(&copy, &link).unwrap();
         assert_eq!([early.clean_up(), delete(&docs[1]).clean_up()], [None, None]);
         assert!(!db.folder().is_at_its_path().unwrap());
-        // No advice to delete what is at such a path now.
+        // An upload that had begun, and a new one, leave nothing in either folder.
+        let before = [&first, &copy].map(|folder| fs::read_dir(docs_dir(folder)).unwrap().count());
+        let begun = save(&db, &source, &write, &docs_dir(&link), "lease".into());
+        for refused in [begun, upload(&db, &source, db.folder(), "lease".into())] {
+            assert!(refused.unwrap_err().to_string().contains("was moved"));
+        }
+        assert_eq!([&first, &copy].map(|folder| fs::read_dir(docs_dir(folder)).unwrap().count()), before);
+        assert!(documents::list_all(&db.conn.lock().unwrap()).unwrap().is_empty());
+        // No path is said as if it were the file of this document.
         fs::write(docs_dir(&copy).join("old.pdf"), "a contract").unwrap();
         let old = old_row(&db.conn.lock().unwrap(), &docs_dir(&link).join("old.pdf"));
         crate::db::reports::insert(&db.conn.lock().unwrap(), &old.id, "full_analysis", "It quotes the contract.", "text").unwrap();
@@ -460,6 +485,14 @@ mod tests {
         assert!(note.contains("may still be there") && !note.contains("yourself"), "{note}");
         assert!(note.contains("text files of its reports") && !note.contains("in the folder"), "{note}");
         assert!(docs_dir(&copy).join("old.pdf").exists());
+        // The same when the path leads nowhere, and the old file is somewhere else.
+        let elsewhere = dir.path().join("elsewhere.pdf");
+        fs::write(&elsewhere, "a contract").unwrap();
+        fs::remove_file(&link).unwrap();
+        let old = old_row(&db.conn.lock().unwrap(), &elsewhere);
+        let note = delete(&old).clean_up().unwrap();
+        assert!(note.contains("may still be there") && !note.contains("A copy of it"), "{note}");
+        assert!(elsewhere.exists());
         for doc in &docs {
             assert!(!stored_path(&docs_dir(&first), &doc.id).exists());
             assert_eq!(fs::read_to_string(stored_path(&docs_dir(&copy), &doc.id)).unwrap(), "a contract");
@@ -500,7 +533,7 @@ mod tests {
         let app = app();
         let path = app.dir.path().join("app.db");
         let db = Database::new(&path).unwrap();
-        let doc = upload(&db, &app.source("a contract"), &app.docs, "lease".into()).unwrap();
+        let doc = upload(&db, &app.source("a contract"), &app.folder(), "lease".into()).unwrap();
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         std::thread::scope(|scope| {

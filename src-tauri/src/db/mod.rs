@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use crate::data_folder::DataFolder;
 use crate::error::AppResult;
-use crate::only_one::{InUse, DATABASE};
+use crate::only_one::{moved, InUse, DATABASE};
 
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -36,14 +36,6 @@ impl Database {
         &self.in_use.as_ref().expect("only a test has a database without its folder").folder
     }
 
-    /// Whether the open database is the one in that folder. SQLite has followed all links when it
-    /// opened the file, and knows its real path.
-    pub fn is_in_its_folder(&self) -> AppResult<bool> {
-        let conn = self.conn.lock().expect("db lock poisoned");
-        let file = std::fs::metadata(conn.path().unwrap_or_default())?;
-        Ok(self.folder().holds(DATABASE, &file)?)
-    }
-
     #[cfg(test)]
     pub fn new(path: &Path) -> AppResult<Self> {
         Self::start(path, None)
@@ -51,6 +43,14 @@ impl Database {
 
     fn start(path: &Path, in_use: Option<InUse>) -> AppResult<Self> {
         let conn = Connection::open(path)?;
+        // Before anything is written: the database must be the one in the folder that is locked.
+        // SQLite has followed all links when it opened the file, and knows its real path.
+        if let Some(in_use) = &in_use {
+            let file = std::fs::metadata(conn.path().unwrap_or_default())?;
+            if !in_use.folder.holds(DATABASE, &file)? {
+                return Err(moved());
+            }
+        }
         conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
         let db = Self {
             conn: Mutex::new(conn),

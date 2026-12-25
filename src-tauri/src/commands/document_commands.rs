@@ -5,7 +5,7 @@ use crate::db::Database;
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 
 #[tauri::command]
 pub async fn upload_document(
@@ -13,11 +13,7 @@ pub async fn upload_document(
     file_path: String,
     contract_type: String,
 ) -> AppResult<Document> {
-    let folder = db.folder();
-    if !folder.is_at_its_path()? {
-        return Err(AppError::Validation("The data folder was moved while the app was open. Please open the app again.".into()));
-    }
-    store::upload(&db, Path::new(&file_path), &store::docs_dir(&folder.path), contract_type)
+    store::upload(&db, Path::new(&file_path), db.folder(), contract_type)
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
