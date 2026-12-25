@@ -10,3 +10,13 @@ target/
 
 # Internal portfolio/disposition notes
 docs/PORTFOLIO-DISPOSITION.md
+
+# Keys and signing files never belong in Git
+.env.*
+!.env.example
+*.pem
+*.p12
+*.p8
+*.key
+id_ed25519
+*.mobileprovision
