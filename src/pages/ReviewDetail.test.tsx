@@ -55,6 +55,46 @@ const goToSecond = async () => {
   await screen.findByRole("heading", { name: "two.pdf" });
 };
 
+const inQuestion = (name: string) =>
+  within(screen.getByRole("alertdialog")).getByRole("button", { name });
+
+it("asks before a document is deleted, and Keep deletes nothing", async () => {
+  invoke.mockClear();
+  let fail = (_: Error) => {};
+  open({ delete_document: new Promise((_, reject) => (fail = reject)) });
+  const button = await screen.findByRole("button", { name: "Delete" });
+  const deletes = () =>
+    invoke.mock.calls.filter(([command]) => command === "delete_document");
+  fireEvent.click(button);
+  const question = screen.getByRole("alertdialog", {
+    name: "Delete “one.pdf”?",
+  });
+  expect(question).toHaveTextContent("everything read from it, its reports");
+  expect(question).toHaveTextContent("unless another document needs it");
+  expect(inQuestion("Keep")).toHaveFocus();
+  fireEvent.click(inQuestion("Keep"));
+  expect(question).not.toBeInTheDocument();
+  expect(button).toHaveFocus();
+  expect(deletes()).toHaveLength(0);
+  // A delete that fails leaves the page and the keyboard where they were.
+  fireEvent.click(button);
+  fireEvent.click(inQuestion("Delete"));
+  fail(new Error("busy"));
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith("Delete failed: busy"),
+  );
+  expect(deletes()).toEqual([["delete_document", { documentId: "one" }]]);
+  expect(button).toHaveFocus();
+  expect(button).toHaveAttribute("aria-disabled", "false");
+});
+
+it("closes the question when the page moves on to another document", async () => {
+  open({});
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await goToSecond();
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
 it("says when a deleted document's file was not found", async () => {
   invoke.mockImplementation(async (command: string) => {
     if (command === "get_document")
@@ -79,11 +119,11 @@ it("says when a deleted document's file was not found", async () => {
     </MemoryRouter>,
   );
   const button = await screen.findByRole("button", { name: "Delete" });
-  act(() => {
-    button.click();
-    button.click();
-  });
-  expect(button).toBeDisabled();
+  fireEvent.click(button);
+  fireEvent.click(inQuestion("Delete"));
+  expect(button).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(button);
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   await screen.findByText("Home");
   const deletes = invoke.mock.calls.filter(([c]) => c === "delete_document");
   expect(deletes).toHaveLength(1);

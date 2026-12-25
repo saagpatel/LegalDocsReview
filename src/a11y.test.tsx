@@ -117,6 +117,7 @@ const SCREENS: [
   ["Document, error", "/documents/d1", "It broke", undefined, { get_document: failed }],
   ["Document, analyzed", "/documents/d1", /^Read pages 1-2 of 3/, undefined, analyzed],
   ["Document, clause open", "/documents/d1", /From an earlier/, () => press(/^Rent/), analyzed],
+  ["Document, asked to delete", "/documents/d1", /^Delete “/, () => press("Delete")],
   ["Document, contract beside a clause", "/documents/d1", "Quote for: Rent", () => press(/^Rent.*In the contract/), analyzed],
   ["Comparison", "/compare", "Document Comparison"],
   ["Comparison, busy", "/compare", /^Comparing the/, compare, { compare_documents: never }],

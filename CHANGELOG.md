@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Deleting a document asks first and says what goes with it
+
 ### Fixed
 
 - Deleting one of two older documents that share a PDF keeps the file for the other one. Comparisons that name a deleted document go with it, and the app says when a stored file was not found or is still there
