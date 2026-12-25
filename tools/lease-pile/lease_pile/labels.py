@@ -19,12 +19,13 @@ DUTY = ("must", "must not", "may", "states")
 NO_DEMAND = "no demand"
 """What a sentence says that only defines or repeats something. It is labelled, and not counted."""
 MOST_ODD = 10
-ENDS = re.compile(r"(?<=[\w)\"”’'%\]][.?!])\s+(?=[A-Z0-9(\"“‘\[])|(?<=;)\s+|(?<=:)\s+(?=[(\"“])|\n+")
+ENDS = re.compile(r"(?<=[\w)\"”’'%\]][.?!])\s+(?=[A-Z0-9(\"“‘\[])|(?<=[.?!][\"”’')\]])\s+(?=[A-Z0-9(\"“‘\[])|(?<=;)\s+|(?<=:)\s+(?=[(\"“])|\n+")
 ABBREVIATION = re.compile(r"\b(Nos?|Mr|Mrs|Ms|Dr|St|Secs?|Arts?|vs|approx|sq|ft)\.$")
 """Words that a full stop follows and that never end a sentence. Cutting once too often is the safe side: a label may
 quote no more than one sentence, so two that were taken for one could hide a demand."""
 FEW_WORDS = 3
-DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|is required|is entitled)\b", re.IGNORECASE)
+DUTY_WORDS = re.compile(r"\b(shall|must|may|will|agrees?|(is|are) (required|entitled|obligated|obliged|prohibited|forbidden|permitted|allowed))\b", re.IGNORECASE)
+LONGEST_TITLE = 6
 
 
 @dataclass(frozen=True)
@@ -70,9 +71,15 @@ class _Clause:
 
 
 def sentences(clause: str, heading: str = "") -> list[tuple[int, int]]:
-    """The start and end of each sentence, without the number and heading of the clause and without single words."""
+    """The start and end of each sentence, without the number and title of the clause and without single words.
+
+    The first words of a clause without a title are taken for one by the splitter. They are only left out here when
+    they are few, name no duty, and something follows them.
+    """
+    if len(heading.split()) > LONGEST_TITLE or DUTY_WORDS.search(heading):
+        heading = ""
     title = re.match(rf"(?:(?:article|section)\s+)?[\divxl.]+[.:)]*\s*[-–—]?\s*(?:{re.escape(heading)}(?!\w)[.:]?)?", clause, re.IGNORECASE) if heading else None
-    first = title.end() if title else 0
+    first = title.end() if title and clause[title.end() :].strip() else 0
     cuts = [m for m in ENDS.finditer(clause, first) if not ABBREVIATION.search(clause[: m.start()])]
     spans = zip([first, *(m.end() for m in cuts)], [*(m.start() for m in cuts), len(clause)], strict=True)
     return [(a + len(clause[a:b]) - len(clause[a:b].lstrip()), b) for a, b in spans if len(clause[a:b].split()) > 1]
@@ -158,17 +165,17 @@ def read(lines: list[str], pile: Pile) -> Labels:
 
 def _leave_open(out: Labels, clauses: dict[tuple[str, str], _Clause]) -> None:
     """Lists what no label quotes, down to a rest of a few words, and sentences that seem to hold more than was named."""
-    quotes: dict[tuple[int, str], list[str]] = defaultdict(list)
+    quotes: dict[tuple[int, str], list[tuple[str, bool]]] = defaultdict(list)
     for demand in out.demands:
-        quotes[demand.lease, demand.clause].append(demand.quote)
+        quotes[demand.lease, demand.clause].append((demand.quote, demand.what != NO_DEMAND))
     for (url, number), clause in clauses.items():
         quoted = [False] * len(clause.text)
         labels: list[tuple[int, int]] = []
-        for quote in quotes[clause.lease, number]:
+        for quote, demands in quotes[clause.lease, number]:
             # The same sentence can stand in a clause twice. One label is enough for both.
             for found in re.finditer(re.escape(quote), clause.text):
                 quoted[found.start() : found.end()] = [True] * len(quote)
-                labels.append(found.span())
+                labels += [found.span()] if demands else []
         left, many = [], []
         for a, b in sentences(clause.text, clause.heading):
             bare = "".join("\0" if quoted[at] else clause.text[at] for at in range(a, b))

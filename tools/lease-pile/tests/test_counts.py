@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 from lease_pile import __main__ as tool
+from lease_pile.clean import paragraphs
 from lease_pile.count import Group, contradictions, count, rarity, told_apart
 from lease_pile.labels import Demand, Labels, read, sentences
+from lease_pile.split import split
 from lease_pile.store import Pile
 from tests import odd_labels
 
@@ -105,6 +107,18 @@ class Reading(unittest.TestCase):
             first = text[: text.index("." if "; and" not in text else ";") + 1]
             self.assertEqual(len(read([json.dumps(label(1, 1, first))], made).open[0]["open"]), 2 if "goldfish" in text else 1, text)
 
+    def test_a_lease_without_titles_loses_no_first_sentence(self) -> None:
+        fish = ["Tenant shall feed the goldfish.", "The goldfish is fed by Tenant every single morning.", "Tenant shall feed the goldfish every morning."]
+        page = "<p>LEASE</p>" + "".join(f"<p>{n}. {one} {RENT}</p>" for n, one in enumerate(fish, 1)) + "<p>4. No pets.</p><p>5. Base Rent. He said \"pay.\" Tenant is obligated to pay.</p>"
+        made = pile()
+        made.db.execute("DELETE FROM clauses")
+        for clause in split(paragraphs(page)).clauses:
+            made.db.execute("INSERT INTO clauses (lease, number, heading, article, start, text) VALUES (1, ?, ?, '', 0, ?)", (clause.number, clause.heading, clause.text))
+        found = [row["open"] for row in read([], made).open]
+        self.assertEqual(found, [*([one, RENT] for one in fish), ["No pets."], ['He said "pay."', "Tenant is obligated to pay."]])
+        silent = read(lines([label(1, 5, "Tenant is obligated to pay.", "no demand", who="nobody", duty="states")]), made)
+        self.assertEqual(silent.look[0]["sentences"], ["Tenant is obligated to pay."], "nobody has to believe that this is no demand")
+
     def test_the_rest_of_a_sentence_stays_open(self) -> None:
         made = pile()
         long = "Tenant shall pay the rent for the whole year in advance and shall play the piano each noon."
@@ -163,11 +177,11 @@ class Counting(unittest.TestCase):
     def test_the_odd_piles(self) -> None:
         for seed in range(60):
             one = odd_labels.MadeUp(seed)
-            self.assertEqual((odd_labels.slips(one), odd_labels.final(one)), ([], "final and right"), seed)
+            self.assertEqual((odd_labels.slips(one), odd_labels.settled(one)), ([], "no open questions, right"), seed)
 
 
 class Command(unittest.TestCase):
-    def test_from_nothing_to_final_counts(self) -> None:
+    def test_from_nothing_to_no_open_questions(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             (folder / "labels.jsonl").write_bytes(b"\xff")
@@ -185,12 +199,12 @@ class Command(unittest.TestCase):
                     self.assertEqual(tool.tally(folder)[2], done, rows[-1:])
                 self.assertEqual(len((folder / "to-label.jsonl").read_text().splitlines()), to_label)
                 self.assertEqual(len((folder / "to-compare.jsonl").read_text().splitlines()), to_compare)
-                self.assertEqual(json.loads((folder / "rarity.json").read_text())["complete"], done)
-                self.assertIn("Nothing is left" if done else "not final", said.getvalue())
+                self.assertEqual(json.loads((folder / "rarity.json").read_text())["open questions"], not done)
+                self.assertIn("No open questions" if done else "can still change", said.getvalue())
             self.assertIn("nothing can be rare", said.getvalue())
             self.assertIn("2 sentences were labelled as no demand", said.getvalue())
             (folder / "labels.jsonl").write_bytes(b"\xff")
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError), contextlib.redirect_stdout(io.StringIO()):
                 tool.tally(folder)
             self.assertFalse((folder / "rarity.json").exists(), "counts of an earlier run would pass for this one")
 

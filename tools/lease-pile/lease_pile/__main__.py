@@ -10,7 +10,7 @@ from typing import Any
 
 from . import labels as reading
 from .clean import decode
-from .count import Group, contradictions, count
+from .count import NEIGHBORS, Group, contradictions, count
 from .store import Pile, made_up
 
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -33,18 +33,18 @@ def listed(folder: Path) -> list[tuple[Path, str]]:
     return pages
 
 
-def opened(folder: Path) -> Pile:
-    """The pile, with what a person has decided in decisions.tsv."""
-    pile = Pile(folder / "pile.sqlite")
+def decide(folder: Path, pile: Pile) -> None:
+    """Does what a person has decided in decisions.tsv, and says how much of the pile was decided by hand."""
     if (decisions := folder / "decisions.tsv").exists():
-        pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines())
-    return pile
+        for undone in pile.decide(decisions.read_text(encoding="utf-8-sig").splitlines()):
+            print(f"decisions.tsv: {undone}")
+    print(", ".join(f"{number} {how}" for how, number in pile.by_hand().items()))
 
 
 def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
     """0: enough clean leases. 1: go on with more candidates. 3: stop, too few of the first ones are any good."""
     pages = listed(folder)
-    pile = opened(folder)
+    pile = Pile(folder / "pile.sqlite")
     missing = 0
     for path, url in pages:
         if pile.failed(want, most):
@@ -59,6 +59,7 @@ def store(folder: Path, want: int = WANT, most: int = MOST) -> int:
             continue
         status, reason = pile.add(url, decode(body))
         print(f"{status:9} {url}  {reason}".rstrip())
+    decide(folder, pile)
     kept, doubtful, refused = (pile.count(status) for status in ("kept", "doubtful", "refused"))
     print(f"\nOf {kept + doubtful + refused} candidates, {kept} are clean leases. {doubtful} are set apart, because something does not add up.")
     for reason, number in pile.reasons():
@@ -80,13 +81,14 @@ def _lines(rows: list[dict[str, Any]]) -> str:
 
 
 def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
-    """Reads the labels, counts, and writes what is known and what is still to do. True when nothing is left to do."""
+    """Reads the labels, counts, and writes what is known and what is still to do. True when no question is open."""
     if not (folder / "pile.sqlite").exists():
         raise ValueError(f"there is no pile in {folder}. Store some leases first")
     for name in ("rarity.json", "to-label.jsonl", "to-compare.jsonl", "to-check.jsonl"):
         # An old file would pass for the one of this run if this run fails.
         (folder / name).unlink(missing_ok=True)
-    pile = opened(folder)
+    pile = Pile(folder / "pile.sqlite")
+    decide(folder, pile)
     typed = folder / "labels.jsonl"
     # Not splitlines(): a lease can hold signs that Python takes for the end of a line.
     found = reading.read(typed.read_text(encoding="utf-8").split("\n") if typed.exists() else [], pile)
@@ -102,13 +104,13 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
         _lines([{"one": a, "one says": quotes[a], "other": b, "other says": quotes[b]} for a, b in sorted(pairs)]), encoding="utf-8"
     )
     rows = [
-        {"mark": group.mark, "leases": len(group.leases), "checked": not group.compare, "keys": group.keys, "text": group.demands[0].quote[:400]}
+        {"mark": group.mark, "leases": len(group.leases), "twin": "not all compared" if group.compare else "none found among its nearest", "keys": group.keys, "text": group.demands[0].quote[:400]}
         for group in groups
     ]
-    result = {"leases": total, "complete": done, "demands": rows}
+    result = {"leases": total, "set apart": pile.count("doubtful"), "open questions": not done, **pile.by_hand(), "demands": rows}
     (folder / "rarity.json").write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     marks = Counter(group.mark for group in groups)
-    print(f"{total} leases, {len(groups)} demands: {marks['common']} common, {marks['rare']} rare, {marks['single']} single")
+    print(f"{total} leases count, {pile.count('doubtful')} are set apart. {len(groups)} demands: {marks['common']} common, {marks['rare']} rare, {marks['single']} single")
     for at, reason in found.refused:
         print(f"refused   line {at} of labels.jsonl: {reason}")
     for a, b in against:
@@ -123,7 +125,11 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
         print(f"{len(found.open)} clauses have words that no label quotes: see to-label.jsonl")
     if pairs:
         print(f"{len(pairs)} pairs of demands are still to be compared: see to-compare.jsonl")
-    print("Nothing is left to do that this program can see. One demand in quite different words can still count as two." if done else "These counts are not final.")
+    if not done:
+        print("There are open questions, so these counts can still change.")
+    else:
+        print("No open questions" + (", but look at the hints in to-check.jsonl." if found.look else "."))
+    print(f"Single means: no twin found among its {NEIGHBORS} nearest. In quite different words a twin stays unseen.")
     return found, groups, done
 
 
