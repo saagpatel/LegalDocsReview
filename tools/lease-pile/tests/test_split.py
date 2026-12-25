@@ -210,6 +210,15 @@ class NothingGoesMissing(unittest.TestCase):
             self.assertIn(f"a number is missing between {gap}", got.doubts)
         self.assertEqual(splitting.split(sections([(1, 1), (1, 2), (2, 1), (3, 1)])).doubts, [])
 
+    def test_a_number_that_cannot_be_read_leaves_a_doubt(self) -> None:
+        for lines, words in (
+            ([*body(range(1, 9)), f"9.Miscellaneous. {LONG}"], "9.Miscellaneous"), ([*body(range(1, 8)), f"7A. Storage. {LONG}", *body(range(8, 23))], "7A. Storage"),
+            ([*sections([(3, 1), (3, 2), (3, 3)]), f"3.4Repairs. {LONG}", *sections([(4, 1)])], "3.4Repairs"),
+        ):  # fmt: skip
+            lines = [f"1. {topic(1)}. {LONG}", f"2. {topic(2)}. {LONG}", *lines] if words[0] == "3" else lines
+            self.assertIn(words, "; ".join(splitting.split(lines).doubts))
+        self.assertEqual(splitting.split([*body(range(1, 9)), SIGNED, "9A. Hall. No carts."]).doubts, [], "behind the end of the lease it means nothing")
+
     def test_signatures_between_the_clauses_leave_a_doubt(self) -> None:
         for signed in ([SIGNED], ["LANDLORD", "ACME LLC", "By: ____"]):
             got = splitting.split([*body(range(1, 10)), *signed, "By: ____", "RIDER TO LEASE", *body(range(10, 13))])
