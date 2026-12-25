@@ -19,7 +19,7 @@ use super::report_files::{self, ReportFiles};
 use super::{hash_and_size, hash_of};
 use crate::data_folder::{DataFolder, OpenFolder};
 use crate::db::documents::{self, CreateDocument, Document};
-use crate::db::Database;
+use crate::db::{is_in_place, Database};
 use crate::error::{AppError, AppResult};
 
 const DOCUMENTS: &str = "documents";
@@ -35,7 +35,7 @@ fn stored_path(folder: &DataFolder, id: &str) -> PathBuf {
 }
 
 /// Whether an upload can have given this id. One in any other form could lead out of the folder.
-fn is_uploaded(id: &str) -> bool {
+pub(super) fn is_uploaded(id: &str) -> bool {
     Uuid::parse_str(id).is_ok_and(|uuid| {
         uuid.to_string() == id && uuid.get_version() == Some(Version::Random) && uuid.get_variant() == Variant::RFC4122
     })
@@ -195,6 +195,10 @@ pub fn forget(conn: &Connection, id: &str, folder: &DataFolder) -> AppResult<Lef
     let folder = folder.try_clone()?;
     // Nobody else writes from here on, so no report can come in between unnoticed.
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // Not before that, because the wait for the database can take seconds.
+    if !is_in_place(&folder, conn)? {
+        return Err(AppError::Validation("The data folder was moved or changed while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
+    }
     let stored = documents::get_by_id(&tx, id)?.stored_path;
     let reports = report_files::of_document(&tx, id)?;
     documents::delete(&tx, id)?;
@@ -247,7 +251,7 @@ mod tests {
     fn app() -> App {
         let dir = tempfile::tempdir().unwrap();
         let docs = dir.path().join("documents");
-        App { docs, db: Database::in_memory().unwrap(), dir }
+        App { docs, db: Database::new(&dir.path().join("legal_docs_review.db")).unwrap(), dir }
     }
 
     impl App {
@@ -702,13 +706,16 @@ mod tests {
             if moves_early {
                 move_it();
             }
-            let leftover = forget(&db.conn.lock().unwrap(), &doc.id, db.folder()).unwrap();
+            let forgotten = forget(&db.conn.lock().unwrap(), &doc.id, db.folder());
             if !moves_early {
                 move_it();
             }
-            assert_eq!(leftover.clean_up(), None);
             let (own, other) = if by_link { (&first, &copy) } else { (&away, &first) };
-            assert_eq!((pdfs(own), pdfs(other)), (0, 1));
+            assert_eq!(forgotten.is_err(), moves_early);
+            if let Ok(leftover) = forgotten {
+                assert_eq!(leftover.clean_up(), None);
+            }
+            assert_eq!((pdfs(own), pdfs(other)), (usize::from(moves_early), 1));
         }
     }
 
@@ -831,13 +838,11 @@ mod tests {
     #[test]
     fn a_report_that_comes_in_at_the_last_moment_goes_too() {
         let app = app();
-        let path = app.dir.path().join("app.db");
-        let db = Database::new(&path).unwrap();
-        let doc = upload(&db, &app.source("a contract"), &app.folder(), "lease".into()).unwrap();
-        let other = Connection::open(&path).unwrap();
+        let doc = app.upload("a contract").unwrap();
+        let other = Connection::open(app.dir.path().join("legal_docs_review.db")).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         std::thread::scope(|scope| {
-            let deleted = scope.spawn(|| app.delete(&db.conn.lock().unwrap(), &doc.id).unwrap());
+            let deleted = scope.spawn(|| app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap());
             std::thread::sleep(std::time::Duration::from_millis(300));
             let report = crate::db::reports::insert(&other, &doc.id, "full_analysis", "It quotes the contract.", "text").unwrap();
             let file = app.dir.path().join("reports").join(format!("report_{}.txt", report.id));
