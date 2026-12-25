@@ -144,8 +144,12 @@ fn mark(c: char) -> char {
 /// A field to sign may follow: "I agree ☐ Initials: ____".
 fn marks_are_behind(line: &str, marks: &[(usize, usize)]) -> bool {
     let begins = marks.iter().any(|(from, _)| starts_an_item(&line[..*from]));
-    let is_field = |word: &str| ["initial", "date", "sign", "name"].iter().any(|field| word.to_lowercase().starts_with(field));
-    let ends = marks.iter().any(|(_, to)| line[*to..].split(|c: char| !c.is_alphanumeric()).find(|word| !word.is_empty()).is_none_or(is_field));
+    let is_field = |rest: &str| {
+        let mut words = rest.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
+        let known = |word: &str| ["initial", "date", "sign", "name"].iter().any(|field| word.to_lowercase().starts_with(field));
+        words.next().is_none_or(known) && (words.next().is_none() || rest.contains([':', '_']))
+    };
+    let ends = marks.iter().max().is_some_and(|(_, to)| is_field(&line[*to..]));
     ends && !begins
 }
 
@@ -669,7 +673,7 @@ fn cuts(text: &[char], at: usize) -> bool {
         || (digit(a) && b == ' ' && (fraction(at + 1) || (text[at..].starts_with(&[' ', 'a', 'n', 'd', ' ']) && fraction(at + 5))))
         || (digit(before) && a == ' ' && fraction(at))
         || parts_at_a_slash(text, at)
-        || ((word(a) || a == ')') && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
+        || ((word(a) || a == ')') && b == ' ' && (next_word(at + 1) == "percent" || (next_word(at + 1) == "per" && next_word((at + 5).min(text.len())) == "cent")))
         || (digit(a) && b == ',' && after == ' ' && group(at + 2))
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
         || (word(a) && b == ' ' && scale(at + 1))
@@ -1231,7 +1235,6 @@ mod tests {
         }
     }
 
-    /// Contracts are full of brackets that go on in the next line, and models give odd quotes.
     #[test]
     fn no_bracket_makes_the_check_fail() {
         let open = "The Landlord (\"Owner\" and\nthe Tenant) agree to this [draft\nlease].";
@@ -1266,7 +1269,6 @@ mod tests {
                      "Ask Mr. [ ] and\nThe Landlord pays for all repairs"] {
             assert_eq!(found(&[text], REPAIRS).len(), 1, "{text}");
         }
-        // The next line may begin with "No", or with a number behind its dash.
         for (text, quote) in [
             ("\u{25CF} pay the rent on time\n\u{25CF} No pets are allowed here", "pay the rent on time"),
             ("\u{2610} Smoking is allowed outside\n\u{2610} No pets are allowed", "\u{2610} Smoking is allowed outside"),
@@ -1274,22 +1276,23 @@ mod tests {
             ("- a late fee of $50\n- 30 days notice before any change", "a late fee of $50"),
             ("- a late fee of $50\n- 30 days notice before any change", "30 days notice before any change"),
             ("The lease ends in 2031 \u{2014} 30 days notice is needed", "The lease ends in 2031"),
+            ("I agree to pay for repairs \u{2612} Initials: ab", "I agree to pay for repairs \u{2612}"),
+            ("Rent starts on: \u{2612} Date of signing \u{2610} The first day", "\u{2612} Date of signing"),
+            ("Attached: \u{2612} Other guests may stay \u{2610} Named guests", "\u{2612} Other guests may stay"),
         ] {
             assert_eq!(found(&[text], quote).len(), 1, "{quote:?} of {text:?}");
         }
-        // One alone in its line, also as an emoji.
         assert!(other_mark(&["\u{2610}\u{FE0F}\nThe Landlord pays for all repairs"], REPAIRS).is_some());
-        // The mark of the next option in the same line is none for the words before it.
         for (text, quote) in [
             ("\u{2610} The Landlord pays for all repairs \u{2612} The Tenant pays for all repairs", "\u{2610} The Landlord pays for all repairs \u{2612}"),
             ("The Landlord pays for all repairs. \u{2610} Pets are allowed in the garden.", "The Landlord pays for all repairs. \u{2610}"),
             ("Fee: [ ] $500 a month [x] $900 a month", "$500 a month"),
+            ("Rent starts on: \u{2612} Date of signing \u{2610} The first day: a Monday", "The first day: a Monday"),
+            ("Attached: [x] Named guests may stay [ ] Other guests may stay", "Other guests may stay"),
         ] {
             assert!(other_mark(&[text], quote).is_some(), "{quote:?} of {text:?}");
         }
-        assert_eq!(found(&["I agree to pay for repairs \u{2612} Initials: ab"], "I agree to pay for repairs \u{2612}").len(), 1);
         assert!(other_mark(&["Repairs are paid as marked.\n\u{2610}", " ", "The Landlord pays for all repairs"], REPAIRS).is_some());
-        // One that is alone at the end of a page, above its footer.
         let pages = ["Repairs are paid as marked here.\n\u{2610}\nLease 1", "The Landlord pays for all repairs\nLease 2", "Pets are allowed in the garden.\nLease 3"];
         assert!(other_mark(&pages, REPAIRS).is_some());
         assert_eq!(found(&pages, "Pets are allowed in the garden").len(), 1);
@@ -1304,9 +1307,7 @@ mod tests {
         // Points of a list that go on to (y). With an empty round bracket beside it "(x)" is one.
         assert_eq!(found(&["(x) The Landlord pays for all repairs\n(y) The Tenant pays the rent"], REPAIRS).len(), 1);
         assert!(other_mark(&["(x) The Landlord pays for all repairs\n( ) The Tenant pays for (y) all repairs"], REPAIRS).is_some());
-        // Two blanks before numbers.
         assert_eq!(found(&["It ends after [ ] 12 or [ ] 24 months of quiet living"], "24 months of quiet living").len(), 1);
-        // A line that begins with a mark has all of them in front.
         let front = "\u{2610} The Landlord pays \u{2610} The Tenant pays everything else \u{2610}";
         assert!(other_mark(&[front], "The Tenant pays everything else").is_some());
         assert_eq!(found(&[front], "\u{2610} The Tenant pays everything else").len(), 1);
