@@ -66,8 +66,8 @@ function Templates() {
     async (id: string) => {
       deleting.current = true;
       try {
-        await deleteTemplate(id);
-        toast.success("Template deleted");
+        const note = await deleteTemplate(id);
+        toast.success(note ? `Template deleted. ${note}` : "Template deleted");
         await refresh();
       } catch (err) {
         toast.error(

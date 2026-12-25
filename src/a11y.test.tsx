@@ -7,6 +7,7 @@ import {
   within,
 } from "@testing-library/react";
 import axe from "axe-core";
+import toast from "react-hot-toast";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
@@ -384,4 +385,14 @@ it("opens the uploaded document when its text is read", async () => {
   show("/upload", { upload_document: doc });
   await uploadFile();
   expect(await screen.findByText("Extracted Text")).toBeInTheDocument();
+});
+
+it("says when the text of a deleted template stays for now", async () => {
+  const note = "Its text may still be there.";
+  show("/templates", { delete_template: note });
+  await press(/^Delete template Standard/);
+  await press("Delete");
+  await vi.waitFor(() =>
+    expect(toast.success).toHaveBeenLastCalledWith(`Template deleted. ${note}`),
+  );
 });

@@ -18,7 +18,7 @@ use uuid::{Uuid, Variant, Version};
 use super::{hash_and_size, hash_of};
 use crate::data_folder::{DataFolder, OpenFolder};
 use crate::db::documents::{self, CreateDocument, Document};
-use crate::db::Database;
+use crate::db::{empty_log, Database};
 use crate::error::{AppError, AppResult};
 
 const DOCUMENTS: &str = "documents";
@@ -46,6 +46,7 @@ pub struct StoredPdf {
     folder: Option<DataFolder>,
     stored: PathBuf,
     hash: String,
+    size: i64,
 }
 
 const GONE: &str = "The PDF of this document is gone. Please upload the contract again";
@@ -57,6 +58,7 @@ pub fn pdf_of(db: &Database, doc: &Document) -> AppResult<StoredPdf> {
         folder: db.folder_if_any().map(|folder| folder.try_clone()).transpose()?,
         stored: PathBuf::from(&doc.stored_path),
         hash: doc.file_hash.clone(),
+        size: doc.file_size,
     })
 }
 
@@ -64,7 +66,7 @@ impl StoredPdf {
     /// A PDF as it is there now.
     #[cfg(test)]
     pub fn at(path: &Path) -> Self {
-        Self { name: None, folder: None, stored: path.into(), hash: super::compute_file_hash(path).unwrap() }
+        Self { name: None, folder: None, stored: path.into(), hash: super::compute_file_hash(path).unwrap(), size: fs::metadata(path).unwrap().len() as i64 }
     }
 
     /// The content of the PDF that was uploaded, and of no other. The app's own file for the document in
@@ -76,7 +78,7 @@ impl StoredPdf {
         if let Ok(Some(bytes)) = own {
             return Ok(bytes);
         }
-        match fs::read(&self.stored) {
+        match open_at_once(&self.stored).and_then(|file| read_up_to(file, self.size)) {
             Ok(bytes) if hash_of(&bytes) == self.hash => Ok(bytes),
             Ok(_) => Err(AppError::Validation(ANOTHER.into())),
             Err(error) if error.kind() == ErrorKind::NotFound => match own {
@@ -92,10 +94,28 @@ impl StoredPdf {
     /// `None` when the file is not the one that was uploaded.
     fn load_own(&self) -> io::Result<Option<Vec<u8>>> {
         let (Some(name), Some(folder)) = (&self.name, &self.folder) else { return Err(ErrorKind::NotFound.into()) };
-        let mut bytes = Vec::new();
-        folder.folder(DOCUMENTS)?.open(name)?.read_to_end(&mut bytes)?;
+        let bytes = read_up_to(folder.folder(DOCUMENTS)?.open(name)?, self.size)?;
         Ok((hash_of(&bytes) == self.hash).then_some(bytes))
     }
+}
+
+/// Opening a pipe would wait for somebody who writes.
+fn open_at_once(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
+    options.open(path)
+}
+
+/// The content of a plain file of this size. Of anything else, which may never end, nothing is read.
+fn read_up_to(file: File, size: i64) -> io::Result<Vec<u8>> {
+    let meta = file.metadata()?;
+    let mut bytes = Vec::new();
+    if meta.is_file() && i64::try_from(meta.len()) == Ok(size) {
+        file.take(meta.len()).read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
 }
 
 /// Copies a file into the app's folder and adds it as a document. The copy is made, read and, after
@@ -119,16 +139,12 @@ fn undo(docs: &OpenFolder, name: &str, stored: &Path, error: AppError) -> AppErr
 /// Only the content is copied. Finder's lock on the original would make a copy that cannot be
 /// deleted, and its permissions could let others read the copy.
 fn copy_into(source: &Path, docs: &OpenFolder, name: &str, stored: &Path) -> AppResult<File> {
-    // Opening a pipe would wait for somebody who writes, and a device may never end.
+    // A device may never end.
     let not_a_file = || AppError::Validation("This is not a file that can be uploaded.".into());
     if !fs::metadata(source)?.is_file() {
         return Err(not_a_file());
     }
-    let mut options = File::options();
-    options.read(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NONBLOCK);
-    let mut from = options.open(source)?;
+    let mut from = open_at_once(source)?;
     if !from.metadata()?.is_file() {
         return Err(not_a_file());
     }
@@ -166,6 +182,8 @@ pub struct Leftover {
     stored: String,
     folder: DataFolder,
     has_reports: bool,
+    /// What the person has to know about its text in the database.
+    text: Option<String>,
 }
 
 /// Deletes a document. Its row is gone for good before anybody touches its file, so no error and no
@@ -178,7 +196,7 @@ pub fn forget(conn: &Connection, id: &str, folder: &DataFolder) -> AppResult<Lef
     let has_reports = documents::has_reports(&tx, id)?;
     documents::delete(&tx, id)?;
     tx.commit()?;
-    Ok(Leftover { id: id.into(), stored, folder, has_reports })
+    Ok(Leftover { id: id.into(), stored, folder, has_reports, text: empty_log(conn) })
 }
 
 impl Leftover {
@@ -195,14 +213,16 @@ impl Leftover {
         let file = match removed {
             Ok(()) => None,
             Err(e) if e.kind() != ErrorKind::NotFound => {
-                Some(format!("Its file could not be removed ({e}). It may still be there, for example locked in Finder. It was stored as {}", own.display()))
+                // Finder can lock a file, and the system then says only that it is not permitted.
+                let locked = if cfg!(target_os = "macos") && e.kind() == ErrorKind::PermissionDenied { ", maybe because it is locked in Finder" } else { "" };
+                Some(format!("Its file could not be removed ({e}){locked}. It was stored as {}", own.display()))
             }
             Err(_) if self.stored.is_empty() => None,
             Err(_) if Path::new(&self.stored) == own => Some(format!("Its file was not found. It was stored as {}", self.stored)),
-            Err(_) => Some(format!("Its file comes from an earlier version or another data folder of the app and was kept. It was stored as {}", self.stored)),
+            Err(_) => Some(format!("The app did not remove a file from an earlier version or another data folder. It was stored as {}", self.stored)),
         };
         let reports = self.has_reports.then(|| format!("The text files of its reports were kept. They were stored in {}", self.folder.path.join("reports").display()));
-        let notes: Vec<String> = file.into_iter().chain(reports).collect();
+        let notes: Vec<String> = file.into_iter().chain(reports).chain(self.text).collect();
         (!notes.is_empty()).then(|| notes.join(". "))
     }
 }
@@ -350,6 +370,31 @@ mod tests {
             assert!(matches!(refused, Err(AppError::Validation(_))), "{refused:?}");
         }
         assert!(app.files().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_plain_file_of_the_uploaded_size_is_read() {
+        let app = app();
+        let doc = app.upload("a contract").unwrap();
+        let load = |stored: &Path| {
+            let (done, ended) = std::sync::mpsc::channel();
+            let pdf = StoredPdf { stored: stored.into(), ..pdf_of(&app.db, &doc).unwrap() };
+            std::thread::spawn(move || done.send(pdf.load().map_err(|error| error.to_string())));
+            ended.recv_timeout(std::time::Duration::from_secs(10)).expect("it waits for ever")
+        };
+        assert_eq!(load(Path::new(&doc.stored_path)).unwrap(), b"a contract");
+        let pipe = app.dir.path().join("pipe.pdf");
+        let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        // SAFETY: `name` ends in a zero byte and lives through the call, which only reads it.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        for other in [pipe.as_path(), Path::new("/dev/zero"), app.dir.path()] {
+            assert!(load(other).unwrap_err().contains("not the one that was uploaded"), "{other:?}");
+        }
+        // Nothing is read of a longer file, nor of a folder, whatever its size.
+        let read = |path: &Path, size: i64| read_up_to(File::open(path).unwrap(), size).unwrap();
+        assert_eq!(read(Path::new(&doc.stored_path), 9), b"");
+        assert_eq!(read(app.dir.path(), fs::metadata(app.dir.path()).unwrap().len() as i64), b"");
     }
 
     #[cfg(unix)]
@@ -598,7 +643,7 @@ mod tests {
             let old = [0, 1].map(|_| old_row(&conn, &stored));
             for doc in &old {
                 let note = app.delete(&conn, &doc.id).unwrap().unwrap();
-                assert!(note.contains("was kept") && note.ends_with(&doc.stored_path), "{note}");
+                assert!(note.contains("did not remove") && note.ends_with(&doc.stored_path), "{note}");
                 assert_eq!(text(doc), "a contract");
             }
         }
@@ -671,7 +716,7 @@ mod tests {
         let conn = app.db.conn.lock().unwrap();
         for doc in &docs[..2] {
             let note = app.delete(&conn, &doc.id).unwrap().unwrap();
-            assert!(note.contains("in its place") && note.contains(&doc.stored_path), "{note}");
+            assert!(note.contains("in its place") && note.contains(&doc.stored_path) && !note.contains("Finder"), "{note}");
         }
         assert_eq!(app.files().len(), 3);
         assert_eq!(fs::read_to_string(target).unwrap(), "somebody's own");
@@ -751,7 +796,7 @@ mod tests {
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o555)).unwrap();
         let note = app.delete(&app.db.conn.lock().unwrap(), &doc.id).unwrap().unwrap();
         fs::set_permissions(&app.docs, fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(note.contains("could not be removed") && note.contains(&doc.stored_path), "{note}");
+        assert!(note.contains("could not be removed") && note.contains(&doc.stored_path) && note.contains("Finder") == cfg!(target_os = "macos"), "{note}");
         assert!(documents::get_by_id(&app.db.conn.lock().unwrap(), &doc.id).is_err());
         assert_eq!(text(&doc), "a contract");
     }

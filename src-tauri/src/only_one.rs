@@ -188,7 +188,10 @@ mod tests {
         let in_use = lock(&first).unwrap();
         fs::rename(&first, dir.path().join("away")).unwrap();
         fs::rename(&copy, &first).unwrap();
+        let files = || fs::read_dir(&first).unwrap().count();
+        let before = files();
         assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"));
+        assert_eq!(files(), before, "SQLite has made its log there");
         assert!(is_untouched(&first));
     }
 

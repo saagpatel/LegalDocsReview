@@ -207,7 +207,7 @@ mod tests {
                 original_path: "/x/a.pdf".into(),
                 stored_path: path.into(),
                 file_hash: hash.into(),
-                file_size: 1,
+                file_size: std::fs::metadata(path).map_or(1, |meta| meta.len() as i64),
                 contract_type: "lease".into(),
             },
         )
@@ -349,7 +349,7 @@ mod tests {
         let path = dir.path().join("old.pdf");
         std::fs::write(&path, build_pdf(&[lines("A")])).unwrap();
         let hash = crate::documents::compute_file_hash(&path).unwrap();
-        db.conn.lock().unwrap().execute("UPDATE documents SET file_hash = ?1 WHERE id = ?2", params![hash, id]).unwrap();
+        db.conn.lock().unwrap().execute("UPDATE documents SET file_hash = ?1, file_size = ?3 WHERE id = ?2", params![hash, id, std::fs::metadata(&path).unwrap().len() as i64]).unwrap();
         assert_eq!(run(ensure(&db, &id)).unwrap().missing, Some(NoPages::Unreadable));
         // A mark made by another library version is not trusted: the file is read again.
         db.conn.lock().unwrap().execute("UPDATE page_backfill_failed SET reader_version = 'pdf-extract 0.0.1'", []).unwrap();
