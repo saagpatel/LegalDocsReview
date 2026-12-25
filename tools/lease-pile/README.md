@@ -66,6 +66,56 @@ The command ends with 0 when there are 20 clean leases, with 1 when more candida
 and with 3 when the first 200 candidates gave fewer than 20. Then stop: this way of finding leases
 does not work. Good leases added afterwards do not change that.
 
+## Counting demands
+
+```bash
+uv run python -m lease_pile count data
+```
+
+It reads `data/labels.jsonl`, which a person or a model writes. Nothing here calls a model. Each
+line is one label in a fixed form:
+
+```text
+{"lease": "https://...", "clause": "7.1", "quote": "Tenant shall ...", "who": "tenant", "duty": "must not", "what": "keep animals in the premises", "limit": "", "trigger": "", "odd": 2}
+```
+
+- `who` is tenant, landlord, both or nobody. `duty` is must, must not, may or states.
+- `what` says it in 2 to 14 plain words without names, amounts or dates, so that the same demand in
+  another lease gets the same phrase.
+- `limit` and `trigger` are copied from the quote, or empty.
+- `odd`, from 0 to 10, says how surprising the demand is. It can be left out.
+- A sentence that only defines or repeats something gets the words "no demand" as its `what`.
+
+A label is refused when its quote is not word for word in that clause or runs over more than one
+sentence, when its limit or trigger is not in the quote, or when it has another form. The command
+names each refused line.
+
+Every demand gets a mark: **common** (20 percent of the leases or more), **rare** (two leases up to
+that) or **single** (no twin found among its five nearest neighbors). With ten leases or fewer
+nothing can be rare. A copy of a lease that was reworded a little more than the 80 percent above
+allows counts as a second lease, and makes a rare demand out of a single one. The result is
+`data/rarity.json`. Three more files say what is open:
+
+- `to-label.jsonl`: clauses with words that no label quotes. Rests of up to three words are left out.
+- `to-compare.jsonl`: a demand and one of its five nearest neighbors by shared words. The same
+  demand under two labels would count as two. So each pair needs a line in `labels.jsonl`,
+  `{"same": ["tenant must: ...", "tenant must: ..."]}` or the same with `different`.
+- `to-check.jsonl`: sentences with more words of duty ("shall", "may") than labels of a demand.
+  This is only a hint: perhaps a demand in them was not named.
+
+The command ends with 0 when the first two are empty and no line is refused, else with 1. What
+nobody is asked about, even then:
+
+- one demand in two labels and quite different words. It counts as two. When this was tried on
+  purpose, most counts were wrong;
+- two different demands under one label. They are counted as one;
+- a label that describes its quote badly;
+- a demand behind another one under a single "shall" ("pay rent, sweep the hall and feed the
+  goldfish"), an odd rest of three words, and a short clause without a title that more text
+  follows ("3. No pets. Tenant shall ..."), because "No pets" is taken for the title;
+- two sentences that look like one, because the space after the full stop is missing, the next one
+  begins with a small letter or a bullet, or the first one ends with "St." or "No.".
+
 ## Tests
 
 ```bash
@@ -75,7 +125,7 @@ uv run python -m unittest
 They use made-up leases. Real leases are messier; how well these rules do there has not
 been measured.
 
-Three longer counts run by hand. They make odd but plausible leases, amounts and papers, know the truth
+Four longer counts run by hand. They make odd but plausible leases, amounts, papers and labels, know the truth
 about each, and print how many came out wrong. For leases, the number that matters is "wrong
 without a doubt".
 
@@ -83,4 +133,5 @@ without a doubt".
 uv run python -m tests.odd --count 2000 --seed 1
 uv run python -m tests.odd_styles --count 2000 --seed 1
 uv run python -m tests.odd_papers --count 2000 --seed 1
+uv run python -m tests.odd_labels --count 2000 --seed 1
 ```
