@@ -1,9 +1,10 @@
 use std::sync::Arc;
 use tauri::{Manager, State};
 
-use crate::ai::{AiProvider, ExtractionResponse, RiskAssessmentResponse, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::ai::{AiProvider, OllamaProvider, ClaudeProvider, OpenAiProvider};
+use crate::analysis;
 use crate::db::Database;
-use crate::db::{extractions, reports, risk_assessments, settings};
+use crate::db::{reports, settings};
 use crate::error::{AppError, AppResult};
 
 fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
@@ -41,38 +42,8 @@ pub async fn generate_report(
     document_id: String,
     app_handle: tauri::AppHandle,
 ) -> AppResult<reports::Report> {
-    // Get latest extraction and risk assessment
-    let (extraction_data, risk_data) = {
-        let conn = db.conn.lock().expect("db lock poisoned");
-        let exts = extractions::list_by_document(&conn, &document_id)?;
-        let ext = exts.first().ok_or_else(|| {
-            AppError::NotFound("No extraction found. Run analysis first.".to_string())
-        })?;
-        let risks = risk_assessments::get_by_document(&conn, &document_id)?;
-        let risk = risks.first().ok_or_else(|| {
-            AppError::NotFound("No risk assessment found. Run analysis first.".to_string())
-        })?;
-        (ext.extracted_data.clone(), risk.clone())
-    };
-
-    let extraction: ExtractionResponse = serde_json::from_str(&extraction_data)
-        .map_err(|e| AppError::AiProvider(format!("Failed to parse extraction: {e}")))?;
-
-    let risk_flags_parsed: Vec<crate::ai::RiskFlag> = serde_json::from_str(&risk_data.flags)
-        .unwrap_or_default();
-    let risk_response = RiskAssessmentResponse {
-        overall_score: risk_data.overall_score,
-        risk_level: risk_data.risk_level.clone(),
-        flags: risk_flags_parsed,
-        summary: risk_data.summary.clone().unwrap_or_default(),
-    };
-
-    // Generate AI summary
     let provider = create_provider(&db)?;
-    let summary = provider.generate_summary(&extraction, &risk_response).await?;
-
-    // Build report content
-    let report_content = build_report_content(&extraction, &risk_response, &summary);
+    let report_content = analysis::report::compose_report(&db, provider, &document_id).await?;
 
     // Save report
     let conn = db.conn.lock().expect("db lock poisoned");
@@ -90,89 +61,6 @@ pub async fn generate_report(
     Ok(report)
 }
 
-fn build_report_content(
-    extraction: &ExtractionResponse,
-    risk: &RiskAssessmentResponse,
-    summary: &str,
-) -> String {
-    let mut content = String::new();
-
-    content.push_str("═══════════════════════════════════════════════════\n");
-    content.push_str("        LEGAL DOCUMENT REVIEW REPORT\n");
-    content.push_str("═══════════════════════════════════════════════════\n\n");
-
-    let coverage = match &extraction.coverage {
-        Some(c) => c.line(),
-        None => "Coverage unknown".to_string(),
-    };
-    content.push_str(&format!("{coverage}\n\n"));
-
-    content.push_str("EXECUTIVE SUMMARY\n");
-    content.push_str("─────────────────\n");
-    content.push_str(summary);
-    content.push_str("\n\n");
-
-    content.push_str("KEY PARTIES\n");
-    content.push_str("───────────\n");
-    for party in &extraction.parties {
-        content.push_str(&format!("  • {party}\n"));
-    }
-    content.push('\n');
-
-    if let Some(date) = &extraction.effective_date {
-        content.push_str(&format!("Effective Date: {date}\n"));
-    }
-    if let Some(date) = &extraction.termination_date {
-        content.push_str(&format!("Termination Date: {date}\n"));
-    }
-    content.push('\n');
-
-    content.push_str("EXTRACTED CLAUSES\n");
-    content.push_str("─────────────────\n");
-    for clause in &extraction.clauses {
-        let ref_str = clause.section_reference.as_deref().unwrap_or("N/A");
-        content.push_str(&format!(
-            "\n[{}] {} (Ref: {})\n  Importance: {}\n  Text: {}\n",
-            clause.clause_type.to_uppercase(),
-            clause.title,
-            ref_str,
-            clause.importance,
-            clause.text
-        ));
-    }
-    content.push('\n');
-
-    content.push_str("RISK ASSESSMENT\n");
-    content.push_str("───────────────\n");
-    content.push_str(&format!(
-        "Overall Score: {}/100 ({})\n\n",
-        risk.overall_score,
-        risk.risk_level.to_uppercase()
-    ));
-
-    if !risk.flags.is_empty() {
-        content.push_str("Risk Flags:\n");
-        for flag in &risk.flags {
-            let ref_str = flag.clause_reference.as_deref().unwrap_or("General");
-            content.push_str(&format!(
-                "\n  [{} - {}] {}\n    Ref: {}\n",
-                flag.severity.to_uppercase(),
-                flag.category.to_uppercase(),
-                flag.description,
-                ref_str,
-            ));
-            if let Some(suggestion) = &flag.suggestion {
-                content.push_str(&format!("    Suggestion: {suggestion}\n"));
-            }
-        }
-    }
-
-    content.push_str("\n═══════════════════════════════════════════════════\n");
-    content.push_str("Generated by Legal Document Review Assistant\n");
-
-    content
-}
-
 #[tauri::command]
 pub async fn get_reports(
     db: State<'_, Database>,
@@ -180,41 +68,4 @@ pub async fn get_reports(
 ) -> AppResult<Vec<reports::Report>> {
     let conn = db.conn.lock().expect("db lock poisoned");
     reports::list_by_document(&conn, &document_id)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ai::Coverage;
-
-    fn extraction(coverage: Option<Coverage>) -> ExtractionResponse {
-        ExtractionResponse {
-            parties: vec!["A".into()],
-            effective_date: None,
-            termination_date: None,
-            clauses: vec![],
-            contract_type: "lease".into(),
-            raw_json: String::new(),
-            coverage,
-            unconfirmed_types: vec![],
-        }
-    }
-
-    fn risk() -> RiskAssessmentResponse {
-        RiskAssessmentResponse { overall_score: 10, risk_level: "low".into(), flags: vec![], summary: String::new() }
-    }
-
-    #[test]
-    fn the_report_opens_with_the_coverage_line() {
-        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![] };
-        let part = Coverage { read_pages: vec![1, 2, 3], complete: false, ..full.clone() };
-        let a = build_report_content(&extraction(Some(full)), &risk(), "s");
-        let b = build_report_content(&extraction(Some(part)), &risk(), "s");
-        let c = build_report_content(&extraction(None), &risk(), "s");
-        assert!(a.contains("\nRead all 40 pages\n"));
-        assert!(b.contains("\nRead pages 1-3 of 40\n"));
-        assert!(c.contains("\nCoverage unknown\n"));
-        // The line comes before the summary.
-        assert!(a.find("Read all 40 pages").unwrap() < a.find("EXECUTIVE SUMMARY").unwrap());
-    }
 }

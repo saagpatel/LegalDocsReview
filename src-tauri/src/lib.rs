@@ -60,6 +60,7 @@ pub fn run() {
             // Analysis
             analyze_document,
             get_extractions,
+            get_clause_review,
             get_risk_assessments,
             // Comparison
             compare_documents,
