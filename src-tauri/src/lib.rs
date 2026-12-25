@@ -8,6 +8,8 @@ mod analysis;
 mod commands;
 #[cfg(test)]
 mod testsupport;
+#[cfg(test)]
+mod live_tests;
 
 use tauri::Manager;
 
