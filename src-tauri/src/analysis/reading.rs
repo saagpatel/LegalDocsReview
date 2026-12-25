@@ -20,6 +20,9 @@ pub const TAIL_BYTES: usize = 1200;
 /// A tail shorter than this (unless it is the whole page) is not worth carrying.
 const MIN_TAIL: usize = 200;
 
+/// A page with fewer letters than this is marked as holding very little text.
+const THIN_LETTERS: usize = 40;
+
 /// One page of the contract. `number` 0 means an unpaged text.
 #[derive(Debug, Clone)]
 pub struct ReadPage {
@@ -174,6 +177,7 @@ fn same_clause(a: &ExtractedClause, b: &ExtractedClause) -> bool {
 
 /// Merge window answers: the same clause seen in two overlapping windows is kept once.
 pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> ExtractionResponse {
+    let mut date_notes: Vec<String> = Vec::new();
     let mut merged = ExtractionResponse {
         parties: Vec::new(),
         effective_date: None,
@@ -190,8 +194,8 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
                 merged.parties.push(p);
             }
         }
-        merged.effective_date = merged.effective_date.or(part.effective_date);
-        merged.termination_date = merged.termination_date.or(part.termination_date);
+        merged.effective_date = keep_first_date(merged.effective_date.take(), part.effective_date, "effective", &mut date_notes);
+        merged.termination_date = keep_first_date(merged.termination_date.take(), part.termination_date, "termination", &mut date_notes);
         for c in part.clauses {
             match merged.clauses.iter_mut().find(|m| same_clause(m, &c)) {
                 Some(existing) => {
@@ -203,7 +207,22 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
             }
         }
     }
+    merged.coverage = Some(Coverage { notes: date_notes, ..Coverage::default() });
     merged
+}
+
+/// The first date found stays, and a different later one is said out loud instead of dropped.
+fn keep_first_date(current: Option<String>, later: Option<String>, what: &str, notes: &mut Vec<String>) -> Option<String> {
+    match (current, later) {
+        (Some(a), Some(b)) if a.trim() != b.trim() => {
+            let note = format!("The {what} date differs between parts of the contract ({a} and {b}); {a} is shown");
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
 }
 
 fn contract_type_name(ct: &ContractType) -> String {
@@ -235,6 +254,15 @@ pub async fn read_contract(
         return Err(AppError::Validation("No page has any text. The PDF may be a scan.".to_string()));
     }
     let all_pages = pages;
+    let thin_pages: Vec<i32> = if paged {
+        with_text
+            .iter()
+            .filter(|p| p.text.chars().filter(|c| c.is_alphabetic()).count() < THIN_LETTERS)
+            .map(|p| p.number as i32)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let pages = &with_text[..];
     let budget = provider.text_budget_bytes(contract_type).await?;
     // A tail only rides along in a window that shares no page with the one before it, and is cut
@@ -295,6 +323,7 @@ pub async fn read_contract(
 
     let windows_ok = parts.len() as i32;
     let mut merged = merge(parts, contract_type);
+    let notes = merged.coverage.take().map(|c| c.notes).unwrap_or_default();
     let page_count = if paged { all_pages.len() as i32 } else { 0 };
     // Text without page numbers can never be shown to be the whole contract.
     let complete = paged && read.len() == all_pages.len() && split_edges.is_empty();
@@ -306,7 +335,9 @@ pub async fn read_contract(
         paged,
         complete,
         empty_pages,
+        thin_pages,
         split_edges,
+        notes,
     });
     Ok(merged)
 }
@@ -434,11 +465,12 @@ mod tests {
         /// Windows (0-based call numbers) that fail.
         fail: Vec<usize>,
         seen: Mutex<Vec<String>>,
+        dates: Vec<Option<String>>,
     }
 
     impl Fake {
         fn new(budget: Option<usize>, fail: &[usize]) -> Arc<Fake> {
-            Arc::new(Fake { budget, fail: fail.to_vec(), seen: Mutex::new(vec![]) })
+            Arc::new(Fake { budget, fail: fail.to_vec(), seen: Mutex::new(vec![]), dates: vec![] })
         }
     }
 
@@ -455,7 +487,9 @@ mod tests {
             if self.fail.contains(&n) {
                 return Err(AppError::AiProvider("window failed".into()));
             }
-            Ok(part(&[], vec![]))
+            let mut r = part(&[], vec![]);
+            r.effective_date = self.dates.get(n).cloned().flatten();
+            Ok(r)
         }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
         async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
@@ -516,6 +550,17 @@ mod tests {
     /// section that starts after a finished sentence.
     fn sectioned(n: usize, tag: &str) -> String {
         format!("{}.\n8. Rent is due monthly. {}", words(n - 900, ""), words(900, tag))
+    }
+
+    #[tokio::test]
+    async fn a_page_with_only_a_stamp_counts_as_read_but_is_marked() {
+        let mut pages = lettered(&[300, 300]);
+        pages[1].text = "RECEIVED".into();
+        let p: Arc<dyn AiProvider> = Fake::new(None, &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.thin_pages, vec![2]);
+        assert!(c.complete);
+        assert!(c.line().contains("Page 2 has very little text"), "{}", c.line());
     }
 
     #[tokio::test]
@@ -620,5 +665,17 @@ mod tests {
         assert_eq!(c.split_edges, vec![1, 2]);
         assert!(!c.complete);
         assert!(c.line().contains("after page 1-2 may have been cut in two"), "{}", c.line());
+    }
+
+    #[tokio::test]
+    async fn two_dates_that_disagree_are_both_named() {
+        let pages = lettered(&[900, 900]);
+        let mut fake = Fake { budget: Some(1100), fail: vec![], seen: Mutex::new(vec![]), dates: vec![Some("2026-01-01".into()), Some("2026-02-01".into())] };
+        fake.budget = Some(1100);
+        let p: Arc<dyn AiProvider> = Arc::new(fake);
+        let r = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap();
+        assert_eq!(r.effective_date.as_deref(), Some("2026-01-01"));
+        let c = r.coverage.unwrap();
+        assert!(c.line().contains("2026-01-01 and 2026-02-01"), "{}", c.line());
     }
 }

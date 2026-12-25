@@ -1,10 +1,12 @@
 mod risk_rules;
 pub(crate) mod reading;
+#[cfg(test)]
+mod reading_flow_tests;
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::ai::{AiProvider, ContractType, ExtractionResponse};
+use crate::ai::{AiProvider, ContractType, ExtractionResponse, RiskFlag};
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
@@ -119,20 +121,29 @@ pub async fn run_risk_assessment(
 
     // Without a recorded full reading (a part reading, or a result from before coverage was
     // recorded) nothing may be called missing.
-    let complete = extraction.coverage.as_ref().is_some_and(|c| c.complete);
+    let complete = extraction.coverage.as_ref().is_some_and(|c| c.is_whole());
 
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
+    let mut left_out_flags: Vec<RiskFlag> = Vec::new();
 
     if !complete {
-        risk_rules::label_missing_claims(&mut risk_result.flags);
+        left_out_flags = risk_rules::limit_to_part_reading(&mut risk_result.flags);
+        let left_out = left_out_flags.len();
+        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && !c.thin_pages.is_empty());
         let line = extraction
             .coverage
             .as_ref()
             .map(|c| c.line())
             .unwrap_or_else(|| "How much was read is not recorded".to_string());
         risk_result.summary = format!(
-            "{}. The score and this summary cover only what was read. {}",
+            "{}. {}{} {}",
             line.trim_end_matches('.'),
+            if thin_only {
+                "The score and this summary may miss what is on the pages with very little text."
+            } else {
+                "The score and this summary cover only what was read."
+            },
+            if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because some of the contract could not be read.") },
             risk_result.summary
         );
     }
@@ -157,6 +168,11 @@ pub async fn run_risk_assessment(
             risk_level: risk_result.risk_level.clone(),
             flags: serde_json::to_string(&risk_result.flags)
                 .map_err(AppError::Json)?,
+            left_out_flags: if left_out_flags.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&left_out_flags).map_err(AppError::Json)?)
+            },
             summary: Some(risk_result.summary),
             ai_provider: provider.name().to_string(),
         },
@@ -226,14 +242,14 @@ mod tests {
         fn name(&self) -> &str { "fake" }
         async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
-            let flag = |d: &str| RiskFlag { category: "other".into(), severity: "medium".into(), description: d.into(), clause_reference: None, suggestion: None };
+            let flag = |d: &str, a: Option<bool>| RiskFlag { about_absence: a, category: "other".into(), severity: "medium".into(), description: d.into(), clause_reference: None, suggestion: None };
             Ok(RiskAssessmentResponse {
                 overall_score: 40,
                 risk_level: "medium".into(),
                 flags: vec![
-                    flag("There is no indemnification clause."),
-                    flag("Tenant defaults after one missing payment."),
-                    flag("Late fees are 10 percent a month."),
+                    flag("There is no indemnification clause.", Some(true)),
+                    flag("Tenant defaults after one missing payment.", Some(false)),
+                    flag("Late fees are 10 percent a month.", None),
                 ],
                 summary: "Looks ordinary.".into(),
             })
@@ -267,23 +283,23 @@ mod tests {
 
     fn coverage(complete: bool) -> Coverage {
         let read_pages = if complete { (1..=10).collect() } else { vec![1, 2, 3] };
-        Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![] }
+        Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
     }
 
     #[tokio::test]
-    async fn on_a_part_reading_nothing_is_deleted_wording_only_labels_and_the_summary_says_so() {
+    async fn on_a_part_reading_the_models_absence_flags_go_and_the_summary_says_what_was_read() {
         let db = Database::in_memory().unwrap();
         let (doc, ext) = stored_extraction(&db, Some(coverage(false)));
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
         let text: Vec<&str> = flags.iter().map(|f| f.description.as_str()).collect();
-        assert_eq!(text.len(), 3, "no flag is deleted, and no rule flag is added: {text:?}");
-        assert!(text[0].starts_with(risk_rules::PART_PREFIX));
-        assert!(text[1].starts_with(risk_rules::PART_PREFIX), "wording cannot tell a real risk from an absence");
-        assert_eq!(text[2], "Late fees are 10 percent a month.");
+        assert_eq!(text.len(), 2, "the absence flag is dropped by its field, no rule flag is added: {text:?}");
+        assert_eq!(text[0], "Tenant defaults after one missing payment.", "wording does not matter");
+        assert!(text[1].ends_with(risk_rules::UNCHECKED_NOTE), "a flag without the field is labelled");
         let summary = ra.summary.unwrap();
         assert!(summary.starts_with("Read pages 1-3 of 10."), "{summary}");
         assert!(summary.contains("cover only what was read"));
+        assert!(summary.contains("1 flag(s) about something missing were left out"), "{summary}");
     }
 
     #[tokio::test]
@@ -292,7 +308,7 @@ mod tests {
         let (doc, ext) = stored_extraction(&db, None);
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
-        assert_eq!(flags.len(), 3, "nothing is deleted, no rule flag is added");
+        assert_eq!(flags.len(), 2, "the absence flag goes, no rule flag is added");
         assert!(ra.summary.unwrap().starts_with("How much was read is not recorded."));
     }
 
@@ -302,8 +318,38 @@ mod tests {
         let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
         let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
         let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
-        assert!(flags.iter().all(|f| !f.description.starts_with(risk_rules::PART_PREFIX)));
+        assert!(flags.iter().all(|f| !f.description.ends_with(risk_rules::UNCHECKED_NOTE)));
         assert!(flags.len() > 3, "the lease has no clauses, so the rule flags are added: {}", flags.len());
         assert_eq!(ra.summary.as_deref(), Some("Looks ordinary."));
+    }
+
+    #[tokio::test]
+    async fn the_flags_left_out_of_a_part_reading_are_kept_for_the_report() {
+        let db = Database::in_memory().unwrap();
+        let (doc, ext) = stored_extraction(&db, Some(coverage(false)));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let left: Vec<RiskFlag> = serde_json::from_str(&ra.left_out_flags.unwrap()).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].description, "There is no indemnification clause.");
+        // A whole reading leaves nothing out.
+        let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
+        let whole = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        assert!(whole.left_out_flags.is_none());
+    }
+
+    #[tokio::test]
+    async fn pages_with_very_little_text_make_a_complete_reading_a_part_reading() {
+        // Every page was read, but some hold only a stamp and may be scans: no rule flags.
+        let db = Database::in_memory().unwrap();
+        let mut c = coverage(true);
+        c.thin_pages = vec![2, 3];
+        let (doc, ext) = stored_extraction(&db, Some(c));
+        let ra = run_risk_assessment(&db, Arc::new(RiskFake), &doc, &ext).await.unwrap();
+        let flags: Vec<RiskFlag> = serde_json::from_str(&ra.flags).unwrap();
+        assert_eq!(flags.len(), 2, "the model's absence flag goes and no rule flag is added: {flags:?}");
+        let summary = ra.summary.unwrap();
+        assert!(summary.starts_with("Went through all 10 pages."), "{summary}");
+        assert!(summary.contains("may miss what is on the pages with very little text"), "{summary}");
+        assert!(!summary.contains("Read all"), "no contradiction with thin pages: {summary}");
     }
 }

@@ -113,5 +113,14 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         CREATE INDEX IF NOT EXISTS idx_reports_document ON reports(document_id);
         "
     )?;
+    // Flags the model made about something missing, which a part reading leaves out of the count.
+    let has_left_out: bool = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('risk_assessments') WHERE name = 'left_out_flags'",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? > 0;
+    if !has_left_out {
+        conn.execute("ALTER TABLE risk_assessments ADD COLUMN left_out_flags TEXT", [])?;
+    }
     Ok(())
 }
