@@ -89,14 +89,14 @@ async fn compose_report(db: &Database, provider: Arc<dyn AiProvider>, document_i
     let checks = verify::check_clauses(&pages, &extraction.clauses);
     let seen = verify::confirmed_only(&extraction, &checks);
     let summary = if seen.clauses.is_empty() && !extraction.clauses.is_empty() {
-        "No summary was written, because none of the quotes was found in the contract.".to_string()
+        "No summary was written, because none of the quotes could be confirmed in the contract.".to_string()
     } else {
         provider.generate_summary(&seen, &risk).await?
     };
     Ok(build_report_content(&extraction, &checks, &risk, &left_out, &summary))
 }
 
-/// Whether the quote is in the contract, where, and what the quote leaves out of its sentence.
+/// Whether the quote is in the contract, where, and the words around it.
 fn quote_lines(check: Option<&Lookup>) -> String {
     let place = match check {
         Some(Lookup::Found(place)) => place,
@@ -111,10 +111,10 @@ fn quote_lines(check: Option<&Lookup>) -> String {
         many => format!("In the contract, {first}pages {}", page_ranges(many)),
     };
     if let Some(before) = &place.before {
-        lines.push_str(&format!("\n  The sentence starts before the quote: \"{before}\""));
+        lines.push_str(&format!("\n  Words just before it in the contract: \"{before}\""));
     }
     if let Some(after) = &place.after {
-        lines.push_str(&format!("\n  The sentence goes on after the quote: \"{after}\""));
+        lines.push_str(&format!("\n  Words just after it in the contract: \"{after}\""));
     }
     lines
 }
@@ -431,7 +431,7 @@ mod tests {
         let report = report_with(&quotes).await;
         assert!(report.contains("Quotes found in the contract: 2 of 4."), "{report}");
         assert!(report.contains("Quote: In the contract, pages 1-2\n"), "{report}");
-        assert!(report.contains("Quote: In the contract, page 2\n  The sentence starts before the quote: \"No\"\n"), "{report}");
+        assert!(report.contains("Quote: In the contract, page 2\n  Words just before it in the contract: \"Rent is due on the first day of each month. No\"\n"), "{report}");
         assert_eq!(report.matches("Quote: Not confirmed.").count(), 1, "{report}");
         assert_eq!(report.matches("Quote: Not checked: too short to confirm.").count(), 1, "{report}");
         assert!(report.contains("Shown: Rent, Pets."), "the summary is written without the invented clause: {report}");

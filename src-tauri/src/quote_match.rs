@@ -1,8 +1,8 @@
 //! Is this quote really in the contract, and where?
 //!
 //! No dependencies and nothing from the rest of the app. The contract is given as pages; the
-//! answer is the byte ranges of the original page text that hold the quote, and the words of the
-//! same sentence that the quote leaves out.
+//! answer is the byte ranges of the original page text that hold the quote, and the words that stand
+//! just before and after it.
 //!
 //! Both sides are folded first: case, the shape of quotation marks and dashes, ligatures, bullets
 //! and white space do not count. A hyphen counts, except at a line end, where nobody can tell
@@ -11,8 +11,8 @@
 
 /// A quote of fewer words than this proves nothing and is not looked for.
 const MIN_WORDS: usize = 3;
-/// At most this many words of the rest of the sentence are given on each side.
-const REST_WORDS: usize = 12;
+/// At most this many words are given on each side of the quote.
+const WORDS_AROUND: usize = 12;
 
 /// In folded text: a hyphen at a line end, which may or may not belong to the word.
 const LINE_HYPHEN: char = '\u{1}';
@@ -41,7 +41,7 @@ pub struct Place {
     pub spans: Vec<Span>,
     /// The same words stand in at least one more place.
     pub several: bool,
-    /// The words of the same sentence before and after the quote, if it leaves some out.
+    /// The words just before and after the quote. `None` at the clear start or end of a paragraph.
     pub before: Option<String>,
     pub after: Option<String>,
 }
@@ -106,70 +106,82 @@ impl<'a> Contract<'a> {
         spans
     }
 
+    /// The contract's own characters at a place of the folded text.
+    fn original(&self, at: usize) -> &str {
+        let o = self.text.origin[at];
+        &self.pages[o.page].text[o.start..o.end]
+    }
+
     /// The words from one place to another as the contract writes them.
     fn words(&self, start: usize, end: usize) -> Vec<String> {
         let mut out = String::new();
-        let mut last = None;
-        for (c, o) in self.text.chars[start..end].iter().zip(&self.text.origin[start..end]) {
-            if *c == ' ' {
+        for at in start..end {
+            let c = self.text.chars[at];
+            if matches!(c, ' ' | MAYBE_SPACE) {
                 out.push(' ');
-            } else if !matches!(*c, LINE_HYPHEN | MAYBE_SPACE) && last != Some(*o) {
-                out.push_str(&self.pages[o.page].text[o.start..o.end]);
+            } else if at == start || self.text.origin[at] != self.text.origin[at - 1] {
+                out.push_str(self.original(at));
             }
-            last = Some(*o);
+            if c == LINE_HYPHEN {
+                out.push(' ');
+            }
         }
         out.split_whitespace().map(str::to_string).collect()
     }
 
-    /// True when a sentence ends just before `at`: a full stop, and what follows does not go on in
-    /// small letters (so "Acme Inc. shall" is one sentence).
-    fn sentence_ends_before(&self, at: usize) -> bool {
+    /// True when a line or a page ends between two places of the folded text.
+    fn line_ends_between(&self, a: usize, b: usize) -> bool {
+        let (a, b) = (self.text.origin[a], self.text.origin[b]);
+        a.page != b.page || self.pages[a.page].text[a.end..b.start].contains('\n')
+    }
+
+    /// True when `at` clearly starts a paragraph (or ends one): the line before ends a sentence with
+    /// a plain word, and the next line opens with a capital letter, with or without a number like
+    /// "5.1". An abbreviation, a number or a list item such as "(b)" is not clear.
+    fn paragraph_breaks_at(&self, at: usize) -> bool {
         let chars = &self.text.chars;
-        let mark = |c: &&char| matches!(**c, ' ' | '\'' | '"' | '(' | ')');
-        let stop = chars[..at].iter().rev().find(|c| !mark(c));
-        let next = (at..chars.len()).find(|&i| !mark(&&chars[i]));
-        // "(a) No pets" opens a sentence although its letter is small.
-        let small = next.filter(|i| *i == 0 || chars[i - 1] != '(').is_some_and(|i| {
-            let o = self.text.origin[i];
-            self.pages[o.page].text[o.start..o.end].chars().any(char::is_lowercase)
-        });
-        stop.is_none_or(|c| matches!(c, '.' | '!' | '?')) && !small
+        let mark = |c: char| matches!(c, ' ' | '\'' | '"');
+        let Some(last) = (0..at).rev().find(|&i| !mark(chars[i])) else { return true };
+        let Some(next) = (at..chars.len()).find(|&i| !mark(chars[i])) else { return true };
+        if !matches!(chars[last], '.' | '!' | '?') || !self.line_ends_between(last, next) {
+            return false;
+        }
+        let line: Vec<String> = self.words(next, (next + 40).min(chars.len()));
+        let opens = line.iter().find(|w| !is_number(w)).is_some_and(|w| w.starts_with(char::is_uppercase));
+        let from = chars[..last].iter().rposition(|c| !c.is_alphanumeric()).map_or(0, |i| i + 1);
+        let word: String = chars[from..last].iter().collect();
+        opens && word.len() > 4 && word.chars().all(char::is_alphabetic) && !matches!(word.as_str(), "assoc" | "approx")
     }
 
     fn before(&self, start: usize) -> Option<String> {
-        let word_start = |i: &usize| *i == 0 || self.text.chars[i - 1] == ' ';
-        let from = (0..=start).rev().filter(word_start).find(|&i| self.sentence_ends_before(i)).unwrap_or(0);
-        let words = self.words(from, start);
-        // The number of the paragraph is no part of the sentence.
-        if words.iter().all(|w| is_paragraph_number(w)) {
+        // The paragraph's own number may stand between its start and the quote.
+        let word_start = |at: usize| self.text.chars[..at.saturating_sub(1)].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
+        let number = word_start(start);
+        let after_number = start > 0 && self.words(number, start).iter().all(|w| is_number(w));
+        if self.paragraph_breaks_at(start) || (after_number && self.paragraph_breaks_at(number)) {
             return None;
         }
-        let skipped = words.len().saturating_sub(REST_WORDS);
-        Some(format!("{}{}", if skipped > 0 { "... " } else { "" }, words[skipped..].join(" ")))
+        let mut from = start;
+        for _ in 0..WORDS_AROUND {
+            from = word_start(from);
+        }
+        Some(self.words(from, start).join(" ")).filter(|w| !w.is_empty())
     }
 
     fn after(&self, end: usize) -> Option<String> {
         let chars = &self.text.chars;
-        let to = (end..chars.len()).find(|&i| {
-            matches!(chars[i], '.' | '!' | '?')
-                && chars[i + 1..].iter().find(|c| !matches!(c, '\'' | '"' | ')')).is_none_or(|c| *c == ' ')
-                && self.sentence_ends_before(i + 1)
-        });
-        let words = self.words(end, to.unwrap_or(chars.len()));
-        if !words.iter().any(|w| w.contains(char::is_alphanumeric)) {
+        let rest = end + chars[end..].iter().take_while(|c| matches!(c, '.' | '!' | '?' | '\'' | '"')).count();
+        if self.paragraph_breaks_at(rest) {
             return None;
         }
-        let shown = words.len().min(REST_WORDS);
-        Some(format!("{}{}", words[..shown].join(" "), if shown < words.len() { " ..." } else { "" }))
+        let words = self.words(end, chars.len().min(end + 40 * WORDS_AROUND));
+        Some(words[..words.len().min(WORDS_AROUND)].join(" ")).filter(|w| w.contains(char::is_alphanumeric))
     }
 }
 
-/// "5.2", "(a)", "Section 4."
-fn is_paragraph_number(word: &str) -> bool {
-    let core = word.trim_matches(|c: char| !c.is_alphanumeric());
-    core.chars().all(|c| c.is_ascii_digit() || c == '.')
-        || (core.len() <= 3 && word.ends_with(')'))
-        || matches!(core.to_lowercase().as_str(), "section" | "article")
+/// "5.", "5.1" or "5.1.2", as a paragraph number is written.
+fn is_number(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.') && word.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// Letters with an accent, taken apart: a PDF may hold either form, and "Müller" is not "Muller".
@@ -240,6 +252,8 @@ fn fold_pages(pages: &[&str]) -> Folded {
 
     let letter = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic() || is_accent(c));
     let blank_to = |from: usize| from + raw[from..].iter().take_while(|r| r.0 == ' ' || r.0 == '\n').count();
+    // Whether a quotation mark is open, which tells a closing one after a digit from an inch.
+    let mut open = false;
     let mut out = Folded { chars: Vec::with_capacity(raw.len()), origin: Vec::with_capacity(raw.len()) };
     let mut i = 0;
     while i < raw.len() {
@@ -264,8 +278,11 @@ fn fold_pages(pages: &[&str]) -> Folded {
                 Some(LINE_HYPHEN)
             }
             SOFT_HYPHEN => None,
-            // A model writes the inner marks of a quote as single ones. After a digit it is an inch.
-            '"' if !previous.is_some_and(|p| p.is_ascii_digit()) => Some('\''),
+            // A model writes the inner marks of a quote as single ones.
+            '"' if open || !previous.is_some_and(|p| p.is_ascii_digit()) => {
+                open = previous.is_none_or(|p| matches!(p, ' ' | '('));
+                Some('\'')
+            }
             c => Some(c),
         };
         if let Some(folded) = folded {
@@ -336,18 +353,23 @@ fn cuts(text: &[char], at: usize) -> bool {
     let next_word = |i: usize| text[i..].iter().take_while(|c| word(**c)).collect::<String>();
     let scale = |i: usize| matches!(next_word(i).as_str(), "hundred" | "thousand" | "million" | "billion" | "trillion");
 
-    let hidden = |c: char| matches!(c, LINE_HYPHEN | MAYBE_SPACE);
-    hidden(a)
-        || hidden(b)
+    let amount = |c: char| matches!(c, '$' | '€' | '£' | '¥');
+    // The character a possible space stands behind, and the one in front of it.
+    let far_before = get(at.checked_sub(3));
+
+    a == LINE_HYPHEN
+        || b == LINE_HYPHEN
+        || (a == MAYBE_SPACE && digit(b) && digit(far_before))
+        || (b == MAYBE_SPACE && digit(after) && if amount(a) { !digit(before) && !digit(far_before) } else { digit(before) })
+        || (amount(a) && digit(b))
         || (word(a) && word(b))
         || (letter(a) && in_word(b) && letter(after))
         || (letter(before) && in_word(a) && letter(b))
         || (digit(a) && in_number(b) && digit(after))
         || (digit(before) && in_number(a) && digit(b))
-        || matches!(a, '$' | '€' | '£' | '¥')
         || (matches!(a, '.' | '-') && digit(b))
         || (digit(a) && b == '%')
-        || (digit(a) && b == ' ' && matches!(next_word(at + 1).as_str(), "percent" | "per"))
+        || (digit(a) && b == ' ' && (next_word(at + 1) == "percent" || text[at..].starts_with(&[' ', 'p', 'e', 'r', ' ', 'c', 'e', 'n', 't'])))
         || (digit(a) && b == ',' && after == ' ' && group(at + 2))
         || (a == ' ' && before == ',' && digit(get(at.checked_sub(3))) && group(at))
         || (word(a) && b == ' ' && scale(at + 1))
@@ -388,6 +410,11 @@ mod tests {
             ("a fee of $ 1,450 a month", "a fee of $1,450 a month"),
             ("The Tenant shall:\n• pay the rent\n• keep the peace", "The Tenant shall: pay the rent keep the peace"),
             ("owed to Mu\u{308}ller and Dvor\u{30C}a\u{301}k", "owed to Müller and Dvořák"),
+            ("see the “Lease 2024” and pay", "see the 'Lease 2024' and pay"),
+            ("The rent is $500 per month here", "The rent is $500"),
+            ("a fee of 250 €\nThe Tenant shall pay it", "The Tenant shall pay it"),
+            ("a fee of 250 €\n5.2 The Tenant pays", "a fee of 250 €"),
+            ("all rooms -\nthe hall as well", "the hall as well"),
             (LEASE, "...The Landlord may enter on 48 hours notice…"),
         ] {
             assert_eq!(found(&[text], quote).len(), 1, "{quote}");
@@ -443,6 +470,8 @@ mod tests {
             ("The price is CHF 1'000'000 net.", vec!["price is CHF 1", "price is CHF 1'000", "000 net of"]),
             ("The price is 1,000,\n000 dollars net.", vec!["The price is 1,000", "000 dollars net"]),
             ("The rate is 5 percent a year.", vec!["The rate is 5"]),
+            ("The rate is 5 per cent a year.", vec!["The rate is 5"]),
+            ("A pipe of 5\" is used.", vec!["A pipe of 5' is used"]),
             ("The fee is nonrefundable for the tenant's guests.", vec!["refundable for the tenant's guests", "nonrefundable for the tenant", "s guests are here"]),
             ("A term of 12-18 months, self-insured.", vec!["A term of 12", "18 months, self-insured", "12-18 months, self", "A term of 1218 months"]),
             ("The ten-\nant pays the rent-\nal fee.", vec!["ant pays the rental", "tenant pays the rent"]),
@@ -465,18 +494,25 @@ mod tests {
         assert_eq!(Contract::new(vec![]).find("The Tenant shall pay"), Lookup::Missing);
     }
 
+    /// A quote can leave out a "not" or an exception, so the words around it are always given,
+    /// except where a paragraph clearly starts or ends.
     #[test]
-    fn the_words_a_quote_leaves_out_of_its_sentence_are_given() {
-        let rest = |text: &str, quote: &str| place(&[text], quote).map(|p| (p.before, p.after)).unwrap();
-        let some = |s: &str| Some(s.to_string());
-        assert_eq!(rest("The Tenant shall not pay the taxes on land.", "pay the taxes on land."), (some("The Tenant shall not"), None));
-        assert_eq!(rest(LEASE, "The Tenant shall not sublease the premises"), (None, some("without written consent of the Landlord")));
-        assert_eq!(rest(LEASE, "The Landlord may enter on 48 hours notice."), (None, None));
-        assert_eq!(rest("1.1 It ends. 1.2 The rent is due. (a) No pets are allowed.", "The rent is due"), (None, None));
-        assert_eq!(rest("The Tenant shall not: (a) keep any pets; (b) smoke.", "keep any pets"), (some("The Tenant shall not: (a)"), some("; (b) smoke")));
-        assert_eq!(rest("Acme Inc. shall pay all costs.", "shall pay all costs").0, some("Acme Inc."));
+    fn the_words_just_before_and_after_a_quote_are_given() {
+        for (text, quote, before, after) in [
+            ("The Tenant shall not pay the taxes on land.", "pay the taxes on land.", "The Tenant shall not", ""),
+            ("The Tenant shall not, under Sec. 4.2, pay the taxes on land.", "pay the taxes on land", "The Tenant shall not, under Sec. 4.2,", ""),
+            ("The Tenant shall not, under Sec.\n4.2 Pay the taxes on land.", "Pay the taxes on land", "The Tenant shall not, under Sec. 4.2", ""),
+            ("The Tenant shall not:\n(a) smoke indoors;\n(b) sublet the whole flat.\n(c) Keep pets.", "sublet the whole flat", "The Tenant shall not: (a) smoke indoors; (b)", ". (c) Keep pets."),
+            ("The Tenant may sublet, subject to Sec. 4.2 and only with consent.", "The Tenant may sublet", "", ", subject to Sec. 4.2 and only with consent."),
+            ("5. RENT\n5.1 The Tenant shall pay rent.\n5.2 The rent is due monthly.", "The Tenant shall pay rent.", "5. RENT 5.1", ". 5.2 The rent is due monthly."),
+            ("5.1 The Tenant shall pay every month.\n5.2 The rent is due early.\n5.3 No pets are allowed.", "The rent is due early.", "", ""),
+            ("a fee of €\u{A0}250 per month for the long-\nterm lease of the unit", "lease of the unit", "a fee of € 250 per month for the long- term", ""),
+        ] {
+            let place = place(&[text], quote).unwrap_or_else(|| panic!("{quote}"));
+            assert_eq!((place.before.as_deref().unwrap_or(""), place.after.as_deref().unwrap_or("")), (before, after), "{quote}");
+        }
         let long = format!("It is agreed {}that the rent is due.", "and also agreed ".repeat(9));
-        assert!(rest(&long, "the rent is due").0.unwrap().starts_with("... "));
+        assert_eq!(place(&[&long], "the rent is due").unwrap().before.unwrap().split(' ').count(), WORDS_AROUND);
         assert!(place(&["No pets are allowed. No pets are allowed."], "No pets are allowed").unwrap().several);
         assert!(!place(&[LEASE], "The term ends on March 31, 2031").unwrap().several);
     }
