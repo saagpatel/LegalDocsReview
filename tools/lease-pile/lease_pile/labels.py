@@ -142,7 +142,8 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
         raise ValueError("the quote runs over more than one sentence: each needs a label of its own")
     # "7. No smoking." has no title, so its number belongs to the sentence. A label may leave it out.
     spans = [clause.text[a:b] for a, b in touched]
-    spans += [one[number.end() :] for one in spans if (number := NUMBER.match(one))]
+    # Only at the beginning of the clause. Further on "10.5 percent a year" begins with an amount.
+    spans += [clause.text[number.end() : b] for a, b in touched if a == 0 and (number := NUMBER.match(clause.text))]
     if len(quote.split()) <= FEW_WORDS and quote.strip(" .;") not in {one.strip(" .;") for one in spans}:
         raise ValueError("the quote is too short to show anything")
     for name in ("limit", "trigger"):

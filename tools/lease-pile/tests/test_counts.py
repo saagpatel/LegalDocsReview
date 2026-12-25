@@ -129,6 +129,17 @@ class Reading(unittest.TestCase):
         self.assertEqual(([row["clause"] for row in whole.open if row["lease"].endswith("1")], whole.look[0]["sentences"]), (["2"], [long, long]))
         self.assertEqual(read(lines([label(1, 1, long), label(1, 1, long, "play the piano")]), made).look, [])
 
+    def test_a_short_label_may_leave_out_the_number_of_the_clause_but_no_amount(self) -> None:
+        for text, quote, fine in (
+            ("1. No smoking.", "No smoking.", True), ("1. Interest. Late sums bear:\n10.5 percent a year", "percent a year", False),
+            ("1. Interest. Late sums bear:\n10.5 percent a year", "10.5 percent a year", True), ("1. Rent. Rent is due monthly. Section 9 does not apply.", "does not apply", False),
+        ):  # fmt: skip
+            made = pile()
+            made.db.execute("UPDATE clauses SET text = ?, heading = ? WHERE lease = 1 AND number = '1'", (text, text.split(". ")[1].rstrip(".")))
+            with self.subTest(text=text, quote=quote):
+                refused = read([json.dumps(label(1, 1, quote))], made).refused
+                self.assertEqual([reason for _, reason in refused], [] if fine else ["the quote is too short to show anything"])
+
     def test_words_of_duty(self) -> None:
         for text, number in (("is not permitted to smoke", 1), ("covenants to pay the rent and is prohibited from dancing", 2), ("are not allowed or required", 1), ("is kind", 0), ("Covenant of Quiet Enjoyment", 0), ("Tenant covenants and agrees to pay", 2)):
             self.assertEqual(len(DUTY_WORDS.findall(text)), number, text)
