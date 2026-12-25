@@ -2,16 +2,21 @@
 //!
 //! The app holds a lock on a file there as long as it runs, and takes it before it opens the
 //! database. The system lets go of the lock when the process ends, also after a crash.
+//! An older version of the app does not know the lock and can still run beside this one.
 
 use std::fs::{self, File, TryLockError};
+use std::io::Write;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
+use tauri::{AppHandle, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
 use crate::db::Database;
 use crate::error::AppError;
 
-/// The app keeps this as long as it runs.
+/// The lock. It is part of the open database, so nobody can have one without the other.
 #[derive(Debug)]
 pub struct InUse(#[allow(dead_code)] File);
 
@@ -32,11 +37,10 @@ impl<E: Into<AppError>> From<E> for Refused {
 
 /// Opens the database, but only as the one copy of the app that uses this folder. Without the lock,
 /// whatever the reason, nothing in the folder is opened.
-pub fn open(app_data: &Path) -> Result<(InUse, Database), Refused> {
+pub fn open(app_data: &Path) -> Result<Database, Refused> {
     fs::create_dir_all(app_data)?;
     let in_use = lock(app_data)?;
-    let database = Database::new(&app_data.join("legal_docs_review.db"))?;
-    Ok((in_use, database))
+    Ok(Database::open(&app_data.join("legal_docs_review.db"), in_use)?)
 }
 
 fn lock(app_data: &Path) -> Result<InUse, Refused> {
@@ -50,6 +54,35 @@ fn lock(app_data: &Path) -> Result<InUse, Refused> {
         }
     }
     Err(Refused::AlreadyOpen)
+}
+
+/// The words of a refusal, kept until the app can show them.
+struct NotStarted(String);
+
+/// Keeps a refusal for [`say_if_refused`]. The message is not shown while the app is still being set
+/// up. The words go to the terminal first, in case no message can be shown.
+pub fn remember(app: &AppHandle, refused: &Refused) {
+    let _ = writeln!(std::io::stderr(), "{refused}");
+    app.manage(NotStarted(refused.to_string()));
+}
+
+/// Shows why the app does not start, and ends it. Showing does not hold up the app's events, so a
+/// person can also quit it.
+pub fn say_if_refused(app: &AppHandle) {
+    let Some(refused) = app.try_state::<NotStarted>() else { return };
+    let end = EndsTheApp(app.clone());
+    let message = app.dialog().message(&refused.0).title("LegalDocs").kind(MessageDialogKind::Warning);
+    message.show(move |_| drop(end));
+}
+
+/// Ends the app when it is dropped: after the message was read, and also when it could not be shown.
+/// There is no window, so nobody could end the app otherwise.
+struct EndsTheApp(AppHandle);
+
+impl Drop for EndsTheApp {
+    fn drop(&mut self) {
+        self.0.exit(1);
+    }
 }
 
 #[cfg(test)]
@@ -71,6 +104,7 @@ mod tests {
         assert!(matches!(open(dir.path()), Err(Refused::AlreadyOpen)));
         assert!(!has_database(dir.path()));
         drop(first);
+        // The open database holds the lock, whatever else is dropped.
         let first = open(dir.path()).unwrap();
         assert!(has_database(dir.path()));
         assert!(matches!(open(dir.path()), Err(Refused::AlreadyOpen)));
