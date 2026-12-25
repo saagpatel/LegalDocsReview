@@ -31,14 +31,19 @@ pub struct CreateDocument {
     pub contract_type: String,
 }
 
+#[cfg(test)]
 pub fn insert(conn: &Connection, doc: &CreateDocument) -> AppResult<Document> {
-    let id = uuid::Uuid::new_v4().to_string();
+    insert_as(conn, &uuid::Uuid::new_v4().to_string(), doc)
+}
+
+/// The caller chooses the id, because the stored file is named after it.
+pub fn insert_as(conn: &Connection, id: &str, doc: &CreateDocument) -> AppResult<Document> {
     conn.execute(
         "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![id, doc.filename, doc.original_path, doc.stored_path, doc.file_hash, doc.file_size, doc.contract_type],
     )?;
-    get_by_id(conn, &id)
+    get_by_id(conn, id)
 }
 
 pub fn get_by_id(conn: &Connection, id: &str) -> AppResult<Document> {
