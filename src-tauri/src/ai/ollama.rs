@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use super::context;
-use super::http::{client_for, refuse_redirect};
+use super::http::{client_for, reason as why, refuse_redirect, OLLAMA_ANSWER, QUICK_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -97,7 +97,7 @@ impl OllamaProvider {
         // Ollama answers a path that starts with two slashes with a redirect.
         let base_url = base_url.trim().trim_end_matches('/').to_string();
         Self {
-            client: client_for(&base_url),
+            client: client_for(&base_url, OLLAMA_ANSWER),
             base_url,
             model,
             limit: Mutex::new(None),
@@ -128,7 +128,7 @@ impl OllamaProvider {
             return Ok((true, true));
         }
         let url = self.url("/api/version")?;
-        let reply = self.client.get(&url).send().await.ok();
+        let reply = self.client.get(&url).timeout(QUICK_ANSWER).send().await.ok();
         if let Some(r) = &reply {
             refuse_redirect(r, "/api/version")?;
         }
@@ -162,6 +162,7 @@ impl OllamaProvider {
             let resp = self
                 .client
                 .post(&url)
+                .timeout(QUICK_ANSWER)
                 .json(&serde_json::json!({ "model": self.model }))
                 .send()
                 .await
@@ -256,7 +257,7 @@ impl OllamaProvider {
                 .json(&request)
                 .send()
                 .await
-                .map_err(|e| fail(format!("Ollama connection failed: {e}")))?;
+                .map_err(|e| fail(format!("Ollama connection failed: {}", why(&e))))?;
 
             refuse_redirect(&response, "/api/generate")?;
             if !response.status().is_success() {
@@ -276,7 +277,7 @@ impl OllamaProvider {
             let ollama_resp: OllamaResponse = response
                 .json()
                 .await
-                .map_err(|e| fail(format!("Failed to parse Ollama response: {e}")))?;
+                .map_err(|e| fail(format!("Failed to parse Ollama response: {}", why(&e))))?;
 
             // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false).
             // Only where the version is unknown is the model's own count checked.

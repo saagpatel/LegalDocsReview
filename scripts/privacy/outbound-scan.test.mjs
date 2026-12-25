@@ -169,6 +169,21 @@ it.each([
     "src-tauri/src/commands/document_commands.rs",
     "run_full_analysis(&db, p, &id).await",
   ],
+  // Something new that is sent through a function that sends already.
+  [
+    CLAUDE,
+    "async fn compare_history(&self, all: &str) { self.call_api(SYSTEM, all, 4096).await }",
+  ],
+  [
+    "src-tauri/src/ai/openai.rs",
+    "async fn compare_history(&self, all: &str) { self.call_api(SYSTEM, all, 4096, true).await }",
+  ],
+  [
+    OLLAMA,
+    "async fn compare_history(&self, all: &str) { self.generate_text(SYSTEM, all).await }",
+  ],
+  [OLLAMA, "self.generate_json(SYSTEM, all).await"],
+  [OLLAMA, "self.generate(SYSTEM, all, false, 0.3, 2048).await"],
   ["src/pages/Upload.tsx", "await analyzeDocument(doc.id);"],
   ["src/pages/Upload.tsx", 'invoke("analyze_document", { documentId })'],
   [REVIEW, "useEffect(() => { handleAnalyze(); }, []);"],

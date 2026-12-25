@@ -6,7 +6,7 @@
   },
   "networkCalls": {
     "src-tauri/src/ai/claude.rs": 2,
-    "src-tauri/src/ai/http.rs": 2,
+    "src-tauri/src/ai/http.rs": 3,
     "src-tauri/src/ai/ollama.rs": 4,
     "src-tauri/src/ai/openai.rs": 2,
     "src-tauri/src/error.rs": 2
@@ -25,6 +25,20 @@
     "self.client": {
       "src-tauri/src/ai/ollama.rs": 1
     },
+    "generate_text": {
+      "src-tauri/src/ai/ollama.rs": 2
+    },
+    "generate_json": {
+      "src-tauri/src/ai/ollama.rs": 3
+    },
+    "generate": {
+      "src/pages/Reports.tsx": 1,
+      "src-tauri/src/ai/ollama.rs": 5
+    },
+    "call_api": {
+      "src-tauri/src/ai/claude.rs": 4,
+      "src-tauri/src/ai/openai.rs": 4
+    },
     "create_provider": {
       "src/pages/Settings.tsx": 1,
       "src-tauri/src/ai/factory.rs": 1,
@@ -37,6 +51,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/analysis/reading.rs": 1
     },
     "score_risk": {
@@ -44,6 +59,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/analysis/mod.rs": 1
     },
     "generate_summary": {
@@ -51,6 +67,7 @@
       "src-tauri/src/ai/ollama.rs": 1,
       "src-tauri/src/ai/openai.rs": 1,
       "src-tauri/src/ai/provider.rs": 1,
+      "src-tauri/src/ai/until_changed.rs": 2,
       "src-tauri/src/commands/report_commands.rs": 1
     },
     "run_full_analysis": {
@@ -118,20 +135,27 @@
     "src-tauri/src/navigation.rs": [
       ".on_navigation(|_, url| is_own_page(url, tauri::is_dev()))"
     ],
+    "src-tauri/src/ai/factory.rs": [
+      "Ok(Arc::new(UntilChanged::new(provider)))"
+    ],
+    "src-tauri/src/commands/settings_commands.rs": [
+      "store(&db, &key, &value, stop_what_is_running)"
+    ],
     "src-tauri/src/ai/http.rs": [
+      "Client::builder().redirect(Policy::none()).timeout(limit)",
       ".filter(|h| is_this_mac(h)) { builder = builder.no_proxy();",
       "builder = builder.resolve_to_addrs(host, &here"
     ],
     "src-tauri/src/ai/claude.rs": [
       "const API_URL: &str = \"https://api.anthropic.com/v1/messages\";",
-      "client: client_for(API_URL)"
+      "client: client_for(API_URL, ONLINE_ANSWER)"
     ],
     "src-tauri/src/ai/openai.rs": [
       "const API_URL: &str = \"https://api.openai.com/v1/chat/completions\";",
-      "client: client_for(API_URL)"
+      "client: client_for(API_URL, ONLINE_ANSWER)"
     ],
     "src-tauri/src/ai/ollama.rs": [
-      "client: client_for(&base_url)",
+      "client: client_for(&base_url, OLLAMA_ANSWER)",
       "let url = self.url(\"/api/version\")?;",
       "let url = self.url(\"/api/show\").ok()?;",
       "let url = self.url(\"/api/generate\")?;",

@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use super::http::client_for;
+use super::http::{client_for, reason, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -43,7 +43,7 @@ struct ClaudeContent {
 impl ClaudeProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: client_for(API_URL),
+            client: client_for(API_URL, ONLINE_ANSWER),
             api_key,
             model: model.unwrap_or_else(|| "claude-sonnet-4-5-20250929".to_string()),
         }
@@ -69,7 +69,7 @@ impl ClaudeProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| AppError::AiProvider(format!("Claude API connection failed: {e}")))?;
+            .map_err(|e| AppError::AiProvider(format!("Claude API connection failed: {}", reason(&e))))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -80,7 +80,7 @@ impl ClaudeProvider {
         }
 
         let claude_resp: ClaudeResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse Claude response: {e}")))?;
+            .map_err(|e| AppError::AiProvider(format!("Failed to parse Claude response: {}", reason(&e))))?;
 
         claude_resp
             .content

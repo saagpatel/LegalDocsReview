@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use super::http::client_for;
+use super::http::{client_for, reason, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -54,7 +54,7 @@ struct OpenAiMessageResponse {
 impl OpenAiProvider {
     pub fn new(api_key: String, model: Option<String>) -> Self {
         Self {
-            client: client_for(API_URL),
+            client: client_for(API_URL, ONLINE_ANSWER),
             api_key,
             model: model.unwrap_or_else(|| "gpt-4o".to_string()),
         }
@@ -92,7 +92,7 @@ impl OpenAiProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| AppError::AiProvider(format!("OpenAI connection failed: {e}")))?;
+            .map_err(|e| AppError::AiProvider(format!("OpenAI connection failed: {}", reason(&e))))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -103,7 +103,7 @@ impl OpenAiProvider {
         }
 
         let oai_resp: OpenAiResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse OpenAI response: {e}")))?;
+            .map_err(|e| AppError::AiProvider(format!("Failed to parse OpenAI response: {}", reason(&e))))?;
 
         oai_resp
             .choices

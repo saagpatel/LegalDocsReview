@@ -2,6 +2,7 @@
 
 use reqwest::{header::LOCATION, redirect::Policy, Client, Response, Url};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use crate::error::{AppError, AppResult};
 
@@ -21,11 +22,27 @@ fn is_this_mac(host: &str) -> bool {
         })
 }
 
-/// The client for requests to `address`. It never follows a redirect, which would take the contract
+/// How long one answer may take, from the question to its last word. A model on this Mac may write for
+/// a long time, and nothing arrives before it is done.
+pub(super) const ONLINE_ANSWER: Duration = Duration::from_secs(10 * 60);
+pub(super) const OLLAMA_ANSWER: Duration = Duration::from_secs(60 * 60);
+/// For questions that need no model, such as the version.
+pub(super) const QUICK_ANSWER: Duration = Duration::from_secs(30);
+
+/// What went wrong with a request, in words that say when the time was up.
+pub(super) fn reason(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "there was no full answer within the time limit, so the app stopped waiting".to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+/// The client for requests to `address`, which waits at most `limit` for an answer. It never follows a redirect, which would take the contract
 /// to an address nobody chose. A server on this Mac is also asked without the system's proxy, and
 /// its name is not looked up, so that nothing on the way there leaves the Mac.
-pub(super) fn client_for(address: &str) -> Client {
-    let mut builder = Client::builder().redirect(Policy::none());
+pub(super) fn client_for(address: &str, limit: Duration) -> Client {
+    let mut builder = Client::builder().redirect(Policy::none()).timeout(limit);
     let url = Url::parse(address).ok();
     if let Some(host) = url
         .as_ref()
@@ -159,7 +176,7 @@ mod tests {
             );
         }
         // An address elsewhere does use the proxy, which shows that the setting works.
-        let _ = client_for("http://ollama.example")
+        let _ = client_for("http://ollama.example", QUICK_ANSWER)
             .get("http://ollama.example/")
             .send()
             .await;
@@ -182,6 +199,16 @@ mod tests {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success() && text.contains("1 passed"), "{text}");
         assert_eq!(paths(&proxy), ["http://ollama.example/"]);
+    }
+
+    #[tokio::test]
+    async fn a_server_that_takes_a_request_and_never_answers_is_given_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let _open = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
+        let asked = client_for(&url, Duration::from_millis(300)).post(&url).body("a contract").send();
+        let error = asked.await.unwrap_err();
+        assert!(reason(&error).contains("within the time limit"), "{error:?}");
     }
 
     #[tokio::test]

@@ -24,5 +24,5 @@
     "toCloud": "For a model whose name ends in \"cloud\", Ollama passes the contract on to its own servers, also when Ollama runs on this Mac.",
     "toNowhere": "No full address yet. It must start with http:// or https://."
   },
-  "when": "Only when you analyze a contract or make a report."
+  "when": "Only when you analyze a contract or make a report. If you choose another provider, address or model while that runs, the app stops it and sends nothing more to the one before."
 }
