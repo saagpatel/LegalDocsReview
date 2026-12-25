@@ -2,6 +2,8 @@ mod risk_rules;
 pub(crate) mod reading;
 pub(crate) mod verify;
 #[cfg(test)]
+mod verify_tests;
+#[cfg(test)]
 mod reading_flow_tests;
 
 use std::sync::Arc;
@@ -124,7 +126,28 @@ pub async fn run_risk_assessment(
     // recorded) nothing may be called missing.
     let complete = extraction.coverage.as_ref().is_some_and(|c| c.is_whole());
 
-    let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
+    // Check every quote against the contract. A clause whose quote is not in the text stays in the
+    // result as present but not confirmed: it raises no missing flag, the model that scores does
+    // not see it, and it does not move the score.
+    backfill_pages(db, document_id).await;
+    let (read_pages, _) = {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        pages_to_read(&conn, document_id)?
+    };
+    let checks = verify::check_clauses(&read_pages, &extraction.clauses);
+    let seen = verify::confirmed_only(&extraction, &checks);
+    let total = extraction.clauses.len();
+    let unconfirmed = total - seen.clauses.len();
+    if total > 0 && seen.clauses.is_empty() {
+        let error = AppError::Validation(format!(
+            "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made. The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
+        ));
+        let conn = db.conn.lock().expect("db lock poisoned");
+        documents::update_status(&conn, document_id, "extracted", Some(&error.to_string()))?;
+        return Err(error);
+    }
+
+    let mut risk_result = provider.score_risk(&seen, &contract_type).await?;
     let mut left_out_flags: Vec<RiskFlag> = Vec::new();
 
     if !complete {
@@ -149,7 +172,24 @@ pub async fn run_risk_assessment(
         );
     }
 
-    // Apply rule-based risk checks
+    if unconfirmed > 0 {
+        risk_rules::note_unconfirmed(&mut risk_result.flags, &seen.unconfirmed_types);
+        let titles: Vec<String> = extraction
+            .clauses
+            .iter()
+            .zip(&checks)
+            .filter(|(_, k)| !verify::is_confirmed(k))
+            .map(|(c, _)| c.title.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        // A paragraph of its own, so that the report can tell it from the model's summary.
+        risk_result.summary = format!(
+            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract or is too short to check): {}. The model did not see them when it gave the score.\n\n{}",
+            titles.join(", "),
+            risk_result.summary
+        );
+    }
+
+    // Apply rule-based risk checks. They look at every clause, confirmed or not.
     let rule_flags = risk_rules::apply_rules(&extraction, &contract_type, complete);
     risk_result.flags.extend(rule_flags);
 
@@ -174,6 +214,7 @@ pub async fn run_risk_assessment(
             } else {
                 Some(serde_json::to_string(&left_out_flags).map_err(AppError::Json)?)
             },
+            unconfirmed_clauses: unconfirmed as i32,
             summary: Some(risk_result.summary),
             ai_provider: provider.name().to_string(),
         },
@@ -262,6 +303,7 @@ mod tests {
     fn stored_extraction(db: &Database, coverage: Option<Coverage>) -> (String, String) {
         let conn = db.conn.lock().unwrap();
         let doc = insert_doc(&conn);
+        documents::update_text(&conn, &doc, "A short lease.", 1).unwrap();
         let data = serde_json::json!({
             "parties": [], "effective_date": null, "termination_date": null, "clauses": [],
             "contract_type": "lease", "raw_json": "", "coverage": coverage,
