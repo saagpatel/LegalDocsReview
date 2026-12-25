@@ -1,8 +1,10 @@
 use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
+use super::context;
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -11,7 +13,12 @@ pub struct OllamaProvider {
     client: Client,
     base_url: String,
     model: String,
+    /// The model's context limit, read once from `/api/show`.
+    limit: Mutex<Option<usize>>,
 }
+
+const EXTRACT_PREDICT: usize = 4096;
+const TEXT_PREDICT: usize = 2048;
 
 #[derive(Serialize)]
 struct OllamaRequest {
@@ -19,16 +26,11 @@ struct OllamaRequest {
     prompt: String,
     system: String,
     stream: bool,
-    format: String,
-    options: OllamaOptions,
-}
-
-#[derive(Serialize)]
-struct OllamaGenerateRequest {
-    model: String,
-    prompt: String,
-    system: String,
-    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    /// Overflow must be an error, never a silent cut.
+    truncate: bool,
+    shift: bool,
     options: OllamaOptions,
 }
 
@@ -36,11 +38,47 @@ struct OllamaGenerateRequest {
 struct OllamaOptions {
     temperature: f64,
     num_predict: i32,
+    num_ctx: i32,
 }
 
 #[derive(Deserialize)]
 struct OllamaResponse {
     response: String,
+    #[serde(default)]
+    prompt_eval_count: Option<usize>,
+    #[serde(default)]
+    done_reason: Option<String>,
+}
+
+/// Reads the context limit out of an `/api/show` reply: the `model_info` key that ends in
+/// `.context_length` (for example `llama.context_length`).
+pub(crate) fn context_limit_from_show(body: &serde_json::Value) -> Option<usize> {
+    body.get("model_info")?
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.ends_with(".context_length"))
+        .and_then(|(_, v)| v.as_u64())
+        .map(|v| v as usize)
+}
+
+/// Compares what the model counted with the estimate. A reply that was cut for length after the
+/// prompt grew past the estimate means the estimate was too low, so the window must not count as read.
+pub(crate) fn check_counts(
+    prompt_eval_count: Option<usize>,
+    estimated_prompt_tokens: usize,
+    done_reason: Option<&str>,
+) -> AppResult<()> {
+    if let Some(counted) = prompt_eval_count {
+        if counted > estimated_prompt_tokens {
+            if done_reason == Some("length") {
+                return Err(AppError::AiProvider(format!(
+                    "The model counted {counted} prompt tokens, more than the {estimated_prompt_tokens} estimated, and its reply was cut short"
+                )));
+            }
+            log::warn!("Ollama counted {counted} prompt tokens, more than the estimate of {estimated_prompt_tokens}");
+        }
+    }
+    Ok(())
 }
 
 impl OllamaProvider {
@@ -49,19 +87,67 @@ impl OllamaProvider {
             client: Client::new(),
             base_url,
             model,
+            limit: Mutex::new(None),
         }
     }
 
-    async fn generate_json(&self, system: &str, prompt: &str) -> AppResult<String> {
+    /// The model's context limit. Falls back to a conservative value if `/api/show` says nothing.
+    async fn model_limit(&self) -> usize {
+        if let Some(l) = *self.limit.lock().expect("limit lock poisoned") {
+            return l;
+        }
+        let url = format!("{}/api/show", self.base_url);
+        let found = async {
+            let resp = self
+                .client
+                .post(&url)
+                .json(&serde_json::json!({ "model": self.model }))
+                .send()
+                .await
+                .ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let body: serde_json::Value = resp.json().await.ok()?;
+            context_limit_from_show(&body)
+        }
+        .await;
+        let limit = found.unwrap_or(context::FALLBACK_LIMIT);
+        *self.limit.lock().expect("limit lock poisoned") = Some(limit);
+        limit
+    }
+
+    /// One call, with the same guard everywhere: num_ctx from the estimate and the model's limit,
+    /// truncate and shift off, and a refusal before sending if the call cannot fit.
+    async fn generate(
+        &self,
+        system: &str,
+        prompt: &str,
+        json: bool,
+        temperature: f64,
+        num_predict: usize,
+    ) -> AppResult<String> {
+        let limit = self.model_limit().await;
+        let prompt_bytes = system.len() + prompt.len();
+        let plan = context::plan(prompt_bytes, num_predict, limit);
+        if !plan.fits {
+            return Err(AppError::AiProvider(format!(
+                "This text is too long for the model: it needs about {} tokens and the model holds {limit}",
+                plan.need
+            )));
+        }
         let request = OllamaRequest {
             model: self.model.clone(),
             prompt: prompt.to_string(),
             system: system.to_string(),
             stream: false,
-            format: "json".to_string(),
+            format: json.then(|| "json".to_string()),
+            truncate: false,
+            shift: false,
             options: OllamaOptions {
-                temperature: 0.1,
-                num_predict: 4096,
+                temperature,
+                num_predict: num_predict as i32,
+                num_ctx: plan.num_ctx as i32,
             },
         };
 
@@ -85,42 +171,20 @@ impl OllamaProvider {
         let ollama_resp: OllamaResponse = response.json().await
             .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
 
+        check_counts(
+            ollama_resp.prompt_eval_count,
+            context::estimate_tokens(prompt_bytes),
+            ollama_resp.done_reason.as_deref(),
+        )?;
         Ok(ollama_resp.response)
     }
 
+    async fn generate_json(&self, system: &str, prompt: &str) -> AppResult<String> {
+        self.generate(system, prompt, true, 0.1, EXTRACT_PREDICT).await
+    }
+
     async fn generate_text(&self, system: &str, prompt: &str) -> AppResult<String> {
-        let request = OllamaGenerateRequest {
-            model: self.model.clone(),
-            prompt: prompt.to_string(),
-            system: system.to_string(),
-            stream: false,
-            options: OllamaOptions {
-                temperature: 0.3,
-                num_predict: 2048,
-            },
-        };
-
-        let url = format!("{}/api/generate", self.base_url);
-        let response = self
-            .client
-            .post(&url)
-            .json(&request)
-            .send()
-            .await
-            .map_err(|e| AppError::AiProvider(format!("Ollama connection failed: {e}")))?;
-
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            return Err(AppError::AiProvider(format!(
-                "Ollama returned {status}: {body}"
-            )));
-        }
-
-        let ollama_resp: OllamaResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse Ollama response: {e}")))?;
-
-        Ok(ollama_resp.response)
+        self.generate(system, prompt, false, 0.3, TEXT_PREDICT).await
     }
 }
 
@@ -169,6 +233,8 @@ fn parse_extraction_response(json_str: &str) -> AppResult<ExtractionResponse> {
         clauses,
         contract_type: raw.contract_type.unwrap_or_default(),
         raw_json: json_str.to_string(),
+        coverage: None,
+        unconfirmed_types: Vec::new(),
     })
 }
 
@@ -263,6 +329,13 @@ impl AiProvider for OllamaProvider {
         "ollama"
     }
 
+    async fn text_budget_bytes(&self, contract_type: &ContractType) -> AppResult<Option<usize>> {
+        let limit = self.model_limit().await;
+        let scaffold = prompts::extraction_system_prompt(contract_type).len()
+            + prompts::extraction_user_prompt("", contract_type).len();
+        Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
+    }
+
     async fn extract_clauses(
         &self,
         text: &str,
@@ -282,7 +355,7 @@ impl AiProvider for OllamaProvider {
         let system = prompts::risk_system_prompt().to_string();
         let extraction_json = serde_json::to_string_pretty(extraction)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
-        let prompt = prompts::risk_user_prompt(&extraction_json, contract_type);
+        let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.generate_json(&system, &prompt).await?;
         parse_risk_response(&response)
     }

@@ -135,7 +135,7 @@ impl AiProvider for OpenAiProvider {
         let system = prompts::risk_system_prompt().to_string();
         let extraction_json = serde_json::to_string_pretty(extraction)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
-        let prompt = prompts::risk_user_prompt(&extraction_json, contract_type);
+        let prompt = prompts::risk_user_prompt(extraction, &extraction_json, contract_type);
         let response = self.call_api(&system, &prompt, 2048, true).await?;
         super::ollama::parse_risk_response_public(&response)
     }

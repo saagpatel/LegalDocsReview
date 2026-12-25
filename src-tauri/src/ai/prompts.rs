@@ -1,4 +1,4 @@
-use crate::ai::types::ContractType;
+use crate::ai::types::{ContractType, ExtractionResponse};
 
 pub fn extraction_system_prompt(contract_type: &ContractType) -> String {
     format!(
@@ -16,13 +16,56 @@ pub fn extraction_user_prompt(text: &str, contract_type: &ContractType) -> Strin
          RULES:\n\
          1. Quote exact text from the document — do not paraphrase\n\
          2. Use null for any clause or field not found in the document\n\
-         3. Respond with ONLY the JSON object below — no other text\n\n\
+         3. Lines like [Page 3] only mark where a page starts. Never copy them into a quote\n\
+         4. Respond with ONLY the JSON object below — no other text\n\n\
          JSON Schema:\n{}\n\n\
          DOCUMENT TEXT:\n---\n{}\n---",
         contract_type.display_name(),
         schema,
         text
     )
+}
+
+/// Clause types the extraction schema asks for, per contract type.
+pub fn expected_clause_types(contract_type: &ContractType) -> &'static [&'static str] {
+    match contract_type {
+        ContractType::Nda => &[
+            "definition_of_confidential_info",
+            "obligations_of_receiving_party",
+            "exclusions",
+            "term_and_duration",
+            "return_of_materials",
+            "remedies",
+            "non_solicitation",
+            "governing_law",
+            "dispute_resolution",
+        ],
+        ContractType::ServiceAgreement => &[
+            "scope_of_services",
+            "payment_terms",
+            "term_and_termination",
+            "indemnification",
+            "limitation_of_liability",
+            "intellectual_property",
+            "confidentiality",
+            "warranties",
+            "force_majeure",
+            "governing_law",
+            "dispute_resolution",
+        ],
+        ContractType::Lease => &[
+            "premises_description",
+            "rent_and_payment",
+            "security_deposit",
+            "lease_term",
+            "maintenance_and_repairs",
+            "use_restrictions",
+            "insurance_requirements",
+            "termination_and_renewal",
+            "default_and_remedies",
+            "governing_law",
+        ],
+    }
 }
 
 fn extraction_schema(contract_type: &ContractType) -> &'static str {
@@ -38,7 +81,29 @@ pub fn risk_system_prompt() -> &'static str {
      You MUST respond with valid JSON only — no markdown, no explanations, no preamble."
 }
 
-pub fn risk_user_prompt(extraction_json: &str, contract_type: &ContractType) -> String {
+/// Lines added to the risk prompt so the model does not report what was never read or never confirmed.
+fn risk_reading_note(extraction: &ExtractionResponse) -> String {
+    let mut note = String::new();
+    if extraction.coverage.as_ref().is_none_or(|c| !c.complete) {
+        note.push_str(
+            "6. Only part of the contract was read. Do NOT report any clause as missing or absent.\n",
+        );
+    }
+    if !extraction.unconfirmed_types.is_empty() {
+        note.push_str(&format!(
+            "7. These clause types are present but unconfirmed: {}. Do NOT report them as missing and do not score them.\n",
+            extraction.unconfirmed_types.join(", ")
+        ));
+    }
+    note
+}
+
+pub fn risk_user_prompt(
+    extraction: &ExtractionResponse,
+    extraction_json: &str,
+    contract_type: &ContractType,
+) -> String {
+    let note = risk_reading_note(extraction);
     format!(
         "Analyze the following extracted clauses from a {} and provide a risk assessment.\n\n\
          RULES:\n\
@@ -47,10 +112,11 @@ pub fn risk_user_prompt(extraction_json: &str, contract_type: &ContractType) -> 
          3. Flag specific issues with severity, description, and fix suggestions\n\
          4. Common risks: missing indemnification cap, one-sided termination, auto-renewal traps, \
             broad non-compete, unlimited liability, missing governing law\n\
-         5. Respond with ONLY the JSON object below — no other text\n\n\
+         5. Respond with ONLY the JSON object below — no other text\n{}\n\
          JSON Schema:\n{}\n\n\
          EXTRACTED CLAUSES:\n---\n{}\n---",
         contract_type.display_name(),
+        note,
         RISK_ASSESSMENT_SCHEMA,
         extraction_json
     )
