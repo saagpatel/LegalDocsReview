@@ -17,6 +17,9 @@ use crate::data_folder::DataFolder;
 use crate::db::Database;
 use crate::error::AppError;
 
+/// The file that is locked.
+pub const LOCK: &str = "in-use.lock";
+
 /// The lock and the folder it is in. They are part of the open database, so nobody can have one
 /// without the other.
 #[derive(Debug)]
@@ -47,9 +50,9 @@ pub fn open(app_data: &Path) -> Result<Database, Refused> {
     Ok(Database::open(lock(app_data)?)?)
 }
 
-pub(crate) fn lock(app_data: &Path) -> Result<InUse, Refused> {
+fn lock(app_data: &Path) -> Result<InUse, Refused> {
     let folder = DataFolder::open(app_data)?;
-    let file = folder.open_or_create("in-use.lock")?;
+    let file = folder.open_or_create(LOCK)?;
     // A copy that was just closed can take a moment to end.
     for _ in 0..10 {
         match file.try_lock() {
@@ -143,78 +146,104 @@ mod tests {
         assert!(matches!(open(&folder), Err(Refused::AlreadyOpen)));
     }
 
-    /// Two installations, the second one with an analysis under way, and a link to the first.
+    /// Two installations, the second one with an analysis under way.
     #[cfg(unix)]
-    fn first_copy_and_link(dir: &Path) -> [PathBuf; 3] {
-        let [first, copy, link] = ["first", "copy", "link"].map(|name| dir.join(name));
+    fn two_installations(dir: &Path) -> [PathBuf; 2] {
+        let [first, copy] = ["first", "copy"].map(|name| dir.join(name));
         for folder in [&first, &copy] {
             drop(open(folder).unwrap());
         }
         // Set back at every start, so it shows whether anybody has written there.
-        in_folder(&copy).execute_batch("INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
-            VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing');").unwrap();
-        symlink(&first, &link).unwrap();
-        [first, copy, link]
+        in_folder(&copy).execute_batch(A_DOCUMENT).unwrap();
+        [first, copy]
     }
 
-    #[cfg(unix)]
+    const A_DOCUMENT: &str = "INSERT INTO documents (id, filename, original_path, stored_path, file_hash, file_size, contract_type, processing_status)
+        VALUES ('d', 'Lease.pdf', '', '', '', 1, 'lease', 'analyzing');";
+
     fn in_folder(folder: &Path) -> rusqlite::Connection {
         rusqlite::Connection::open(folder.join("legal_docs_review.db")).unwrap()
     }
 
-    #[cfg(unix)]
-    fn is_untouched(copy: &Path) -> bool {
-        in_folder(copy).query_row("SELECT processing_status FROM documents", [], |row| row.get::<_, String>(0)).unwrap() == "analyzing"
+    fn status(db: &rusqlite::Connection) -> String {
+        db.query_row("SELECT processing_status FROM documents", [], |row| row.get(0)).unwrap()
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_that_leads_to_a_copy_later_changes_nothing() {
+    fn a_folder_that_was_moved_or_replaced_stops_the_start() {
         let dir = tempfile::tempdir().unwrap();
-        let [first, copy, link] = first_copy_and_link(dir.path());
-        let in_use = lock(&link).unwrap();
-        fs::remove_file(&link).unwrap();
-        symlink(&copy, &link).unwrap();
-        let db = Database::open(in_use).unwrap();
-        assert_eq!(db.folder().path, fs::canonicalize(&first).unwrap());
-        assert!(is_untouched(&copy));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_that_takes_the_place_of_the_locked_one_is_noticed_before_anything_is_written() {
-        let dir = tempfile::tempdir().unwrap();
-        let [first, copy, _] = first_copy_and_link(dir.path());
+        let [first, copy] = two_installations(dir.path());
+        let away = dir.path().join("away");
+        let was_moved = |in_use| Database::open(in_use).err().unwrap().to_string().contains("was moved");
         let in_use = lock(&first).unwrap();
+        fs::rename(&first, &away).unwrap();
+        assert!(was_moved(in_use));
+        assert!(!first.exists());
+        let in_use = lock(&away).unwrap();
+        fs::rename(&away, &first).unwrap();
+        fs::rename(&copy, &away).unwrap();
+        let files = || fs::read_dir(&away).unwrap().count();
+        let before = files();
+        assert!(was_moved(in_use));
+        assert_eq!((files(), status(&in_folder(&away)).as_str()), (before, "analyzing"));
+    }
+
+    /// SQLite has the other database open, and the path leads to the own one again.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_is_back_after_sqlite_opened_another_database_stops_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, copy] = two_installations(dir.path());
+        let folder = DataFolder::open(&first).unwrap();
+        let wrong = in_folder(&first);
+        assert!(crate::db::is_in_place(&folder, &wrong).unwrap());
         fs::rename(&first, dir.path().join("away")).unwrap();
         fs::rename(&copy, &first).unwrap();
-        let files = || fs::read_dir(&first).unwrap().count();
-        let before = files();
-        assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"));
-        assert_eq!(files(), before, "SQLite has made its log there");
-        assert!(is_untouched(&first));
+        let wrong = in_folder(&first);
+        fs::rename(&first, &copy).unwrap();
+        fs::rename(dir.path().join("away"), &first).unwrap();
+        assert!(!crate::db::is_in_place(&folder, &wrong).unwrap());
+    }
+
+    #[test]
+    fn a_first_start_a_second_one_and_one_with_a_log_from_a_kill_find_their_documents() {
+        let dir = tempfile::tempdir().unwrap();
+        let [first, killed] = ["first", "killed"].map(|name| dir.path().join(name));
+        let db = open(&first).unwrap();
+        db.conn.lock().unwrap().execute_batch(A_DOCUMENT).unwrap();
+        // As a kill leaves it: the document is only in the log.
+        fs::create_dir(&killed).unwrap();
+        for name in ["legal_docs_review.db", "legal_docs_review.db-wal"] {
+            fs::copy(first.join(name), killed.join(name)).unwrap();
+        }
+        drop(db);
+        for folder in [first, killed] {
+            assert_eq!(status(&open(&folder).unwrap().conn.lock().unwrap()), "extracted");
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_link_in_place_of_the_database_or_the_lock_is_refused() {
+    fn a_folder_that_its_owner_may_not_list_opens() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
-        let [first, copy, _] = first_copy_and_link(dir.path());
-        for name in ["legal_docs_review.db", "in-use.lock"] {
-            let (own, away) = (first.join(name), dir.path().join("away"));
-            fs::rename(&own, &away).unwrap();
-            for target in [copy.join(name), dir.path().join("nothing there")] {
-                let is_there = target.exists();
-                symlink(&target, &own).unwrap();
-                let refused = open(&first).err().unwrap().to_string();
-                assert!(refused.contains(&format!("{name} is a link")), "{refused}");
-                assert_eq!(target.exists(), is_there, "{name}");
-                fs::remove_file(&own).unwrap();
-            }
-            fs::rename(&away, &own).unwrap();
-        }
-        assert!(is_untouched(&copy));
-        open(&first).unwrap();
+        let rights = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
+        rights(0o300);
+        let opened = open(dir.path()).map(drop);
+        rights(0o700);
+        opened.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_place_of_the_lock_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (own, target) = (dir.path().join(LOCK), dir.path().join("nothing there"));
+        symlink(&target, own).unwrap();
+        let refused = open(dir.path()).err().unwrap().to_string();
+        assert!(refused.contains("in-use.lock is a link"), "{refused}");
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

@@ -10,6 +10,7 @@ import {
   Loader2,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { toastUntilClosed } from "@/lib/staying-toast";
 import { useStatus } from "@/components/Status";
 import Loading from "@/components/Loading";
 import {
@@ -258,26 +259,9 @@ function Review({ id }: { id: string | undefined }) {
     setDeleting(true);
     try {
       const note = await deleteDocument(id);
-      if (note) {
-        // The only place that says where a contract may still be, so it stays until it is closed.
-        toast.success(
-          (shown) => (
-            <span className="min-w-0 [overflow-wrap:anywhere]">
-              {name} was deleted. {note}{" "}
-              <button
-                type="button"
-                className="font-medium underline"
-                onClick={() => toast.dismiss(shown.id)}
-              >
-                Close
-              </button>
-            </span>
-          ),
-          { duration: Infinity },
-        );
-      } else {
-        toast.success(`${name} was deleted`);
-      }
+      // The only place that says where a contract may still be, so it stays until it is closed.
+      if (note) toastUntilClosed(`${name} was deleted. ${note}`);
+      else toast.success(`${name} was deleted`);
       if (isOpen.current) navigate("/");
     } catch (err) {
       isDeleting.current = false;

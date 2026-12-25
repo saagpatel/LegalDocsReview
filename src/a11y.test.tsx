@@ -7,7 +7,8 @@ import {
   within,
 } from "@testing-library/react";
 import axe from "axe-core";
-import toast from "react-hot-toast";
+import toast, { type Toast } from "react-hot-toast";
+import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
@@ -15,7 +16,7 @@ import { open as pickFile } from "@/__mocks__/tauri-dialog";
 import App from "./App";
 
 vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn() },
+  default: { dismiss: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
 const doc = {
@@ -387,12 +388,20 @@ it("opens the uploaded document when its text is read", async () => {
   expect(await screen.findByText("Extracted Text")).toBeInTheDocument();
 });
 
+function expectUntilClosed(text: string) {
+  const [message, options] = vi.mocked(toast.success).mock.lastCall!;
+  expect(options).toEqual({ duration: Infinity });
+  render((message as (shown: Toast) => ReactElement)({ id: "n1" } as Toast));
+  expect(screen.getByText(text)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(toast.dismiss).toHaveBeenLastCalledWith("n1");
+}
+
 it("says when the text of a deleted template stays for now", async () => {
   const note = "Its text may still be there.";
   show("/templates", { delete_template: note });
   await press(/^Delete template Standard/);
   await press("Delete");
-  await vi.waitFor(() =>
-    expect(toast.success).toHaveBeenLastCalledWith(`Template deleted. ${note}`),
-  );
+  await vi.waitFor(() => expect(toast.success).toHaveBeenCalled());
+  expectUntilClosed(`Template deleted. ${note}`);
 });

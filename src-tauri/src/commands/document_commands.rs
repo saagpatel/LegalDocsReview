@@ -1,11 +1,11 @@
 use std::path::Path;
 use tauri::State;
 
-use crate::db::Database;
+use crate::db::{is_in_place, wipe_deleted, Database};
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[tauri::command]
 pub async fn upload_document(
@@ -17,10 +17,9 @@ pub async fn upload_document(
 }
 
 /// Read a document's PDF and store its text, real page count, status and pages together. The
-/// database lock is not held while the PDF is read. A PDF that makes the PDF library panic ends as
-/// status "error" with a clear message; the read runs on a blocking thread. (A file that makes the
-/// library recurse until the process aborts, or never finishes, is not covered.) So does a file that
-/// is not the one that was uploaded: its text would look like that of this contract.
+/// database lock is not held while the PDF is read. A PDF that cannot be read ends as status "error"
+/// with a clear message, and so does a file that is not the one that was uploaded: its text would
+/// look like that of this contract.
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
 
@@ -30,17 +29,17 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
     };
 
     let conn = db.conn.lock().expect("db lock poisoned");
+    // Another reading may have given the text meanwhile, and an analysis may have followed it.
+    let doc = documents::get_by_id(&conn, document_id)?;
+    if doc.raw_text.is_some() {
+        return Ok(doc);
+    }
     match result {
         Ok(extraction) => {
             pages::store_extraction(&conn, document_id, &extraction.text, extraction.page_count, &extraction.pages)?;
         }
-        // Another reading of the same document may have given its text meanwhile.
         Err(e) => {
-            let doc = documents::get_by_id(&conn, document_id)?;
-            if doc.raw_text.is_some() {
-                return Ok(doc);
-            }
-            documents::update_status(&conn, document_id, "error", Some(&e.to_string()))?;
+            documents::update_status(&conn, document_id, status_after(&e), Some(&e.to_string()))?;
             return Err(e);
         }
     }
@@ -48,10 +47,16 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
     documents::get_by_id(&conn, document_id)
 }
 
+/// After a fault that may pass, the document stays "pending", so the next opening tries again. Not
+/// after a reading that took too long: the page that opens after an upload would wait as long again.
+fn status_after(error: &AppError) -> &'static str {
+    if matches!(error, AppError::Io(_)) && !pdf::helper::was_too_slow(error) { "pending" } else { "error" }
+}
+
 /// Open a document. One saved by an older build gets its pages now, but a failure to fill them in
 /// is logged (the kind of error and the document id, never the file path) and never stops the
-/// document from opening. One that was never read to the end, because the app was closed meanwhile, is
-/// read now.
+/// document from opening. One that was never read to the end, because the app was closed meanwhile or
+/// the fault may pass, is read now.
 pub async fn open_document(db: &Database, document_id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
     if doc.raw_text.is_none() && doc.processing_status == "pending" {
@@ -106,10 +111,25 @@ pub async fn delete_document(
     db: State<'_, Database>,
     document_id: String,
 ) -> AppResult<Option<String>> {
-    let leftover = store::forget(&db.conn.lock().expect("db lock poisoned"), &document_id, db.folder())?;
+    delete_and_clean_up(&db, &document_id).await
+}
+
+/// Returns what the person has to know when something stays.
+async fn delete_and_clean_up(db: &Database, document_id: &str) -> AppResult<Option<String>> {
+    let leftover = {
+        let conn = db.conn.lock().expect("db lock poisoned");
+        if !is_in_place(db.folder(), &conn)? {
+            return Err(AppError::Validation("The data folder was moved while the app was open, so nothing was deleted. Please close the app and open it again.".into()));
+        }
+        store::forget(&conn, document_id, db.folder())?
+    };
     // A disk that does not answer must not stop everything else that needs the database.
-    let note = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
-    Ok(note.unwrap_or_else(|_| Some("The app does not know whether its file was removed.".into())))
+    let files = tauri::async_runtime::spawn_blocking(move || leftover.clean_up()).await;
+    let files = files.unwrap_or_else(|_| Some("The app does not know whether its file was removed".into()));
+    // Last, because it can take many seconds.
+    let text = wipe_deleted(&db.conn.lock().expect("db lock poisoned"));
+    let notes: Vec<_> = files.into_iter().chain(text).collect();
+    Ok((!notes.is_empty()).then(|| notes.join(". ")))
 }
 
 #[tauri::command]
@@ -124,6 +144,7 @@ mod tests {
     use crate::db::documents::CreateDocument;
     use crate::documents::compute_file_hash;
     use crate::testsupport::pdfgen::{build_pdf, build_pdf_compact};
+    use std::time::Duration;
 
     fn lines(p: &str, n: usize) -> Vec<String> {
         (0..n).map(|i| format!("{p} line {i}")).collect()
@@ -210,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reading_that_fails_beside_a_good_one_changes_nothing() {
+    fn a_second_reading_changes_nothing_however_it_ends() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.pdf");
         std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
@@ -218,8 +239,48 @@ mod tests {
         let id = add_document(&db, &path);
         let read = || tauri::async_runtime::block_on(extract_text_for(&db, &id));
         read().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let doc = read().unwrap();
+        documents::update_status(&db.conn.lock().unwrap(), &id, "analyzed", Some("a message")).unwrap();
+        for file_is_there in [true, false] {
+            if !file_is_there {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let doc = read().unwrap();
+            assert_eq!((doc.processing_status.as_str(), doc.error_message.as_deref()), ("analyzed", Some("a message")));
+            assert!(doc.raw_text.unwrap().contains("A line 1"));
+        }
+    }
+
+    #[test]
+    fn a_reading_that_took_too_long_ends_as_an_error_and_other_faults_do_not() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(status_after(&Error::new(ErrorKind::TimedOut, "ended by the app").into()), "error");
+        // A disk in the network can say so too.
+        #[cfg(unix)]
+        assert_eq!(status_after(&Error::from_raw_os_error(libc::ETIMEDOUT).into()), "pending");
+        assert_eq!(status_after(&Error::other("the app was replaced").into()), "pending");
+        assert_eq!(status_after(&AppError::PdfExtraction("no text".into())), "error");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn after_a_fault_that_may_pass_the_next_opening_reads_the_document() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: it only gives a number. Root may read everything, so there is no such fault.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let id = add_document(&db, &path);
+        let open = || tauri::async_runtime::block_on(open_document(&db, &id)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let doc = open();
+        assert_eq!((doc.processing_status.as_str(), doc.raw_text), ("pending", None));
+        assert!(doc.error_message.unwrap().contains("ermission denied"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let doc = open();
         assert_eq!((doc.processing_status.as_str(), doc.error_message), ("extracted", None));
         assert!(doc.raw_text.unwrap().contains("A line 1"));
     }
@@ -238,9 +299,57 @@ mod tests {
         let doc = open(&gone);
         assert_eq!(doc.processing_status, "error");
         assert!(doc.error_message.unwrap().contains("is gone"));
-        // A failure is an answer. It is not tried again at every opening.
+        // That is an answer. It is not tried again at every opening.
         std::fs::write(&path, kept).unwrap();
         assert!(open(&gone).raw_text.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_deleted_when_the_data_folder_was_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        let [source, folder, away] = ["c.pdf", "data", "away"].map(|name| dir.path().join(name));
+        std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = crate::only_one::open(&folder).unwrap();
+        let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
+        let delete = || tauri::async_runtime::block_on(delete_and_clean_up(&db, &doc.id));
+        std::fs::rename(&folder, &away).unwrap();
+        assert!(delete().unwrap_err().to_string().contains("nothing was deleted"));
+        std::fs::rename(&away, &folder).unwrap();
+        assert!(Path::new(&doc.stored_path).exists());
+        documents::get_by_id(&db.conn.lock().unwrap(), &doc.id).unwrap();
+        assert_eq!(delete().unwrap(), None);
+    }
+
+    #[test]
+    fn the_pdf_is_gone_before_the_database_is_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (source, folder) = (dir.path().join("c.pdf"), dir.path().join("data"));
+        std::fs::write(&source, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = crate::only_one::open(&folder).unwrap();
+        let doc = store::upload(&db, &source, db.folder(), "lease".into()).unwrap();
+        tauri::async_runtime::block_on(extract_text_for(&db, &doc.id)).unwrap();
+        db.conn.lock().unwrap().busy_timeout(Duration::from_secs(60)).unwrap();
+        // Cleaning up waits for this reader.
+        let database = folder.join("legal_docs_review.db");
+        let other = rusqlite::Connection::open(&database).unwrap();
+        other.execute_batch("BEGIN; SELECT COUNT(*) FROM documents;").unwrap();
+        std::thread::scope(|scope| {
+            let delete = scope.spawn(|| tauri::async_runtime::block_on(delete_and_clean_up(&db, &doc.id)));
+            let path = Path::new(&doc.stored_path);
+            let started = std::time::Instant::now();
+            while path.exists() && started.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let (is_gone, is_done) = (!path.exists(), delete.is_finished());
+            other.execute_batch("COMMIT").unwrap();
+            assert_eq!(delete.join().unwrap().unwrap(), None);
+            assert!(is_gone && !is_done);
+        });
+        for file in [database, folder.join("legal_docs_review.db-wal")] {
+            let content = std::fs::read(&file).unwrap();
+            assert!(!content.windows(8).any(|w| w == b"A line 1"), "{file:?}");
+        }
     }
 
     #[test]
