@@ -1,5 +1,6 @@
 //! The data folder of the app, opened once at the start. A path can lead somewhere else later, for
-//! example to a copy of the folder. What is opened in the open folder stays in this one.
+//! example to a copy of the folder. So a link to the folder is followed only once, and the app can look
+//! whether the path still leads to the open folder.
 
 use std::fs::File;
 use std::io;
@@ -9,8 +10,14 @@ use std::path::{Path, PathBuf};
 pub struct DataFolder {
     /// On macOS and Linux the real path, without links.
     pub path: PathBuf,
+    /// The path as it was given. It can be a link, and that can come to lead somewhere else.
+    #[cfg(unix)]
+    given: PathBuf,
     #[cfg(unix)]
     open: File,
+    /// The lock that the app holds in it: the name, the disk and the number of the file.
+    #[cfg(unix)]
+    lock: Option<(&'static str, u64, u64)>,
 }
 
 #[cfg(unix)]
@@ -18,7 +25,7 @@ mod unix {
     use super::*;
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd};
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     // Where numbers have 32 bits, the usual ones fail for big files and for big file numbers.
     #[cfg(target_os = "linux")]
     use libc::{fstatat64 as fstatat, openat64 as openat, stat64 as stat};
@@ -45,6 +52,13 @@ mod unix {
         Ok(found)
     }
 
+    fn unless_gone(is_it: io::Result<bool>) -> io::Result<bool> {
+        match is_it {
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(false),
+            is_it => is_it,
+        }
+    }
+
     /// Opens a folder also when its owner may write in it but not list it.
     #[cfg(target_os = "macos")]
     const TO_WORK_IN: libc::c_int = libc::O_SEARCH;
@@ -55,9 +69,17 @@ mod unix {
 
     impl DataFolder {
         pub fn open(path: &Path) -> io::Result<Self> {
+            let given = path.to_path_buf();
             let path = std::fs::canonicalize(path)?;
             let open = File::options().read(true).custom_flags(TO_WORK_IN | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path)?;
-            Ok(Self { path, open })
+            Ok(Self { path, given, open, lock: None })
+        }
+
+        /// From now on the folder is in its place only as long as this file has this name in it.
+        pub fn is_locked_by(&mut self, name: &'static str, file: &File) -> io::Result<()> {
+            let file = file.metadata()?;
+            self.lock = Some((name, file.dev(), file.ino()));
+            Ok(())
         }
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
@@ -72,6 +94,31 @@ mod unix {
             })?;
             if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
         }
+
+        /// Whether both paths, the real one and the one that was given, still lead to the open folder, and
+        /// the lock is still in it. Without that file another copy of the app would make a new one.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
+        pub fn is_in_place(&self) -> io::Result<bool> {
+            let own = self.open.metadata()?;
+            for path in [&self.path, &self.given] {
+                if !unless_gone(std::fs::metadata(path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))? {
+                    return Ok(false);
+                }
+            }
+            let Some((name, disk, number)) = self.lock else { return Ok(true) };
+            let now = look(&self.open, &CString::new(name)?, libc::AT_SYMLINK_NOFOLLOW);
+            unless_gone(now.map(|now| (now.st_dev as u64, now.st_ino as u64) == (disk, number)))
+        }
+
+        /// Whether the file at this path is the one that has this name in the open folder. It is not
+        /// opened: to close it again would end the locks that SQLite has on it.
+        #[allow(clippy::unnecessary_cast)] // The numbers have other types on other systems.
+        pub fn has(&self, name: &str, path: &Path) -> io::Result<bool> {
+            unless_gone(std::fs::metadata(path).and_then(|now| {
+                let own = look(&self.open, &CString::new(name)?, 0)?;
+                Ok((now.dev(), now.ino()) == (own.st_dev as u64, own.st_ino as u64))
+            }))
+        }
     }
 }
 
@@ -82,7 +129,19 @@ impl DataFolder {
         Ok(Self { path: path.into() })
     }
 
+    pub fn is_locked_by(&mut self, _name: &'static str, _file: &File) -> io::Result<()> {
+        Ok(())
+    }
+
     pub fn open_or_create(&self, name: &str) -> io::Result<File> {
         File::options().create(true).truncate(false).write(true).open(self.path.join(name))
+    }
+
+    pub fn is_in_place(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    pub fn has(&self, _name: &str, _path: &Path) -> io::Result<bool> {
+        Ok(true)
     }
 }
