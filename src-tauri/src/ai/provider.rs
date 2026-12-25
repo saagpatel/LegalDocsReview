@@ -7,6 +7,7 @@ use super::types::*;
 pub trait AiProvider: Send + Sync {
     fn name(&self) -> &str;
 
+    /// Extract clauses from one window of text.
     async fn extract_clauses(
         &self,
         text: &str,
