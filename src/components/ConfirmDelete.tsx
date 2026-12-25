@@ -19,8 +19,11 @@ function ignoreClicksForAMoment() {
     event.preventDefault();
     event.stopPropagation();
   };
-  window.addEventListener("click", ignore, true);
-  setTimeout(() => window.removeEventListener("click", ignore, true), 300);
+  // Pressing the mouse alone would already move the keyboard off the Keep button.
+  for (const kind of ["mousedown", "click"] as const) {
+    window.addEventListener(kind, ignore, true);
+    setTimeout(() => window.removeEventListener(kind, ignore, true), 300);
+  }
 }
 
 /**

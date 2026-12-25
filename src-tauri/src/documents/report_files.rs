@@ -1,5 +1,6 @@
 //! The text files of reports, in the folder `reports`. They quote the contract, so they go with it.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Read};
 
 use rusqlite::Connection;
@@ -10,56 +11,55 @@ use crate::error::AppResult;
 
 pub const REPORTS: &str = "reports";
 
-/// The report files of one document.
-pub struct ReportFiles {
-    /// Their names, and what the app has written into them.
-    own: Vec<(String, String)>,
-    /// Files with the short name of earlier versions that a report of another document has as well.
-    shared: Vec<String>,
+/// The report files of one document by their names. Earlier versions gave a short name, which several
+/// reports can have.
+pub struct ReportFiles(BTreeMap<String, Texts>);
+
+/// What the app can have written into a file of this name.
+#[derive(Default)]
+struct Texts {
+    own: Vec<String>,
+    /// For another document.
+    others: Vec<String>,
 }
 
 /// Which files belong to the reports of a document. To be asked before its rows are deleted, in the same
 /// transaction.
 pub fn of_document(conn: &Connection, document_id: &str) -> AppResult<ReportFiles> {
-    let mut found = conn.prepare(
-        "SELECT id, content, EXISTS (SELECT 1 FROM reports other
-             WHERE other.document_id <> mine.document_id AND substr(other.id, 1, 8) = substr(mine.id, 1, 8))
-         FROM reports mine WHERE document_id = ?1",
-    )?;
-    let rows = found.query_map([document_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, bool>(2)?)))?;
-    let mut files = ReportFiles { own: Vec::new(), shared: Vec::new() };
-    for row in rows {
-        let (id, content, shares_its_beginning) = row?;
+    let mut own = conn.prepare("SELECT id, content FROM reports WHERE document_id = ?1")?;
+    let mut others = conn.prepare("SELECT content FROM reports WHERE document_id <> ?1 AND substr(id, 1, 8) = ?2")?;
+    let mut files = BTreeMap::<_, Texts>::new();
+    for row in own.query_map([document_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))? {
+        let (id, content) = row?;
         // Any other id could lead out of the folder.
         if !is_from_the_app(&id) {
             continue;
         }
-        // Earlier versions named the file after the first eight characters of the id.
-        let short = format!("report_{}.txt", &id[..8]);
-        if shares_its_beginning { files.shared.push(short) } else { files.own.push((short, content.clone())) }
-        files.own.push((format!("report_{id}.txt"), content));
+        // The short name has the first eight characters of the id.
+        let short = files.entry(format!("report_{}.txt", &id[..8])).or_default();
+        short.own.push(content.clone());
+        short.others = others.query_map([document_id, &id[..8]], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        files.entry(format!("report_{id}.txt")).or_default().own.push(content);
     }
-    Ok(files)
+    Ok(ReportFiles(files))
 }
 
-/// Whether a file still holds what the app has written. No more than that is read.
-fn is_unchanged(folder: &OpenFolder, name: &str, content: &str) -> io::Result<bool> {
-    let file = folder.open(name)?;
-    let size = content.len() as u64;
-    if file.metadata()?.len() != size {
-        return Ok(false);
+impl Texts {
+    /// The content of a file, but no more than shows that it is none of these texts.
+    fn read(&self, folder: &OpenFolder, name: &str) -> io::Result<Vec<u8>> {
+        let longest = self.own.iter().chain(&self.others).map(String::len).max().unwrap_or(0);
+        let mut found = Vec::new();
+        folder.open(name)?.take(longest as u64 + 1).read_to_end(&mut found)?;
+        Ok(found)
     }
-    let mut found = Vec::new();
-    file.take(size).read_to_end(&mut found)?;
-    Ok(found == content.as_bytes())
 }
 
 impl ReportFiles {
-    /// Removes the files from the open data folder, but only those that are as the app wrote them.
-    /// Returns a sentence about each one that is still there. One that is not there is not said,
-    /// because a person may have moved it.
+    /// Removes the files from the open data folder, but only those that are as the app wrote them for
+    /// this document. Returns a sentence about each one that is still there. One that is not there is
+    /// not said, because a person may have moved it.
     pub fn remove(self, data: &DataFolder) -> Vec<String> {
-        if self.own.is_empty() {
+        if self.0.is_empty() {
             return Vec::new();
         }
         let path = data.path.join(REPORTS);
@@ -68,18 +68,25 @@ impl ReportFiles {
             Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
             Err(e) => return vec![format!("The text files of its reports could not be removed ({e}). They were stored in {}", path.display())],
         };
-        let is_gone = |result: &io::Result<()>| matches!(result, Err(e) if e.kind() == ErrorKind::NotFound);
-        let kept = self.shared.iter().filter(|name| !is_gone(&folder.open(name).map(drop))).map(|name| {
-            format!("A report file was kept, because a report of another document has the same name: {}", path.join(name).display())
-        });
-        let own = self.own.iter().filter_map(|(name, content)| match is_unchanged(&folder, name, content) {
-            Ok(false) => Some(format!("A report file was kept, because it was changed: {}", path.join(name).display())),
-            is_ours => match is_ours.and_then(|_| folder.remove(name)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => Some(format!("A report file could not be removed ({e}). It was stored as {}", path.join(name).display())),
-                _ => None,
-            },
-        });
-        own.chain(kept).collect()
+        let stays = |(name, texts): (&String, &Texts)| {
+            let file = path.join(name);
+            let removed = texts.read(&folder, name).and_then(|found| {
+                let is_one_of = |texts: &[String]| texts.iter().any(|text| text.as_bytes() == found);
+                if is_one_of(&texts.others) {
+                    return Ok(Some(format!("A report file was kept, because it is the one of a report of another document: {}", file.display())));
+                }
+                if !is_one_of(&texts.own) {
+                    return Ok(Some(format!("A report file was kept, because it is not as the app wrote it for this document: {}", file.display())));
+                }
+                folder.remove(name).map(|()| None)
+            });
+            match removed {
+                Ok(kept) => kept,
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => Some(format!("A report file could not be removed ({e}). It was stored as {}", file.display())),
+            }
+        };
+        self.0.iter().filter_map(stays).collect()
     }
 }
 
@@ -121,7 +128,11 @@ mod tests {
     }
 
     fn report(conn: &Connection, document: &str, id: &str) {
-        conn.execute("INSERT INTO reports (id, document_id, report_type, content) VALUES (?1, ?2, 'full_analysis', 'text')", [id, document]).unwrap();
+        report_with(conn, document, id, "text");
+    }
+
+    fn report_with(conn: &Connection, document: &str, id: &str, content: &str) {
+        conn.execute("INSERT INTO reports (id, document_id, report_type, content) VALUES (?1, ?2, 'full_analysis', ?3)", [id, document, content]).unwrap();
     }
 
     fn delete(conn: &Connection, dir: &Path, id: &str) -> Option<String> {
@@ -164,6 +175,22 @@ mod tests {
         assert!(names(dir.path()).is_empty());
     }
 
+    /// An earlier version wrote only one of the reports with the same short name into the file.
+    #[test]
+    fn a_file_whose_name_several_reports_share_belongs_to_the_one_it_holds() {
+        for (holds, stays) in [("first of a", false), ("second of a", false), ("of b", true), ("of somebody", true)] {
+            let (db, dir) = with_reports(&[]);
+            let conn = db.conn.lock().unwrap();
+            report_with(&conn, "a", &id('1', 'a'), "first of a");
+            report_with(&conn, "a", &id('1', 'c'), "second of a");
+            report_with(&conn, "b", &id('1', 'b'), "of b");
+            let file = write(dir.path(), "11111111", holds);
+            let note = delete(&conn, dir.path(), "a");
+            assert_eq!((file.exists(), note.is_some()), (stays, stays), "{holds}");
+            assert_eq!(note.is_some_and(|note| note.contains("another document")), holds == "of b", "{holds}");
+        }
+    }
+
     #[test]
     fn a_report_file_that_a_person_has_changed_stays_and_is_named() {
         let [longer, same_size, unchanged] = ['1', '2', '3'].map(|start| id(start, 'a'));
@@ -174,7 +201,7 @@ mod tests {
         assert_eq!(names(dir.path()).len(), 2);
         for file in changed {
             let name = file.file_name().unwrap().to_str().unwrap();
-            assert!(note.split(". ").any(|said| said.contains("was changed") && said.ends_with(name)), "{note}");
+            assert!(note.split(". ").any(|said| said.contains("not as the app wrote it") && said.ends_with(name)), "{note}");
         }
     }
 
@@ -195,7 +222,7 @@ mod tests {
             fs::set_permissions(write(dir.path(), name, "text"), fs::Permissions::from_mode(0o000)).unwrap();
         }
         let note = delete(&conn, dir.path(), "a").unwrap();
-        assert_eq!((note.matches("could not be removed").count(), note.matches("was kept").count()), (3, 1), "{note}");
+        assert_eq!(note.matches("could not be removed").count(), 4, "{note}");
         assert!(own.exists() && names(dir.path()).len() == 4);
 
         report(&conn, "b", &locked);
