@@ -11,15 +11,20 @@ pub struct PageRow {
     pub text: String,
 }
 
-/// Replace every stored page of a document in one transaction-sized batch.
+/// Replace every stored page of a document, all or nothing: if any page fails to save, the old
+/// pages stay.
 pub fn replace(conn: &Connection, document_id: &str, pages: &[String]) -> AppResult<()> {
-    conn.execute("DELETE FROM document_pages WHERE document_id = ?1", params![document_id])?;
-    let mut stmt = conn.prepare(
-        "INSERT INTO document_pages (document_id, page_number, text) VALUES (?1, ?2, ?3)",
-    )?;
-    for (i, text) in pages.iter().enumerate() {
-        stmt.execute(params![document_id, (i + 1) as i32, text])?;
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM document_pages WHERE document_id = ?1", params![document_id])?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO document_pages (document_id, page_number, text) VALUES (?1, ?2, ?3)",
+        )?;
+        for (i, text) in pages.iter().enumerate() {
+            stmt.execute(params![document_id, (i + 1) as i32, text])?;
+        }
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -91,6 +96,22 @@ mod tests {
         assert_eq!(got[1].text, "two");
         replace(&conn, &id, &["only".into()]).unwrap();
         assert_eq!(list(&conn, &id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_replace_keeps_the_old_pages() {
+        let db = Database::in_memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        let id = doc(&conn);
+        replace(&conn, &id, &["keep one".into(), "keep two".into()]).unwrap();
+        // A document that does not exist breaks the foreign key on insert.
+        assert!(replace(&conn, "missing", &["x".into()]).is_err());
+        // And a replace that fails midway leaves this document's pages alone.
+        conn.execute_batch("CREATE TRIGGER boom BEFORE INSERT ON document_pages WHEN NEW.text = 'boom' BEGIN SELECT RAISE(ABORT, 'boom'); END;").unwrap();
+        assert!(replace(&conn, &id, &["new one".into(), "boom".into()]).is_err());
+        let got = list(&conn, &id).unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].text, "keep one");
     }
 
     #[test]

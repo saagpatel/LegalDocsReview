@@ -123,3 +123,47 @@ fn old_fixture_opens_with_same_tables_counts_and_contents() {
     drop(db);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn moving_old_templates_to_baseline_documents_keeps_every_old_row() {
+    let expected: Manifest =
+        serde_json::from_str(&std::fs::read_to_string(manifest_path()).unwrap()).unwrap();
+    let dir = std::env::temp_dir().join(format!("ldr-old-fixture-baselines-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let copy = dir.join("legal_docs_review.sqlite");
+    std::fs::copy(fixture_path(), &copy).unwrap();
+
+    let db = Database::new(&copy).unwrap();
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(crate::db::baselines::migrate_templates(&conn).unwrap(), 2);
+
+    // The four documents that were there are what they were.
+    let cols = &expected["documents"].columns;
+    let list = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+    conn.execute_batch(&format!(
+        "CREATE TEMP TABLE old_docs AS SELECT {list} FROM documents WHERE rowid <= 4 ORDER BY rowid"
+    ))
+    .unwrap();
+    assert_eq!(&fingerprint(&conn, "old_docs", cols), &expected["documents"]);
+    // One new baseline document per template, carrying the template's text.
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0)).unwrap();
+    assert_eq!(total, 6);
+    let text: String = conn
+        .query_row(
+            "SELECT d.raw_text FROM documents d JOIN document_baselines b ON b.document_id = d.id
+             WHERE b.source_template_id = 'tpl-0001'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(text, "Standard mutual NDA text with a two year term.");
+    // Every other old table, the templates table included, is untouched.
+    for (table, want) in &expected {
+        if table != "documents" {
+            assert_eq!(&fingerprint(&conn, table, &want.columns), want, "{table} changed");
+        }
+    }
+    drop(conn);
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

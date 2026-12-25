@@ -19,7 +19,6 @@ use commands::document_commands::*;
 use commands::settings_commands::*;
 use commands::analysis_commands::*;
 use commands::comparison_commands::*;
-use commands::template_commands::*;
 use commands::report_commands::*;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -44,6 +43,13 @@ pub fn run() {
             let database = Database::new(&db_path)
                 .expect("failed to initialize database");
 
+            // Templates from earlier versions become baseline documents, once.
+            {
+                let conn = database.conn.lock().expect("db lock poisoned");
+                db::baselines::migrate_templates(&conn)
+                    .expect("failed to move templates to baseline documents");
+            }
+
             app.manage(database);
 
             Ok(())
@@ -54,6 +60,7 @@ pub fn run() {
             extract_document_text,
             get_document,
             get_document_pages,
+            set_baseline,
             list_documents,
             delete_document,
             get_document_stats,
@@ -67,10 +74,6 @@ pub fn run() {
             get_risk_assessments,
             // Comparison
             compare_documents,
-            // Templates
-            create_template,
-            list_templates,
-            delete_template,
             // Reports
             generate_report,
             get_reports,
