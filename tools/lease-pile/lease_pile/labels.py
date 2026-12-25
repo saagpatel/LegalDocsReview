@@ -140,7 +140,10 @@ def _demand(line: dict[str, Any], clauses: dict[tuple[str, str], _Clause]) -> De
     touched = [(a, b) for a, b in cut if a < at + len(quote) and at < b]
     if len(touched) > 1:
         raise ValueError("the quote runs over more than one sentence: each needs a label of its own")
-    if len(quote.split()) <= FEW_WORDS and not any(clause.text[a:b].strip(" .;") == quote.strip(" .;") for a, b in touched):
+    # "7. No smoking." has no title, so its number belongs to the sentence. A label may leave it out.
+    spans = [clause.text[a:b] for a, b in touched]
+    spans += [one[number.end() :] for one in spans if (number := NUMBER.match(one))]
+    if len(quote.split()) <= FEW_WORDS and quote.strip(" .;") not in {one.strip(" .;") for one in spans}:
         raise ValueError("the quote is too short to show anything")
     for name in ("limit", "trigger"):
         if line[name] and _find(line[name], quote) < 0:

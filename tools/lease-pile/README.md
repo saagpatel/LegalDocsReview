@@ -24,12 +24,16 @@ wrong: numbers without a stop ("1 PREMISES"), "I. Title", "(1) Title", articles 
 sections each start at 1 again, a jump of more than three numbers, a numbered summary in front
 with long items, and anything behind a closing that it does not know, such as a guaranty.
 
-The last clause ends at the signatures or at the heading of an exhibit. When it lists its exhibits
-itself and the signatures follow, the list and the text behind it stay in the clause. A short line
-right above numbered parts ("23. Goats" above 23.1) is a title and no clause. It is a clause when it
-holds a word of duty ("shall", "may") or reads like a sentence. That goes by single words: "What Is
-Included" and "Damage by fire and other causes." become short clauses too, and "NO PETS ON THE ROOF"
-is taken for a title and left out without a doubt.
+The last clause ends at the signatures or at the heading of an exhibit. When it plainly lists its
+exhibits itself ("These papers are attached:", then "Exhibit A - Floor Plan") and the signatures
+follow, the list and the text behind it stay in the clause. If that text is really the exhibit, it
+is in the wrong clause without a doubt.
+
+A short line right above numbered parts ("23. Goats" above 23.1) is their title and no clause. It is
+both when it holds a word of duty ("shall", "may") or reads like a sentence. That goes by single words
+and small letters: "What Is Included" and "Damage by fire and other causes." become short clauses too.
+A demand in few words that shows no such sign, such as "NO PETS ON THE ROOF", "Quiet after ten" or
+"Rent due monthly", is taken for a title only and left out without a doubt.
 
 So it checks its result against the numbers that it did not use. `Split.doubts` names what
 does not add up. Leave a lease with doubts out, or look at it. No doubts do not prove that
@@ -38,8 +42,8 @@ the clauses are right. These doubts are about the end of the lease:
 - Neither signatures nor an exhibit follow the last clause. The file may be cut off. A whole lease
   that ends without either gets this doubt too.
 - The contents go on to a higher number than the last clause.
-- Text stands behind the name of an exhibit, and it is not clear whether it is the exhibit or still
-  the last clause. Or nothing numbered and no signatures follow that name. A lease without signatures
+- Text stands behind the name of an exhibit, and it is not plain whether it is the exhibit or still
+  the last clause. With signatures behind it, the text is then in the clause. Or nothing numbered and no signatures follow that name. A lease without signatures
   in front of an exhibit in plain sentences gets this doubt too.
 - A line such as "23 NOTICES", with the next number but no stop behind it, stands in the last clause.
 
@@ -228,9 +232,10 @@ uv run python -m tests.test_booklet 2000
 
 The planted ten: ten odd clauses are hidden in ten made-up leases, one in each. At least nine
 have to come back as single, word for word, with at most five false finds. Some clauses of these
-leases have a demand right above numbered parts, and half of the leases list their exhibits in the last clause
-and go on behind the list. Every sentence, not only the odd ones, has to be offered for a label. An
-eleventh lease breaks off before its signatures and has to be set apart.
+leases have a demand right above numbered parts, and half of the leases list their exhibits in the
+last clause and go on behind the list. Every sentence, not only the odd ones, has to be offered for a
+label in its own clause, and no sentence of an exhibit in any. An eleventh lease breaks off before its
+signatures and has to be set apart.
 
 ```bash
 uv run python -m tests.planted --count 200 --seed 1

@@ -273,7 +273,7 @@ class NothingBehindTheLastNumberGoesMissing(unittest.TestCase):
             self.assertEqual(splitting.split([*body(range(1, 23)), *end]).doubts, [], end[0])
 
     def test_text_behind_a_list_of_exhibits_stays_in_the_last_clause(self) -> None:
-        papers = ["Exhibit A - Floor Plan", "Exhibit B - Rules", "Work Letter"]
+        papers = ["Exhibit A - Floor Plan", "Exhibit B - Rules", "Exhibit C: Work Letter"]
         for lead in ("Exhibits. These papers are attached to this Lease:", "Papers. The schedules named here are a part of this Lease."):
             for count in (1, 2, 3):
                 got = splitting.split([*body(range(1, 22)), f"22. {lead}", *papers[:count], GOATS, SIGNED, "Exhibit A", *body(range(1, 9), HOUSE)])
@@ -295,9 +295,36 @@ class NothingBehindTheLastNumberGoesMissing(unittest.TestCase):
             [led_in, "Exhibit A - Guaranty", "EXHIBIT A", "Guarantor shall pay what Tenant owes.", SIGNED],
             [led_in, "Exhibit A - Guaranty", *["Guarantor shall pay what Tenant owes."] * 50, SIGNED],
             [led_in, "Exhibit A - Floor Plan", "1. with the parking places;", GOATS, SIGNED],
+            [led_in, "Exhibit A - Floor Plan", "No dogs or cats", "EXHIBIT A", *rules],
+            [led_in, "Exhibit A - Floor Plan", "Work Letter", GOATS, SIGNED],
+            [led_in, "Exhibit A - Floor Plan", "HOUSE RULES", HOUSE, SIGNED],
+            [led_in, "Exhibit A", HOUSE, SIGNED],
+            [led_in, "EXHIBIT A", "HOUSE RULES", HOUSE, SIGNED],
+            [plain, "Exhibit A - Floor Plan", "No dogs or cats", "Exhibit B - Rules", *rules],
         ):  # fmt: skip
             with self.subTest(lines=lines[:3]):
                 self.assertRegex("; ".join(splitting.split([*body(range(1, 22)), *lines]).doubts), "clause 22 may go on behind|the text behind .* may be an exhibit")
+
+    def test_an_exhibit_in_front_of_the_signatures_leaves_a_doubt(self) -> None:
+        heads = (["EXHIBIT A", "HOUSE RULES"], ["Exhibit A"], ["Exhibit A - House Rules"], ["GUARANTY OF LEASE"], ["Work Letter"], ["EXHIBIT A", "PLAN", "EXHIBIT B", "HOUSE RULES"])
+        for lead in (
+            "Rules. Tenant shall obey the rules in Exhibit A, which is attached.", "Papers. The attached list is a part of this Lease.",
+            "Papers. Tenant has read the exhibits.", f"Hall. {LONG}",
+        ):  # fmt: skip
+            for head in heads:
+                with self.subTest(lead=lead, head=head):
+                    got = splitting.split([*body(range(1, 23)), f"23. {lead}", *head, HOUSE, SIGNED])
+                    self.assertIn("may be an exhibit and not clause 23", "; ".join(got.doubts))
+
+    def test_an_exhibit_with_its_title_above_its_numbers_raises_no_doubt(self) -> None:
+        plain, rules = f"22. Hall. {LONG}", body(range(1, 9), HOUSE)
+        for lines in (
+            [plain, "Exhibit A", "House Rules", *rules],
+            [plain, "Exhibit A - Rules", "HOUSE RULES", *rules],
+            [plain, "EXHIBIT A", "FLOOR PLAN", "EXHIBIT B", "HOUSE RULES", *rules],
+        ):  # fmt: skip
+            with self.subTest(lines=lines[:3]):
+                self.assertEqual(splitting.split([*body(range(1, 22)), *lines]).doubts, [])
 
     def test_last_clauses_without_a_stop_leave_a_doubt(self) -> None:
         for line in (f"21 NOTICES. {LONG}", f"21 - Notices. {LONG}"):
@@ -317,15 +344,21 @@ class ShortDemandsAboveParts(unittest.TestCase):
         for words in (
             GOATS, GOATS.rstrip("."), GOATS.upper(), "Landlord may enter at any hour.", "Pets are forbidden", "Rent is due on the first day of each month.",
             "No pets on the roof of the Building.", "Landlord cleans the windows of the Building at night.", "Tenant agrees to feed the cat", "Visitors cannot park in the garage",
+            "No smoking.", "Pets prohibited.", "Tenant to sweep the hall", "Landlord not to raise the rent", "Rent due monthly in advance:",
         ):  # fmt: skip
             for shown in (f"7. {words}", f"ARTICLE 7\n{words}", f"Section 7. {words}"):
                 self.assertTrue(self.kept(shown), shown)
+
+    def test_the_parts_know_the_short_demand_as_their_title(self) -> None:
+        for title in ("Use of the Premises", "Use of the premises by tenant.", "Tenant shall use the Premises with care."):
+            got = splitting.split([*body(range(1, 7)), f"7. {title}", f"7.1 Food. {LONG}", f"7.2 Care. {LONG}", *body(range(8, 23)), SIGNED])
+            self.assertEqual([c.article for c in got.clauses if c.number.startswith("7.")], [title.rstrip(".")] * 2)
 
     def test_a_title_is_not(self) -> None:
         for title in (
             "Use", "USE OF THE PREMISES.", "Repairs by Landlord.", "Damage by Fire or Other Casualty.", "Services and Utilities", "Landlord's Covenants",
             "Tenant's Agreements and Permitted Uses", "Assignment and Subletting by Tenant.", "Condition of the Premises; As Is", "NO WAIVER OF RIGHTS",
-            "No Partnership between Landlord and Tenant.", "Rules and regulations", "Rent, taxes and other charges",
+            "No Partnership between Landlord and Tenant.", "Rules and regulations", "Notice from Tenant to Landlord", "Landlord to Tenant Notices", "Prohibited Uses", "Rent:", "Rent, taxes and other charges",
         ):  # fmt: skip
             self.assertFalse(self.kept(f"7. {title}"), title)
             self.assertFalse(self.kept(f"ARTICLE 7\n{title.rstrip('.')}"), title)
