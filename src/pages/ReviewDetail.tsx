@@ -84,7 +84,10 @@ function Review({ id }: { id: string | undefined }) {
   const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
   useFocusMain(loading);
-  const [scoreUnchecked, setScoreUnchecked] = useState(false);
+  // How many clauses the stored score left out (null: made before quotes were checked), and how
+  // many are not confirmed today.
+  const [leftOut, setLeftOut] = useState<number | null>();
+  const [unconfirmed, setUnconfirmed] = useState<number>();
   useStatus(
     (analyzing && "Analyzing the contract") ||
       (generatingReport && "Writing the report"),
@@ -138,7 +141,7 @@ function Review({ id }: { id: string | undefined }) {
           setRiskLevel(latestRisk.risk_level as RiskLevel);
           setRiskSummary(latestRisk.summary);
           setRiskExtractionId(latestRisk.extraction_id);
-          setScoreUnchecked(latestRisk.unconfirmed_clauses == null);
+          setLeftOut(latestRisk.unconfirmed_clauses ?? null);
           try {
             const flags = JSON.parse(latestRisk.flags) as RiskFlag[];
             setRiskFlags(flags);
@@ -174,7 +177,8 @@ function Review({ id }: { id: string | undefined }) {
       setCoverage(data.coverage ?? null);
       setExtractionId(result.extraction_id);
       setRiskExtractionId(result.extraction_id);
-      setScoreUnchecked(false);
+      setLeftOut(undefined);
+      setUnconfirmed(undefined);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -397,7 +401,11 @@ function Review({ id }: { id: string | undefined }) {
 
           {/* Extracted clauses */}
           {clauses.length > 0 && (
-            <ClauseReview clauses={clauses} extractionId={extractionId} />
+            <ClauseReview
+              clauses={clauses}
+              extractionId={extractionId}
+              onChecked={setUnconfirmed}
+            />
           )}
 
           {/* Extracted text preview */}
@@ -452,7 +460,13 @@ function Review({ id }: { id: string | undefined }) {
               {isFromEarlierReading(extractionId, riskExtractionId) && (
                 <EarlierReadingNote />
               )}
-              {scoreUnchecked && <EarlierReadingNote unchecked />}
+              {leftOut === null && <EarlierReadingNote unchecked="all" />}
+              {leftOut != null &&
+                extractionId === riskExtractionId &&
+                unconfirmed !== undefined &&
+                unconfirmed !== leftOut && (
+                  <EarlierReadingNote unchecked="some" />
+                )}
               <RiskPanel
                 score={riskScore}
                 level={riskLevel}
