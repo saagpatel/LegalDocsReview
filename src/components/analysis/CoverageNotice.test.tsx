@@ -34,7 +34,7 @@ describe("CoverageNotice", () => {
   it("is never complete for text without pages", () => {
     render(<CoverageNotice coverage={{ ...whole, paged: false }} />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Read the stored text; pages could not be checked",
+      "Read the stored text; pages could not be checked. Nothing is reported as missing",
     );
     expect(screen.getByRole("status")).toHaveTextContent(
       "Only part of the contract was read",

@@ -34,7 +34,7 @@ function CoverageNotice({ coverage }: CoverageNoticeProps) {
       <Icon aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
       <p>
         <span className="font-semibold">{status}. </span>
-        <span>{line}</span>
+        <span>{line.endsWith(".") ? line : `${line}.`}</span>
         {!whole && known && (
           <span>
             {" "}
