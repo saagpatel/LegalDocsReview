@@ -41,7 +41,7 @@ pub struct Place {
     pub spans: Vec<Span>,
     /// The same words stand in at least one more place.
     pub several: bool,
-    /// The words just before and after the quote. `None` at the clear start or end of a paragraph.
+    /// The words just before and after the quote. `None` only at the start or end of the contract.
     pub before: Option<String>,
     pub after: Option<String>,
 }
@@ -129,38 +129,8 @@ impl<'a> Contract<'a> {
         out.split_whitespace().map(str::to_string).collect()
     }
 
-    /// True when a line or a page ends between two places of the folded text.
-    fn line_ends_between(&self, a: usize, b: usize) -> bool {
-        let (a, b) = (self.text.origin[a], self.text.origin[b]);
-        a.page != b.page || self.pages[a.page].text[a.end..b.start].contains('\n')
-    }
-
-    /// True when `at` clearly starts a paragraph (or ends one): the line before ends a sentence with
-    /// a plain word, and the next line opens with a capital letter, with or without a number like
-    /// "5.1". An abbreviation, a number or a list item such as "(b)" is not clear.
-    fn paragraph_breaks_at(&self, at: usize) -> bool {
-        let chars = &self.text.chars;
-        let mark = |c: char| matches!(c, ' ' | '\'' | '"');
-        let Some(last) = (0..at).rev().find(|&i| !mark(chars[i])) else { return true };
-        let Some(next) = (at..chars.len()).find(|&i| !mark(chars[i])) else { return true };
-        if !matches!(chars[last], '.' | '!' | '?') || !self.line_ends_between(last, next) {
-            return false;
-        }
-        let line: Vec<String> = self.words(next, (next + 40).min(chars.len()));
-        let opens = line.iter().find(|w| !is_number(w)).is_some_and(|w| w.starts_with(char::is_uppercase));
-        let from = chars[..last].iter().rposition(|c| !c.is_alphanumeric()).map_or(0, |i| i + 1);
-        let word: String = chars[from..last].iter().collect();
-        opens && word.len() > 4 && word.chars().all(char::is_alphabetic) && !matches!(word.as_str(), "assoc" | "approx")
-    }
-
     fn before(&self, start: usize) -> Option<String> {
-        // The paragraph's own number may stand between its start and the quote.
         let word_start = |at: usize| self.text.chars[..at.saturating_sub(1)].iter().rposition(|c| *c == ' ').map_or(0, |i| i + 1);
-        let number = word_start(start);
-        let after_number = start > 0 && self.words(number, start).iter().all(|w| is_number(w));
-        if self.paragraph_breaks_at(start) || (after_number && self.paragraph_breaks_at(number)) {
-            return None;
-        }
         let mut from = start;
         for _ in 0..WORDS_AROUND {
             from = word_start(from);
@@ -169,19 +139,9 @@ impl<'a> Contract<'a> {
     }
 
     fn after(&self, end: usize) -> Option<String> {
-        let chars = &self.text.chars;
-        let rest = end + chars[end..].iter().take_while(|c| matches!(c, '.' | '!' | '?' | '\'' | '"')).count();
-        if self.paragraph_breaks_at(rest) {
-            return None;
-        }
-        let words = self.words(end, chars.len().min(end + 40 * WORDS_AROUND));
+        let words = self.words(end, self.text.chars.len().min(end + 40 * WORDS_AROUND));
         Some(words[..words.len().min(WORDS_AROUND)].join(" ")).filter(|w| w.contains(char::is_alphanumeric))
     }
-}
-
-/// "5.", "5.1" or "5.1.2", as a paragraph number is written.
-fn is_number(word: &str) -> bool {
-    word.starts_with(|c: char| c.is_ascii_digit()) && word.contains('.') && word.chars().all(|c| c.is_ascii_digit() || c == '.')
 }
 
 /// Letters with an accent, taken apart: a PDF may hold either form, and "Müller" is not "Muller".
@@ -494,8 +454,7 @@ mod tests {
         assert_eq!(Contract::new(vec![]).find("The Tenant shall pay"), Lookup::Missing);
     }
 
-    /// A quote can leave out a "not" or an exception, so the words around it are always given,
-    /// except where a paragraph clearly starts or ends.
+    /// A quote can leave out a "not" or an exception, so the words around it are always given.
     #[test]
     fn the_words_just_before_and_after_a_quote_are_given() {
         for (text, quote, before, after) in [
@@ -505,7 +464,11 @@ mod tests {
             ("The Tenant shall not:\n(a) smoke indoors;\n(b) sublet the whole flat.\n(c) Keep pets.", "sublet the whole flat", "The Tenant shall not: (a) smoke indoors; (b)", ". (c) Keep pets."),
             ("The Tenant may sublet, subject to Sec. 4.2 and only with consent.", "The Tenant may sublet", "", ", subject to Sec. 4.2 and only with consent."),
             ("5. RENT\n5.1 The Tenant shall pay rent.\n5.2 The rent is due monthly.", "The Tenant shall pay rent.", "5. RENT 5.1", ". 5.2 The rent is due monthly."),
-            ("5.1 The Tenant shall pay every month.\n5.2 The rent is due early.\n5.3 No pets are allowed.", "The rent is due early.", "", ""),
+            ("5.1 The Tenant shall pay every month.\n5.2 The rent is due early.\n5.3 No pets are allowed.", "The rent is due early.", "5.1 The Tenant shall pay every month. 5.2", ". 5.3 No pets are allowed."),
+            // A line may end like a sentence, and the word that turns the meaning still stands beside it.
+            ("The Tenant shall not do any of these:\n1. Keep animals in the premises.\n2. Sublet the whole flat.", "Sublet the whole flat.", "not do any of these: 1. Keep animals in the premises. 2.", ""),
+            ("These acts are strictly forbidden.\n1. Keep pets in the premises.", "Keep pets in the premises.", "These acts are strictly forbidden. 1.", ""),
+            ("The Tenant may end this lease at any moment.\nProvided that the Landlord has agreed.", "The Tenant may end this lease at any moment.", "", ". Provided that the Landlord has agreed."),
             ("a fee of €\u{A0}250 per month for the long-\nterm lease of the unit", "lease of the unit", "a fee of € 250 per month for the long- term", ""),
         ] {
             let place = place(&[text], quote).unwrap_or_else(|| panic!("{quote}"));
