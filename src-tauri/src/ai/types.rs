@@ -38,7 +38,6 @@ pub struct ExtractionResponse {
     pub termination_date: Option<String>,
     pub clauses: Vec<ExtractedClause>,
     pub contract_type: String,
-    pub raw_json: String,
     /// How much of the contract was read. Missing in results made before this was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coverage: Option<Coverage>,
@@ -139,18 +138,22 @@ pub struct RiskFlag {
     pub suggestion: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ComparisonResponse {
-    pub differences: Vec<Difference>,
-    pub summary: String,
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Difference {
-    pub category: String,
-    pub diff_type: String,
-    pub description: String,
-    pub text_a: Option<String>,
-    pub text_b: Option<String>,
-    pub significance: String,
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_stored_by_an_older_build_still_reads() {
+        let old = r#"{"parties":["A"],"effective_date":null,"termination_date":null,
+            "clauses":[{"clause_type":"rent_and_payment","title":"Rent","text":"Rent is due.","section_reference":null,"importance":"high"}],
+            "contract_type":"lease","raw_json":"{\"clauses\":[]}"}"#;
+        let e: ExtractionResponse = serde_json::from_str(old).unwrap();
+        assert_eq!(e.clauses.len(), 1);
+        assert!(e.coverage.is_none());
+        assert!(e.unconfirmed_types.is_empty());
+        // And what is written now no longer carries raw_json.
+        assert!(!serde_json::to_string(&e).unwrap().contains("raw_json"));
+    }
 }

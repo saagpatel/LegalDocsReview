@@ -90,7 +90,6 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
         termination_date: None,
         clauses: Vec::new(),
         contract_type: contract_type_name(contract_type),
-        raw_json: String::new(),
         coverage: None,
         unconfirmed_types: Vec::new(),
     };
@@ -276,7 +275,6 @@ mod tests {
             termination_date: None,
             clauses,
             contract_type: "lease".into(),
-            raw_json: "{}".into(),
             coverage: None,
             unconfirmed_types: vec![],
         }
@@ -295,7 +293,6 @@ mod tests {
         let m = merge(vec![a, b], &ContractType::Lease);
         assert_eq!(m.clauses.len(), 2);
         assert_eq!(m.parties, vec!["Acme Ltd", "Bolt Inc"]);
-        assert!(m.raw_json.is_empty());
     }
 
     #[test]

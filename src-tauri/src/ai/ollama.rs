@@ -232,7 +232,6 @@ fn parse_extraction_response(json_str: &str) -> AppResult<ExtractionResponse> {
         termination_date: raw.termination_date,
         clauses,
         contract_type: raw.contract_type.unwrap_or_default(),
-        raw_json: json_str.to_string(),
         coverage: None,
         unconfirmed_types: Vec::new(),
     })
@@ -284,45 +283,6 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     })
 }
 
-fn parse_comparison_response(json_str: &str) -> AppResult<ComparisonResponse> {
-    #[derive(Deserialize)]
-    struct RawComparison {
-        differences: Option<Vec<RawDiff>>,
-        summary: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct RawDiff {
-        category: Option<String>,
-        diff_type: Option<String>,
-        description: Option<String>,
-        text_a: Option<String>,
-        text_b: Option<String>,
-        significance: Option<String>,
-    }
-
-    let raw: RawComparison = serde_json::from_str(json_str)
-        .map_err(|e| AppError::AiProvider(format!("Failed to parse comparison JSON: {e}\nRaw: {json_str}")))?;
-
-    Ok(ComparisonResponse {
-        differences: raw
-            .differences
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|d| d.description.is_some())
-            .map(|d| Difference {
-                category: d.category.unwrap_or_else(|| "other".to_string()),
-                diff_type: d.diff_type.unwrap_or_else(|| "substantive".to_string()),
-                description: d.description.unwrap_or_default(),
-                text_a: d.text_a,
-                text_b: d.text_b,
-                significance: d.significance.unwrap_or_else(|| "medium".to_string()),
-            })
-            .collect(),
-        summary: raw.summary.unwrap_or_else(|| "Comparison completed.".to_string()),
-    })
-}
-
 #[async_trait]
 impl AiProvider for OllamaProvider {
     fn name(&self) -> &str {
@@ -360,18 +320,6 @@ impl AiProvider for OllamaProvider {
         parse_risk_response(&response)
     }
 
-    async fn compare_documents(
-        &self,
-        text_a: &str,
-        text_b: &str,
-        contract_type: &ContractType,
-    ) -> AppResult<ComparisonResponse> {
-        let system = prompts::comparison_system_prompt().to_string();
-        let prompt = prompts::comparison_user_prompt(text_a, text_b, contract_type);
-        let response = self.generate_json(&system, &prompt).await?;
-        parse_comparison_response(&response)
-    }
-
     async fn explain_change(
         &self,
         passage_a: &str,
@@ -407,10 +355,6 @@ pub fn parse_extraction_response_public(json_str: &str) -> AppResult<ExtractionR
 
 pub fn parse_risk_response_public(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     parse_risk_response(json_str)
-}
-
-pub fn parse_comparison_response_public(json_str: &str) -> AppResult<ComparisonResponse> {
-    parse_comparison_response(json_str)
 }
 
 #[cfg(test)]
@@ -494,27 +438,6 @@ mod tests {
         let result = parse_risk_response(json).unwrap();
         assert_eq!(result.overall_score, 50);
         assert_eq!(result.risk_level, "medium");
-    }
-
-    #[test]
-    fn test_parse_comparison_response() {
-        let json = r#"{
-            "differences": [
-                {
-                    "category": "payment",
-                    "diff_type": "substantive",
-                    "description": "Payment terms changed from net-30 to net-60",
-                    "text_a": "Payment due within 30 days",
-                    "text_b": "Payment due within 60 days",
-                    "significance": "high"
-                }
-            ],
-            "summary": "One significant change in payment terms."
-        }"#;
-
-        let result = parse_comparison_response(json).unwrap();
-        assert_eq!(result.differences.len(), 1);
-        assert_eq!(result.differences[0].diff_type, "substantive");
     }
 
     #[test]

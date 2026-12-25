@@ -227,7 +227,6 @@ async fn the_risk_call_has_the_same_guard() {
             importance: "high".into(),
         }],
         contract_type: "lease".into(),
-        raw_json: String::new(),
         coverage: None,
         unconfirmed_types: vec![],
     };

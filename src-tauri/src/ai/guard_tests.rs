@@ -23,7 +23,6 @@ fn extraction_with(text: String) -> ExtractionResponse {
             importance: "high".into(),
         }],
         contract_type: "lease".into(),
-        raw_json: String::new(),
         coverage: None,
         unconfirmed_types: vec![],
     }

@@ -26,13 +26,6 @@ pub trait AiProvider: Send + Sync {
         contract_type: &ContractType,
     ) -> AppResult<RiskAssessmentResponse>;
 
-    async fn compare_documents(
-        &self,
-        text_a: &str,
-        text_b: &str,
-        contract_type: &ContractType,
-    ) -> AppResult<ComparisonResponse>;
-
     /// Explain one changed passage in a sentence or two. The change itself was found without a model.
     async fn explain_change(
         &self,

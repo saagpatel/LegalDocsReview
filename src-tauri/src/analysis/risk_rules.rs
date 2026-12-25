@@ -214,7 +214,6 @@ mod tests {
                 })
                 .collect(),
             contract_type: "nda".to_string(),
-            raw_json: "{}".to_string(),
             coverage: None,
             unconfirmed_types: Vec::new(),
         }

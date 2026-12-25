@@ -138,7 +138,6 @@ pub async fn run_risk_assessment(
         .map(|(c, _)| c.clone())
         .collect();
     for_scoring.unconfirmed_types = unconfirmed.clone();
-    for_scoring.raw_json = String::new();
 
     let mut risk_result = provider.score_risk(&for_scoring, &contract_type).await?;
 

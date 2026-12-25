@@ -46,7 +46,6 @@ pub async fn compose_report(
         .filter(|(_, k)| k.confirmed)
         .map(|(c, _)| c.clone())
         .collect();
-    for_summary.raw_json = String::new();
     let summary = provider.generate_summary(&for_summary, &risk).await?;
     Ok(build_report_content(&extraction, &checks, &risk, &summary))
 }
@@ -193,7 +192,6 @@ mod tests {
             termination_date: None,
             clauses: vec![],
             contract_type: "lease".into(),
-            raw_json: String::new(),
             coverage,
             unconfirmed_types: vec![],
         }

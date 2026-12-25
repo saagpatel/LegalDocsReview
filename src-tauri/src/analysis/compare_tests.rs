@@ -106,9 +106,6 @@ impl AiProvider for Explainer {
     async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
         unreachable!()
     }
-    async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<crate::ai::ComparisonResponse> {
-        unreachable!("the model is never asked what changed")
-    }
     async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> {
         unreachable!()
     }
