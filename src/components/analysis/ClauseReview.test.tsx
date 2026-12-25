@@ -106,8 +106,37 @@ describe("ClauseReview", () => {
     expect(screen.queryByText(/not found in the contract/)).toBeNull();
   });
 
-  it("marks nothing green when the check fails", async () => {
-    checksFor.mockRejectedValue(new Error("x"));
+  it.each([
+    [true, "Rent", [{ block: "nearest" }]],
+    [false, "Rent", undefined],
+    [false, "Show in the contract", [{ block: "center" }]],
+  ])(
+    "brings the highlight into the window (wide: %s, click: %s)",
+    async (matches, click, call) => {
+      const scroll = vi.fn();
+      Element.prototype.scrollIntoView = scroll;
+      vi.stubGlobal("matchMedia", () => ({ matches }));
+      render(<ClauseReview clauses={clauses} extractionId="e1" />);
+      const rent = await row(/Rent.*In the contract/);
+      fireEvent.click(rent);
+      if (click !== "Rent")
+        fireEvent.click(screen.getByRole("button", { name: click }));
+      expect(scroll.mock.lastCall).toEqual(call);
+      if (call)
+        expect(scroll.mock.contexts).toContain(document.querySelector("mark"));
+      vi.unstubAllGlobals();
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    },
+  );
+
+  it.each([
+    [
+      "the answer belongs to other clauses",
+      () => checksFor.mockResolvedValue({ ...answer, checks: [] }),
+    ],
+    ["the check fails", () => checksFor.mockRejectedValue(new Error("x"))],
+  ])("marks nothing green when %s", async (_, arrange) => {
+    arrange();
     render(<ClauseReview clauses={clauses} extractionId="e1" />);
     expect(
       await screen.findByText(/could not be checked against the contract/),

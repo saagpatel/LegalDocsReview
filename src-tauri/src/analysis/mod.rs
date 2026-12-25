@@ -127,8 +127,8 @@ pub async fn run_risk_assessment(
     let complete = extraction.coverage.as_ref().is_some_and(|c| c.is_whole());
 
     // Check every quote against the contract. A clause whose quote is not in the text stays in the
-    // result as present but not confirmed: it raises no missing flag, the model that scores does
-    // not see it, and it does not move the score.
+    // result as present but not confirmed: the built-in rules do not call it missing, and the model
+    // that scores is told its type only. A flag that model raises about it all the same counts.
     backfill_pages(db, document_id).await;
     let (read_pages, _) = {
         let conn = db.conn.lock().expect("db lock poisoned");
