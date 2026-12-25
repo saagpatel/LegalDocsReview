@@ -29,6 +29,11 @@ mod unix {
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    // Where numbers have 32 bits, the usual ones fail for big files and for big file numbers.
+    #[cfg(target_os = "linux")]
+    use libc::{fstatat64 as fstatat, openat64 as openat, stat64 as stat};
+    #[cfg(not(target_os = "linux"))]
+    use libc::{fstatat, openat, stat};
 
     fn checked(result: libc::c_int) -> io::Result<libc::c_int> {
         if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
@@ -39,14 +44,14 @@ mod unix {
         let name = CString::new(name)?;
         let flags = flags | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
         // SAFETY: the name lives through the call, and nobody else owns the new descriptor.
-        Ok(unsafe { File::from_raw_fd(checked(libc::openat(folder.as_raw_fd(), name.as_ptr(), flags, rights))?) })
+        Ok(unsafe { File::from_raw_fd(checked(openat(folder.as_raw_fd(), name.as_ptr(), flags, rights))?) })
     }
 
     /// What is known about an entry of an open folder.
-    fn look(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<libc::stat> {
+    fn look(folder: &File, name: &CStr, flags: libc::c_int) -> io::Result<stat> {
         // SAFETY: all-zero is a valid `stat`, and all arguments live through the call.
-        let mut found: libc::stat = unsafe { std::mem::zeroed() };
-        checked(unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) })?;
+        let mut found: stat = unsafe { std::mem::zeroed() };
+        checked(unsafe { fstatat(folder.as_raw_fd(), name.as_ptr(), &mut found, flags) })?;
         Ok(found)
     }
 
