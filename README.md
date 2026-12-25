@@ -22,7 +22,7 @@ LegalDocsReview is a native desktop app built on Tauri + React + Rust. Upload PD
 
 - Node.js 22.12+ (22.x), 24.x, or 26+ (the locked Vitest 5 requirement)
 - `pnpm`
-- Rust stable toolchain (`rustup`)
+- Rust 1.95 or newer (`rustup`)
 - Tauri system dependencies: [tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/)
 
 ### Installation
