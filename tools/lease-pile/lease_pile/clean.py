@@ -241,7 +241,9 @@ class _Text(HTMLParser):
 
     def handle_endtag(self, tag: str) -> None:
         # A browser takes "</br>" for "<br>", and a "</p>" that ends nothing for an empty paragraph.
-        if tag == "br" or (tag == "p" and not self._inside("p")):
+        # An open paragraph around the table is not the one that ends inside a cell of it.
+        around = tag == "p" and self._inside("p") and next(kind for kind, *_ in reversed(self.open) if kind in CELLS | {"p", "table"})
+        if tag == "br" or (tag == "p" and around != "p"):
             self._line()
             return
         if tag in HEADINGS:

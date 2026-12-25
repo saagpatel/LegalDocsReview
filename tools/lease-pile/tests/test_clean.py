@@ -278,6 +278,7 @@ class NothingIsLost(unittest.TestCase):
     def test_a_stray_end_that_a_browser_shows_as_a_break_keeps_numbers_apart(self) -> None:
         for page in ("<p>$500</br>12 months</p>", "<body>$500</p>12 months</body>", "<div><b>$500</b></p>12 months</div>", "<p>$500</p></p>12 months"):
             self.assertEqual(paragraphs(page), ["$500", "12 months"], page)
+        self.assertNotIn("$50012", "\n".join(paragraphs("<p><table><tr><td>$500</p>12 months</td></tr></table>")))
         self.assertEqual(paragraphs("<table><tr><td>$500</p></td><td>12 months</p></td></tr></table>"), ["$500 12 months"])
 
 
