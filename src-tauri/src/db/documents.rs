@@ -155,9 +155,13 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
-/// The stored files of every other document.
-pub fn other_stored_paths(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT stored_path FROM documents WHERE id <> ?1")?;
+/// The stored files of the other documents that could be the same file as this one's. Earlier
+/// versions began the name with the first eight characters of the hash, so only those can be.
+pub fn stored_paths_like(conn: &Connection, id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT stored_path FROM documents WHERE id <> ?1
+         AND substr(file_hash, 1, 8) = (SELECT substr(file_hash, 1, 8) FROM documents WHERE id = ?1)",
+    )?;
     let paths = stmt.query_map(params![id], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
     Ok(paths)
 }
