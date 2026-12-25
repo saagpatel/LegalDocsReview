@@ -5,7 +5,7 @@
 //! that run through the pages are left out and named in the answer. Whatever cannot be compared
 //! word by word is reported whole. So nothing is ever skipped without a word.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::quote_match::{as_written, edge_lines, is_page_number, loosely, PageText};
 
@@ -114,17 +114,18 @@ enum Hyphen {
 
 /// `rest` is what follows after a doubtful hyphen at a line end.
 fn word(start: &str, page: u32, rest: Option<&str>) -> Word {
-    let (mut letters, mut hyphens) = (String::new(), vec![]);
+    let (mut letters, mut before, mut hyphens) = (String::new(), 0, vec![]);
     for (half, part) in [Some(start), rest].into_iter().flatten().enumerate() {
         for (n, piece) in part.split(HIDDEN_HYPHEN).enumerate() {
             if half + n > 0 {
-                hyphens.push((letters.chars().count(), if n > 0 { Hyphen::Hidden } else { Hyphen::LineEnd }));
+                hyphens.push((before, if n > 0 { Hyphen::Hidden } else { Hyphen::LineEnd }));
             }
             for c in as_written(piece).chars() {
                 if c == '-' {
-                    hyphens.push((letters.chars().count(), Hyphen::Sure));
+                    hyphens.push((before, Hyphen::Sure));
                 } else {
                     letters.push(c);
+                    before += 1;
                 }
             }
         }
@@ -137,15 +138,16 @@ fn word(start: &str, page: u32, rest: Option<&str>) -> Word {
 /// Equal when the letters are, and when each place can have as many hyphens in one as in the other:
 /// at least the sure ones, at most the doubtful ones on top.
 fn same(a: &Word, b: &Word) -> bool {
-    let range = |w: &Word, place: usize| {
-        let here = || w.hyphens.iter().filter(move |(at, _)| *at == place);
-        (here().filter(|(_, kind)| *kind == Hyphen::Sure).count(), here().count())
-    };
-    a.letters == b.letters
-        && a.hyphens.iter().chain(&b.hyphens).all(|(place, _)| {
-            let ((least_a, most_a), (least_b, most_b)) = (range(a, *place), range(b, *place));
-            least_a <= most_b && least_b <= most_a
-        })
+    // For each place the sure hyphens of a word and all of them, first in `a`, then in `b`.
+    let mut places: BTreeMap<usize, [(usize, usize); 2]> = BTreeMap::new();
+    for (side, word) in [a, b].into_iter().enumerate() {
+        for (place, kind) in &word.hyphens {
+            let (sure, all) = &mut places.entry(*place).or_default()[side];
+            *sure += usize::from(*kind == Hyphen::Sure);
+            *all += 1;
+        }
+    }
+    a.letters == b.letters && places.values().all(|[(least_a, most_a), (least_b, most_b)]| least_a <= most_b && least_b <= most_a)
 }
 
 /// The words of a line. A long dash stands on its own, with or without spaces around it. A hidden
@@ -541,6 +543,14 @@ mod tests {
         assert!(result.changes.len() == 2 && result.changes.iter().all(|c| c.moved), "{:?}", result.changes);
         assert_eq!(named(&a, &b), ["re-sign"]);
         assert_eq!(named(&b, &a), ["re-sign"]);
+    }
+
+    #[test]
+    fn a_word_with_very_many_hyphens_takes_no_long_time() {
+        let long = "a-".repeat(100_000) + "a";
+        let started = std::time::Instant::now();
+        assert_eq!(changes(&[&long], &[&long]), vec![]);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 
     #[test]
