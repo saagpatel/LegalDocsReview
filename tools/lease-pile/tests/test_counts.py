@@ -163,11 +163,11 @@ class Counting(unittest.TestCase):
     def test_the_odd_piles(self) -> None:
         for seed in range(60):
             one = odd_labels.MadeUp(seed)
-            self.assertEqual((odd_labels.slips(one), odd_labels.final(one)), ([], "final and right"), seed)
+            self.assertEqual((odd_labels.slips(one), odd_labels.settled(one)), ([], "no open questions, right"), seed)
 
 
 class Command(unittest.TestCase):
-    def test_from_nothing_to_final_counts(self) -> None:
+    def test_from_nothing_to_no_open_questions(self) -> None:
         with tempfile.TemporaryDirectory() as name:
             folder = Path(name)
             (folder / "labels.jsonl").write_bytes(b"\xff")
@@ -185,8 +185,8 @@ class Command(unittest.TestCase):
                     self.assertEqual(tool.tally(folder)[2], done, rows[-1:])
                 self.assertEqual(len((folder / "to-label.jsonl").read_text().splitlines()), to_label)
                 self.assertEqual(len((folder / "to-compare.jsonl").read_text().splitlines()), to_compare)
-                self.assertEqual(json.loads((folder / "rarity.json").read_text())["complete"], done)
-                self.assertIn("Nothing is left" if done else "not final", said.getvalue())
+                self.assertEqual(json.loads((folder / "rarity.json").read_text())["open questions"], not done)
+                self.assertIn("No open questions" if done else "can still change", said.getvalue())
             self.assertIn("nothing can be rare", said.getvalue())
             self.assertIn("2 sentences were labelled as no demand", said.getvalue())
             (folder / "labels.jsonl").write_bytes(b"\xff")
