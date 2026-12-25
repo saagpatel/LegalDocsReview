@@ -20,7 +20,7 @@ fn stored_path(docs_dir: &Path, id: &str) -> PathBuf {
 
 /// The PDF of a document, to be read later, when nobody waits for the database or a slow disk.
 pub struct StoredPdf {
-    stored: PathBuf,
+    pub stored: PathBuf,
     hash: String,
     size: i64,
 }

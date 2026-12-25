@@ -25,8 +25,7 @@ pub async fn upload_document(
 /// Read a document's PDF and store its text, real page count, status and pages together. The
 /// database lock is not held while the PDF is read. A PDF that cannot be read ends as status "error"
 /// with a clear message, and so does a file that is not the one that was uploaded: its text would
-/// look like that of this contract. After a fault that may pass, the document stays "pending", so the
-/// next opening tries again.
+/// look like that of this contract.
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
 
@@ -43,13 +42,18 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
             pages::store_extraction(&conn, document_id, &extraction.text, extraction.page_count, &extraction.pages)?;
         }
         Err(e) => {
-            let status = if matches!(e, AppError::Io(_)) { "pending" } else { "error" };
-            documents::update_status(&conn, document_id, status, Some(&e.to_string()))?;
+            documents::update_status(&conn, document_id, status_after(&e), Some(&e.to_string()))?;
             return Err(e);
         }
     }
 
     documents::get_by_id(&conn, document_id)
+}
+
+/// After a fault that may pass, the document stays "pending", so the next opening tries again. Not
+/// after a reading that took too long: the page that opens after an upload would wait as long again.
+fn status_after(error: &AppError) -> &'static str {
+    if matches!(error, AppError::Io(_)) && !pdf::helper::was_too_slow(error) { "pending" } else { "error" }
 }
 
 /// Open a document. One saved by an older build gets its pages now, but a failure to fill them in
@@ -241,10 +245,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_reading_that_took_too_long_ends_as_an_error_and_other_faults_do_not() {
+        use std::io::{Error, ErrorKind};
+        assert_eq!(status_after(&Error::new(ErrorKind::TimedOut, "ended by the app").into()), "error");
+        // A disk in the network can say so too.
+        #[cfg(unix)]
+        assert_eq!(status_after(&Error::from_raw_os_error(libc::ETIMEDOUT).into()), "pending");
+        assert_eq!(status_after(&Error::other("the app was replaced").into()), "pending");
+        assert_eq!(status_after(&AppError::PdfExtraction("no text".into())), "error");
+    }
+
     #[cfg(unix)]
     #[test]
     fn after_a_fault_that_may_pass_the_next_opening_reads_the_document() {
         use std::os::unix::fs::PermissionsExt;
+        // SAFETY: it only gives a number. Root may read everything, so there is no such fault.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.pdf");
         std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();

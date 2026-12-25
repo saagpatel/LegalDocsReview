@@ -1,5 +1,6 @@
 mod content;
 pub(crate) mod helper;
+mod loading;
 mod unseen;
 
 #[cfg(test)]
@@ -38,7 +39,7 @@ const CRASHED: &str = "The PDF reader crashed on this file. It may use features 
 
 /// Read a PDF in a helper process, waiting for it on a blocking thread. A file that ends its reader,
 /// takes too long or takes too much memory comes back as an ordinary error. When this future is
-/// dropped, the helper is stopped. The file is loaded there too, because a disk can be slow.
+/// dropped, the helper is stopped.
 pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     struct StopOnDrop(Arc<AtomicBool>);
     impl Drop for StopOnDrop {
@@ -48,7 +49,11 @@ pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(cancelled.clone());
-    match tauri::async_runtime::spawn_blocking(move || helper::read(|| pdf.load(), &cancelled)).await {
+    let read = move || {
+        let load = || loading::within(loading::LIMIT, &cancelled, pdf.stored.clone(), move || pdf.load());
+        helper::read(load, &cancelled)
+    };
+    match tauri::async_runtime::spawn_blocking(read).await {
         Ok(result) => result,
         // The app's own side failed, not the file.
         Err(_) => Err(std::io::Error::other(helper::NOT_SAFE).into()),

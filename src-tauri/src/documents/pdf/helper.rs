@@ -32,7 +32,7 @@ const MARK: &[u8] = b"\n%answer of the pdf helper%\n";
 const STACK: usize = 2 * 1024 * 1024;
 
 /// How often the app looks at the helper's size and the clock.
-const TICK: Duration = Duration::from_millis(20);
+pub(super) const TICK: Duration = Duration::from_millis(20);
 
 /// After this many looks in a row without an answer about its size, the helper is stopped.
 const BLIND_TICKS: u32 = 50;
@@ -93,8 +93,14 @@ fn read_within(limits: &Limits, load: impl FnOnce() -> AppResult<Vec<u8>>, cance
         Stop::Overflowed => AppError::PdfExtraction(NOT_SAFE.into()),
         Stop::NotStarted(e) if e.kind() == io::ErrorKind::NotFound => io::Error::other(APP_GONE).into(),
         Stop::NotStarted(e) => e.into(),
+        Stop::TooSlow => io::Error::new(io::ErrorKind::TimedOut, NOT_SAFE).into(),
         _ => io::Error::other(NOT_SAFE).into(),
     })
+}
+
+/// Whether the helper was ended because of its time limit. An error of the system has a number.
+pub fn was_too_slow(error: &AppError) -> bool {
+    matches!(error, AppError::Io(e) if e.kind() == io::ErrorKind::TimedOut && e.raw_os_error().is_none())
 }
 
 fn command() -> io::Result<Command> {

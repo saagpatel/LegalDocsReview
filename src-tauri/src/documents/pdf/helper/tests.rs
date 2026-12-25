@@ -226,6 +226,7 @@ mod on_unix {
             let first = ensure_with(&db, &id, |_| async {
                 let failed = read_within(&limits, || Ok(pdf.clone()), &AtomicBool::new(false));
                 assert_eq!(failed.as_ref().unwrap_err().to_string(), MAY_PASS);
+                assert_eq!(was_too_slow(failed.as_ref().unwrap_err()), limits.time < LIMITS.time);
                 failed
             });
             assert_eq!(block_on(first).unwrap().missing, Some(NoPages::TryAgain));
