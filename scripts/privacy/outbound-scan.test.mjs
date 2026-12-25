@@ -218,6 +218,10 @@ it.each([
   // Another way to change who gets the contract, which would stop nothing.
   [
     "src-tauri/src/commands/template_commands.rs",
+    "settings_commands::save_choice(&db, &new, &Choice::default())?;",
+  ],
+  [
+    "src-tauri/src/commands/template_commands.rs",
     'settings::set(&conn, "ai_provider", "openai")?;',
   ],
   [

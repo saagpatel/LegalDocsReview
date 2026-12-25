@@ -144,7 +144,7 @@ pub async fn run_risk_assessment(
             "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made. The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
         ));
         let conn = db.conn.lock().expect("db lock poisoned");
-        documents::update_status(&conn, document_id, "extracted", Some(&error.to_string()))?;
+        documents::update_status_of_reading(&conn, document_id, extraction_id, "extracted", Some(&error.to_string()))?;
         return Err(error);
     }
 
@@ -152,7 +152,7 @@ pub async fn run_risk_assessment(
         Ok(result) => result,
         Err(e) => {
             let conn = db.conn.lock().expect("db lock poisoned");
-            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
+            documents::update_status_of_reading(&conn, document_id, extraction_id, "extracted", Some(&e.to_string()))?;
             return Err(e);
         }
     };
@@ -228,7 +228,7 @@ pub async fn run_risk_assessment(
         },
     )?;
 
-    documents::update_status(&conn, document_id, "analyzed", None)?;
+    documents::update_status_of_reading(&conn, document_id, extraction_id, "analyzed", None)?;
 
     Ok(ra)
 }
@@ -354,6 +354,59 @@ mod tests {
     fn coverage(complete: bool) -> Coverage {
         let read_pages = if complete { (1..=10).collect() } else { vec![1, 2, 3] };
         Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
+    }
+
+    /// While this one is asked for its score, the contract is read again. That reading is still
+    /// going on, or already has its score. Then this one fails, or answers after all.
+    struct Overtaken {
+        db: Arc<Database>,
+        doc: String,
+        newer_is_done: bool,
+        fails: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl AiProvider for Overtaken {
+        fn name(&self) -> &str { "fake" }
+        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
+        async fn score_risk(&self, e: &ExtractionResponse, c: &ContractType) -> AppResult<RiskAssessmentResponse> {
+            if self.newer_is_done {
+                let newer = {
+                    let conn = self.db.conn.lock().unwrap();
+                    extractions::insert(
+                        &conn,
+                        &extractions::CreateExtraction {
+                            document_id: self.doc.clone(),
+                            ai_provider: "fake".into(),
+                            ai_model: None,
+                            contract_type: "lease".into(),
+                            extracted_data: serde_json::to_string(e).unwrap(),
+                            confidence_score: None,
+                            processing_time_ms: None,
+                        },
+                    )
+                    .unwrap()
+                };
+                run_risk_assessment(&self.db, Arc::new(RiskFake), &self.doc, &newer.id).await?;
+            } else {
+                documents::update_status(&self.db.conn.lock().unwrap(), &self.doc, "analyzing", None)?;
+            }
+            if self.fails { Err(AppError::AiProvider("too late".into())) } else { RiskFake.score_risk(e, c).await }
+        }
+        async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+    }
+
+    #[tokio::test]
+    async fn an_older_reading_does_not_change_the_status_that_a_newer_one_has_set() {
+        for (newer_is_done, fails) in [(true, true), (true, false), (false, true), (false, false)] {
+            let db = Arc::new(Database::in_memory().unwrap());
+            let (doc, ext) = stored_extraction(&db, Some(coverage(true)));
+            let provider = Arc::new(Overtaken { db: db.clone(), doc: doc.clone(), newer_is_done, fails });
+            assert_eq!(run_risk_assessment(&db, provider, &doc, &ext).await.is_err(), fails);
+            let now = documents::get_by_id(&db.conn.lock().unwrap(), &doc).unwrap();
+            assert_eq!(now.processing_status, if newer_is_done { "analyzed" } else { "analyzing" });
+            assert_eq!(now.error_message, None);
+        }
     }
 
     #[tokio::test]

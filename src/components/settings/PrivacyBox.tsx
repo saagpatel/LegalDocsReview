@@ -32,8 +32,11 @@ function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
   const leaves = now.leavesThisMac || next.leavesThisMac;
   const Icon = leaves ? Send : Laptop;
 
+  // Nobody here knows the moment at which the change is made, so until then both can be true.
   const sentence = saving
-    ? `Being saved. Before: ${now.toShort}. From now on: ${next.toShort}.`
+    ? unsaved
+      ? `Being saved. Until that is done, it can be either: ${now.toShort}, or ${next.toShort}. After that: ${next.toShort}.`
+      : `Being saved: ${next.toShort}.`
     : unsaved
       ? `Not saved. After saving: ${next.toShort}. Until then: ${now.toShort}.`
       : `In use now: ${now.toShort}.`;
@@ -67,14 +70,16 @@ function PrivacyBox({ choice, saved, saving }: PrivacyBoxProps) {
       </p>
       {unsaved && (
         <h3 className="mt-4 text-sm font-semibold">
-          {saving ? "Before" : "Until you save"}
+          {saving ? "Possible until it is saved" : "Until you save"}
         </h3>
       )}
       <Lines lines={now} />
       {unsaved && (
         <>
           <h3 className="mt-4 text-sm font-semibold">
-            {saving ? "From now on" : "After saving"}
+            {saving
+              ? "Possible already, and certain once it is saved"
+              : "After saving"}
           </h3>
           <Lines lines={next} />
         </>

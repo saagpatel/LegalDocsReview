@@ -47,7 +47,9 @@ fn set_one(db: &Database, key: &str, value: &str) -> AppResult<()> {
 
 /// Store the whole choice or nothing of it. Then everything that still runs with another one is stopped.
 /// The database stays locked until then, so nothing starts in between.
-pub(crate) fn save_choice(db: &Database, new: &ProviderChoice, choice: &Choice) -> AppResult<()> {
+///
+/// Not for other commands: with another `Choice` than the app's one, nothing would be stopped.
+fn save_choice(db: &Database, new: &ProviderChoice, choice: &Choice) -> AppResult<()> {
     if !["ollama", "claude", "openai"].contains(&new.provider.as_str()) {
         return Err(AppError::Validation(format!("Unknown AI provider: {}", new.provider)));
     }
@@ -65,6 +67,12 @@ pub(crate) fn save_choice(db: &Database, new: &ProviderChoice, choice: &Choice) 
         }
         Ok(())
     })
+}
+
+/// For tests elsewhere, with a `Choice` of their own.
+#[cfg(test)]
+pub(crate) fn save_choice_in_a_test(db: &Database, new: &ProviderChoice, choice: &Choice) -> AppResult<()> {
+    save_choice(db, new, choice)
 }
 
 #[cfg(test)]

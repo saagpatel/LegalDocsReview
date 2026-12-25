@@ -18,9 +18,7 @@ it("says a save is running even when only the Ollama model on this Mac changes",
     />,
   );
   const box = screen.getByRole("region", { name: "What leaves this Mac" });
-  expect(box).toHaveTextContent(
-    "Being saved. Before: this Mac only. From now on: this Mac only.",
-  );
+  expect(box).toHaveTextContent("Being saved: this Mac only.");
   expect(box).not.toHaveTextContent("In use now:");
 });
 

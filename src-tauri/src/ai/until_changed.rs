@@ -269,12 +269,12 @@ mod tests {
     #[test]
     fn a_save_takes_the_turn_before_the_database() {
         use crate::ai::ProviderChoice;
-        use crate::commands::settings_commands::save_choice;
+        use crate::commands::settings_commands::save_choice_in_a_test;
         use crate::db::Database;
         let db = Arc::new(Database::in_memory().unwrap());
         let choice = Arc::new(Choice::default());
         let here = ProviderChoice { provider: "ollama".into(), ollama_url: "http://localhost:11434".into(), ollama_model: "llama3".into() };
-        save_choice(&db, &here, &choice).unwrap();
+        save_choice_in_a_test(&db, &here, &choice).unwrap();
         let (started, is_started) = mpsc::channel();
         let (done, finished) = mpsc::channel();
         let holds = HoldsThenDb { db: db.clone(), started: Mutex::new(Some(started)) };
@@ -287,7 +287,7 @@ mod tests {
         is_started.recv_timeout(Duration::from_secs(1)).unwrap();
         std::thread::spawn(move || {
             let next = ProviderChoice { provider: "claude".into(), ollama_url: here.ollama_url, ollama_model: here.ollama_model };
-            save_choice(&db, &next, &choice).unwrap();
+            save_choice_in_a_test(&db, &next, &choice).unwrap();
             let _ = done.send("save");
         });
         let mut ended = [finished.recv_timeout(Duration::from_secs(2)).ok(), finished.recv_timeout(Duration::from_secs(2)).ok()];

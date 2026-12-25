@@ -145,7 +145,8 @@ it("says that both may apply while a save runs, and starts no second one", async
   const { unmount } = render(<Settings />);
   await change("AI Provider", "claude");
   save();
-  const during = "Being saved. Before: this Mac only. From now on: Anthropic.";
+  const during =
+    "Being saved. Until that is done, it can be either: this Mac only, or Anthropic. After that: Anthropic.";
   await vi.waitFor(async () => expect(await box()).toHaveTextContent(during));
   // The box stays with what is being saved, also when something else is chosen meanwhile.
   await change("AI Provider", "openai");
@@ -160,6 +161,29 @@ it("says that both may apply while a save runs, and starts no second one", async
   finish();
   expect(await box()).toHaveTextContent("In use now: Anthropic.");
   expect(saves()).toHaveLength(1);
+});
+
+it("promises nothing about this Mac until the switch back to it is saved", async () => {
+  stored = { provider: "claude" };
+  let fail = () => {};
+  onItsWay = new Promise((_, reject) => (fail = () => reject("It broke")));
+  render(<Settings />);
+  await screen.findByText("In use now: Anthropic.", {
+    selector: "[aria-hidden]",
+  });
+  await change("AI Provider", "ollama");
+  save();
+  await vi.waitFor(async () =>
+    expect(await box()).toHaveTextContent(
+      "Being saved. Until that is done, it can be either: Anthropic, or this Mac only. After that: this Mac only.",
+    ),
+  );
+  fail();
+  await vi.waitFor(async () =>
+    expect(await box()).toHaveTextContent(
+      "Not saved. After saving: this Mac only. Until then: Anthropic.",
+    ),
+  );
 });
 
 it("shows no box when the settings cannot be read", async () => {
