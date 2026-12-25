@@ -69,12 +69,17 @@ describe("coverageLine", () => {
       notes: ["The effective date differs between parts of the contract"],
     };
     expect(coverageLine(c)).toBe(
-      "Read pages 1-3 of 3. Page 2 has very little text. A clause running over the edge after page 1 may have been cut in two. The effective date differs between parts of the contract",
+      "Read pages 1-3 of 3. Page 2 has very little text; it may be a scan. A clause running over the edge after page 1 may have been cut in two. The effective date differs between parts of the contract",
     );
   });
 
   it("merges ranges", () => {
     expect(pageRanges([3, 1, 2, 2])).toBe("1-3");
     expect(pageRanges([])).toBe("none");
+  });
+
+  it("never calls a reading with thin pages complete", () => {
+    expect(isComplete({ ...base, thin_pages: [4] })).toBe(false);
+    expect(isComplete(base)).toBe(true);
   });
 });

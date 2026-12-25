@@ -17,7 +17,9 @@ describe("CoverageNotice", () => {
     render(<CoverageNotice coverage={whole} />);
     const notice = screen.getByRole("status");
     expect(notice).toHaveTextContent("Whole contract read. Read all 40 pages");
-    expect(notice).not.toHaveTextContent("Nothing is reported as missing");
+    expect(notice).not.toHaveTextContent(
+      "A clause not listed here may be in the parts that were not read",
+    );
   });
 
   it("says in words that a part reading is partial, not only in colour", () => {
@@ -26,7 +28,9 @@ describe("CoverageNotice", () => {
     const notice = screen.getByRole("status");
     expect(notice).toHaveTextContent("Only part of the contract was read");
     expect(notice).toHaveTextContent("Read pages 1-3 of 40");
-    expect(notice).toHaveTextContent("Nothing is reported as missing");
+    expect(notice).toHaveTextContent(
+      "A clause not listed here may be in the parts that were not read",
+    );
     // The icon is decoration for screen readers.
     expect(notice.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   });
@@ -34,7 +38,7 @@ describe("CoverageNotice", () => {
   it("is never complete for text without pages", () => {
     render(<CoverageNotice coverage={{ ...whole, paged: false }} />);
     expect(screen.getByRole("status")).toHaveTextContent(
-      "Read the stored text; pages could not be checked. Nothing is reported as missing",
+      "Read the stored text; pages could not be checked. A clause not listed here may be in the parts that were not read",
     );
     expect(screen.getByRole("status")).toHaveTextContent(
       "Only part of the contract was read",
@@ -46,5 +50,29 @@ describe("CoverageNotice", () => {
     expect(screen.getByRole("status")).toHaveTextContent(
       "Reading coverage not recorded. Coverage unknown",
     );
+  });
+
+  it("is amber, not green, when pages hold almost nothing", () => {
+    const thin = { ...whole, thin_pages: [2, 3] };
+    render(<CoverageNotice coverage={thin} />);
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent(
+      "Pages with very little text may be scans",
+    );
+    expect(notice).toHaveTextContent(
+      "Pages 2-3 have very little text; they may be scans",
+    );
+    expect(notice).not.toHaveTextContent("Whole contract read");
+  });
+
+  it("keeps the status box on the page, empty, and fills it when a result arrives", () => {
+    const { rerender } = render(
+      <CoverageNotice coverage={null} show={false} />,
+    );
+    const box = screen.getByRole("status");
+    expect(box).toBeEmptyDOMElement();
+    rerender(<CoverageNotice coverage={whole} show />);
+    expect(screen.getByRole("status")).toBe(box);
+    expect(box).toHaveTextContent("Whole contract read");
   });
 });

@@ -46,11 +46,14 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
     );
   }
   if (thin.length === 1)
-    line = addSentence(line, `Page ${thin[0]} has very little text.`);
+    line = addSentence(
+      line,
+      `Page ${thin[0]} has very little text; it may be a scan.`,
+    );
   else if (thin.length > 1)
     line = addSentence(
       line,
-      `Pages ${pageRanges(thin)} have very little text.`,
+      `Pages ${pageRanges(thin)} have very little text; they may be scans.`,
     );
   if (edges.length > 0) {
     line = addSentence(
@@ -68,6 +71,22 @@ export function isComplete(coverage: Coverage | null | undefined): boolean {
     !!coverage &&
     coverage.paged &&
     coverage.complete &&
-    (coverage.empty_pages ?? []).length === 0
+    (coverage.empty_pages ?? []).length === 0 &&
+    (coverage.thin_pages ?? []).length === 0
+  );
+}
+
+/**
+ * A risk result made from another extraction than the one on screen belongs to an earlier
+ * reading: its score and flags may not match the clauses and the coverage line shown.
+ */
+export function isFromEarlierReading(
+  shownExtractionId: string | null | undefined,
+  riskExtractionId: string | null | undefined,
+): boolean {
+  return (
+    !!shownExtractionId &&
+    !!riskExtractionId &&
+    shownExtractionId !== riskExtractionId
   );
 }

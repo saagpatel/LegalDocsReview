@@ -21,9 +21,15 @@ function RiskMeter({ score, level }: { score: number; level: RiskLevel }) {
     <div className="mb-4">
       <div className="flex items-center justify-between mb-2">
         <span className="text-sm text-gray-500">Risk Score</span>
-        <span className={`text-2xl font-bold ${
-          level === "low" ? "text-green-600" : level === "medium" ? "text-yellow-600" : "text-red-600"
-        }`}>
+        <span
+          className={`text-2xl font-bold ${
+            level === "low"
+              ? "text-green-600"
+              : level === "medium"
+                ? "text-yellow-600"
+                : "text-red-600"
+          }`}
+        >
           {score}/100
         </span>
       </div>
@@ -91,7 +97,9 @@ export default function RiskPanel({
     <div className="bg-white rounded-xl border border-gray-200 p-6">
       <div className="flex items-center justify-between mb-4">
         <h2 className="font-semibold">Risk Assessment</h2>
-        <span className={`text-xs px-2 py-1 rounded-full ${RISK_LEVEL_BG[level]}`}>
+        <span
+          className={`text-xs px-2 py-1 rounded-full ${RISK_LEVEL_BG[level]}`}
+        >
           {level.toUpperCase()}
         </span>
       </div>

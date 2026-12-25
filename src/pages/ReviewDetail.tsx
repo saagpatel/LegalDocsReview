@@ -29,6 +29,8 @@ import type {
 import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
 import CoverageNotice from "@/components/analysis/CoverageNotice";
+import EarlierReadingNote from "@/components/analysis/EarlierReadingNote";
+import { isFromEarlierReading } from "@/lib/coverage";
 
 function ReviewDetail() {
   const { id } = useParams<{ id: string }>();
@@ -44,6 +46,8 @@ function ReviewDetail() {
   const [riskFlags, setRiskFlags] = useState<RiskFlag[]>([]);
   const [riskSummary, setRiskSummary] = useState<string | null>(null);
   const [coverage, setCoverage] = useState<Coverage | null>(null);
+  const [extractionId, setExtractionId] = useState<string | null>(null);
+  const [riskExtractionId, setRiskExtractionId] = useState<string | null>(null);
 
   const loadDocument = useCallback(async () => {
     if (!id) return;
@@ -68,6 +72,7 @@ function ReviewDetail() {
             };
             setClauses(data.clauses ?? []);
             setCoverage(data.coverage ?? null);
+            setExtractionId(latestExt.id);
           } catch {
             // extraction data not parseable
           }
@@ -80,6 +85,7 @@ function ReviewDetail() {
           setRiskScore(latestRisk.overall_score);
           setRiskLevel(latestRisk.risk_level as RiskLevel);
           setRiskSummary(latestRisk.summary);
+          setRiskExtractionId(latestRisk.extraction_id);
           try {
             const flags = JSON.parse(latestRisk.flags) as RiskFlag[];
             setRiskFlags(flags);
@@ -110,6 +116,8 @@ function ReviewDetail() {
       };
       setClauses(data.clauses ?? []);
       setCoverage(data.coverage ?? null);
+      setExtractionId(result.extraction_id);
+      setRiskExtractionId(result.extraction_id);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -122,10 +130,13 @@ function ReviewDetail() {
       toast.error(
         `Analysis failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      // A new extraction may have been stored before the risk step failed: show what is stored,
+      // with an older risk result marked as such.
+      await loadDocument();
     } finally {
       setAnalyzing(false);
     }
-  }, [id]);
+  }, [id, loadDocument]);
 
   const handleGenerateReport = useCallback(async () => {
     if (!id) return;
@@ -265,9 +276,10 @@ function ReviewDetail() {
           </div>
 
           {/* How much of the contract the reading covered, above every result */}
-          {(clauses.length > 0 || riskScore !== null) && (
-            <CoverageNotice coverage={coverage} />
-          )}
+          <CoverageNotice
+            coverage={coverage}
+            show={clauses.length > 0 || riskScore !== null}
+          />
 
           {/* Extracted clauses */}
           {clauses.length > 0 && (
@@ -324,12 +336,17 @@ function ReviewDetail() {
 
           {/* Risk panel */}
           {riskScore !== null && riskLevel && (
-            <RiskPanel
-              score={riskScore}
-              level={riskLevel}
-              flags={riskFlags}
-              summary={riskSummary}
-            />
+            <>
+              {isFromEarlierReading(extractionId, riskExtractionId) && (
+                <EarlierReadingNote />
+              )}
+              <RiskPanel
+                score={riskScore}
+                level={riskLevel}
+                flags={riskFlags}
+                summary={riskSummary}
+              />
+            </>
           )}
 
           {/* Placeholder if no analysis yet */}

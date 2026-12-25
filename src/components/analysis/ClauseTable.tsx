@@ -5,11 +5,12 @@ import type { ExtractedClause } from "@/types";
 function ClauseRow({ clause }: { clause: ExtractedClause }) {
   const [expanded, setExpanded] = useState(false);
 
-  const importanceColor = {
-    high: "bg-red-100 text-red-800",
-    medium: "bg-yellow-100 text-yellow-800",
-    low: "bg-green-100 text-green-800",
-  }[clause.importance] ?? "bg-gray-100 text-gray-800";
+  const importanceColor =
+    {
+      high: "bg-red-100 text-red-800",
+      medium: "bg-yellow-100 text-yellow-800",
+      low: "bg-green-100 text-green-800",
+    }[clause.importance] ?? "bg-gray-100 text-gray-800";
 
   return (
     <div className="border-b border-gray-100 last:border-0">
