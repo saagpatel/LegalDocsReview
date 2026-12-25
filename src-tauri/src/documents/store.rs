@@ -152,7 +152,8 @@ impl Leftover {
 
 /// Removes a file, but not when it or its folder is a link, or when it is a folder: the app has put
 /// none there, and a link may lead to the files of another installation. The folder stays open from
-/// the look to the end, so nothing can take its place meanwhile.
+/// the look to the end, so nothing can take its place meanwhile. If a link takes the place of the
+/// file right after the look, at most the link itself is removed, and never what it leads to.
 #[cfg(unix)]
 fn remove_plain_file(path: &Path) -> io::Result<bool> {
     use std::os::{fd::AsRawFd, unix::ffi::OsStrExt, unix::fs::OpenOptionsExt};
