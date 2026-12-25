@@ -188,99 +188,189 @@ impl OllamaProvider {
     }
 }
 
+/// A party given as text, or as a record with a name ({"name": "Landlord", "title": null}).
+fn party_from(v: &serde_json::Value) -> Option<String> {
+    match v {
+        serde_json::Value::String(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        serde_json::Value::Object(o) => ["name", "party", "full_name", "title"]
+            .iter()
+            .find_map(|k| o.get(*k).and_then(|x| x.as_str()))
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string()),
+        _ => None,
+    }
+}
+
+fn text_field(v: Option<&serde_json::Value>) -> Option<String> {
+    v.and_then(|x| x.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s != "null")
+}
+
 fn parse_extraction_response(json_str: &str) -> AppResult<ExtractionResponse> {
-    #[derive(Deserialize)]
-    struct RawExtraction {
-        parties: Option<Vec<String>>,
-        effective_date: Option<String>,
-        termination_date: Option<String>,
-        clauses: Option<Vec<RawClause>>,
-        contract_type: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct RawClause {
-        clause_type: Option<String>,
-        title: Option<String>,
-        text: Option<String>,
-        section_reference: Option<String>,
-        importance: Option<String>,
-    }
-
-    let raw: RawExtraction = serde_json::from_str(json_str)
+    let root: serde_json::Value = serde_json::from_str(json_str)
         .map_err(|e| AppError::AiProvider(format!("Failed to parse extraction JSON: {e}\nRaw: {json_str}")))?;
+    let obj = root.as_object().ok_or_else(|| {
+        AppError::AiProvider(format!("The extraction answer is not a JSON object\nRaw: {json_str}"))
+    })?;
+    // Whatever is left out is counted here and shown with the result, never dropped silently.
+    let mut skipped: Vec<String> = Vec::new();
 
-    let clauses = raw
-        .clauses
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| c.text.is_some() && c.clause_type.is_some())
-        .map(|c| {
-            let ct = c.clause_type.unwrap_or_default();
-            ExtractedClause {
-            clause_type: ct.clone(),
-            title: c.title.unwrap_or_else(|| ct.clone()),
-            text: c.text.unwrap_or_default(),
-            section_reference: c.section_reference,
-            importance: c.importance.unwrap_or_else(|| "medium".to_string()),
-        }})
-        .collect();
+    let mut parties = Vec::new();
+    let mut bad_parties = 0;
+    match obj.get("parties") {
+        Some(serde_json::Value::Array(items)) => {
+            for item in items {
+                match party_from(item) {
+                    Some(p) => parties.push(p),
+                    None if item.is_null() => {}
+                    None => bad_parties += 1,
+                }
+            }
+        }
+        Some(serde_json::Value::Null) | None => {}
+        Some(other) => match party_from(other) {
+            Some(p) => parties.push(p),
+            None => bad_parties += 1,
+        },
+    }
+    if bad_parties > 0 {
+        skipped.push(format!("{bad_parties} party entries in the model's answer could not be read and were left out."));
+    }
+
+    let mut clauses = Vec::new();
+    let (mut no_text, mut unreadable) = (0, 0);
+    match obj.get("clauses") {
+        Some(serde_json::Value::Array(items)) => {
+            for item in items {
+                let Some(c) = item.as_object() else {
+                    unreadable += 1;
+                    continue;
+                };
+                let Some(clause_type) = text_field(c.get("clause_type")) else {
+                    unreadable += 1;
+                    continue;
+                };
+                // The prompt asks for null when a clause is not in the text it was given. That is
+                // an answer, not a loss, so it is not counted.
+                let text_value = c.get("text");
+                if text_value.is_none_or(|t| t.is_null()) {
+                    no_text += 1;
+                    continue;
+                }
+                let Some(text) = text_field(text_value) else {
+                    unreadable += 1;
+                    continue;
+                };
+                let importance = match text_field(c.get("importance")).map(|s| s.to_lowercase()).as_deref() {
+                    Some(i @ ("high" | "medium" | "low")) => i.to_string(),
+                    _ => "medium".to_string(),
+                };
+                clauses.push(ExtractedClause {
+                    title: text_field(c.get("title")).unwrap_or_else(|| clause_type.clone()),
+                    clause_type,
+                    text,
+                    section_reference: text_field(c.get("section_reference")),
+                    importance,
+                });
+            }
+        }
+        Some(serde_json::Value::Null) | None => {}
+        Some(_) => skipped.push("The model's clause list was not a list, so no clause was read from it.".to_string()),
+    }
+    let _ = no_text;
+    if unreadable > 0 {
+        skipped.push(format!(
+            "{unreadable} clauses in the model's answer had no usable type or text and were left out."
+        ));
+    }
 
     Ok(ExtractionResponse {
-        parties: raw.parties.unwrap_or_default(),
-        effective_date: raw.effective_date,
-        termination_date: raw.termination_date,
+        parties,
+        effective_date: text_field(obj.get("effective_date")),
+        termination_date: text_field(obj.get("termination_date")),
         clauses,
-        contract_type: raw.contract_type.unwrap_or_default(),
+        contract_type: text_field(obj.get("contract_type")).unwrap_or_default(),
         raw_json: json_str.to_string(),
         coverage: None,
         unconfirmed_types: Vec::new(),
+        skipped,
     })
 }
 
+fn empty_extraction() -> ExtractionResponse {
+    ExtractionResponse {
+        parties: Vec::new(),
+        effective_date: None,
+        termination_date: None,
+        clauses: Vec::new(),
+        contract_type: String::new(),
+        raw_json: String::new(),
+        coverage: None,
+        unconfirmed_types: Vec::new(),
+        skipped: Vec::new(),
+    }
+}
+
+fn number_field(v: Option<&serde_json::Value>) -> Option<i32> {
+    match v? {
+        serde_json::Value::Number(n) => n.as_f64().map(|f| f.round() as i32),
+        serde_json::Value::String(s) => s.trim().trim_end_matches('%').parse::<f64>().ok().map(|f| f.round() as i32),
+        _ => None,
+    }
+}
+
 fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
-    #[derive(Deserialize)]
-    struct RawRisk {
-        overall_score: Option<i32>,
-        risk_level: Option<String>,
-        flags: Option<Vec<RawFlag>>,
-        summary: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct RawFlag {
-        category: Option<String>,
-        severity: Option<String>,
-        description: Option<String>,
-        clause_reference: Option<String>,
-        suggestion: Option<String>,
-    }
-
-    let raw: RawRisk = serde_json::from_str(json_str)
+    let root: serde_json::Value = serde_json::from_str(json_str)
         .map_err(|e| AppError::AiProvider(format!("Failed to parse risk JSON: {e}\nRaw: {json_str}")))?;
+    let obj = root.as_object().ok_or_else(|| {
+        AppError::AiProvider(format!("The risk answer is not a JSON object\nRaw: {json_str}"))
+    })?;
 
-    let score = raw.overall_score.unwrap_or(50);
-    let level = raw.risk_level.unwrap_or_else(|| {
-        if score <= 33 { "low" } else if score <= 66 { "medium" } else { "high" }.to_string()
-    });
+    let score = number_field(obj.get("overall_score")).unwrap_or(50).clamp(0, 100);
+    let level = match text_field(obj.get("risk_level")).map(|s| s.to_lowercase()).as_deref() {
+        Some(l @ ("low" | "medium" | "high")) => l.to_string(),
+        _ => if score <= 33 { "low" } else if score <= 66 { "medium" } else { "high" }.to_string(),
+    };
+
+    let mut flags = Vec::new();
+    let mut unreadable = 0;
+    if let Some(serde_json::Value::Array(items)) = obj.get("flags") {
+        for item in items {
+            let Some(f) = item.as_object() else {
+                unreadable += 1;
+                continue;
+            };
+            let Some(description) = text_field(f.get("description")) else {
+                unreadable += 1;
+                continue;
+            };
+            let severity = match text_field(f.get("severity")).map(|s| s.to_lowercase()).as_deref() {
+                Some(v @ ("high" | "medium" | "low")) => v.to_string(),
+                _ => "medium".to_string(),
+            };
+            flags.push(RiskFlag {
+                category: text_field(f.get("category")).unwrap_or_else(|| "other".to_string()),
+                severity,
+                description,
+                clause_reference: text_field(f.get("clause_reference")),
+                suggestion: text_field(f.get("suggestion")),
+            });
+        }
+    }
+    if unreadable > 0 {
+        flags.push(RiskFlag {
+            category: "other".to_string(),
+            severity: "low".to_string(),
+            description: format!("{unreadable} risk flags in the model's answer could not be read and were left out."),
+            clause_reference: None,
+            suggestion: None,
+        });
+    }
 
     Ok(RiskAssessmentResponse {
         overall_score: score,
         risk_level: level,
-        flags: raw
-            .flags
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| f.description.is_some())
-            .map(|f| RiskFlag {
-                category: f.category.unwrap_or_else(|| "other".to_string()),
-                severity: f.severity.unwrap_or_else(|| "medium".to_string()),
-                description: f.description.unwrap_or_default(),
-                clause_reference: f.clause_reference,
-                suggestion: f.suggestion,
-            })
-            .collect(),
-        summary: raw.summary.unwrap_or_else(|| "Risk assessment completed.".to_string()),
+        flags,
+        summary: text_field(obj.get("summary")).unwrap_or_else(|| "Risk assessment completed.".to_string()),
     })
 }
 
@@ -333,6 +423,14 @@ impl AiProvider for OllamaProvider {
         let limit = self.model_limit().await;
         let scaffold = prompts::extraction_system_prompt(contract_type).len()
             + prompts::extraction_user_prompt("", contract_type).len();
+        Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
+    }
+
+    async fn risk_budget_bytes(&self) -> AppResult<Option<usize>> {
+        let limit = self.model_limit().await;
+        let scaffold = prompts::risk_system_prompt().len()
+            + prompts::risk_user_prompt(&empty_extraction(), "", &ContractType::Lease).len()
+            + 600; // room for the part note
         Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
     }
 
@@ -515,6 +613,71 @@ mod tests {
         let result = parse_comparison_response(json).unwrap();
         assert_eq!(result.differences.len(), 1);
         assert_eq!(result.differences[0].diff_type, "substantive");
+    }
+
+    /// The shape llama3 really answered with: parties as records, null text for types that are
+    /// not in the window, and the word "null" for importance.
+    const LLAMA3_ANSWER: &str = r#"{
+"parties": [{"name": "Landlord", "title": null}, {"name": "Tenant", "title": null}],
+"effective_date": null, "termination_date": null,
+"clauses": [
+{"clause_type": "premises_description", "title": "Premises", "text": null, "section_reference": null, "importance": "null"},
+{"clause_type": "rent_and_payment", "title": null, "text": null, "section_reference": null, "importance": "null"},
+{"clause_type": "security_deposit", "title": "Security Deposit", "text": "The security deposit is 7,319 dollars, held in a separate account named Harbor Reserve.", "section_reference": null, "importance": "high"}
+]}"#;
+
+    #[test]
+    fn llama3_answer_with_party_records_and_null_text_reads() {
+        let r = parse_extraction_response(LLAMA3_ANSWER).unwrap();
+        assert_eq!(r.parties, vec!["Landlord", "Tenant"]);
+        assert_eq!(r.clauses.len(), 1);
+        assert_eq!(r.clauses[0].clause_type, "security_deposit");
+        assert!(r.skipped.is_empty(), "null text is an answer, not a loss: {:?}", r.skipped);
+    }
+
+    #[test]
+    fn importance_that_is_the_word_null_becomes_medium() {
+        let r = parse_extraction_response(r#"{"clauses":[{"clause_type":"x","text":"Some text.","importance":"null"}]}"#).unwrap();
+        assert_eq!(r.clauses[0].importance, "medium");
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_counted_and_said_not_dropped_silently() {
+        let r = parse_extraction_response(
+            r#"{"parties":["A", 7, {"nick": "B"}],
+                "clauses":[{"clause_type":"x","text":"Fine."},
+                           {"clause_type":"y","text":{"a":1}},
+                           {"text":"no type"},
+                           "just a string"]}"#,
+        )
+        .unwrap();
+        assert_eq!(r.parties, vec!["A"]);
+        assert_eq!(r.clauses.len(), 1);
+        assert_eq!(r.skipped.len(), 2, "{:?}", r.skipped);
+        assert!(r.skipped[0].starts_with("2 party entries"));
+        assert!(r.skipped[1].starts_with("3 clauses"));
+    }
+
+    #[test]
+    fn a_clause_list_that_is_not_a_list_is_reported() {
+        let r = parse_extraction_response(r#"{"clauses":"none"}"#).unwrap();
+        assert!(r.skipped[0].contains("not a list"));
+        assert!(parse_extraction_response("[1,2]").is_err());
+    }
+
+    #[test]
+    fn risk_answers_with_odd_numbers_and_flags_still_read_and_say_what_was_lost() {
+        let r = parse_risk_response(
+            r#"{"overall_score": "72.4", "risk_level": "HIGH",
+                "flags": [{"description": "Late fee", "severity": "severe"}, 5, {"severity": "low"}],
+                "summary": null}"#,
+        )
+        .unwrap();
+        assert_eq!(r.overall_score, 72);
+        assert_eq!(r.risk_level, "high");
+        assert_eq!(r.flags[0].severity, "medium");
+        assert!(r.flags.last().unwrap().description.starts_with("2 risk flags"));
+        assert_eq!(parse_risk_response(r#"{"overall_score": 250}"#).unwrap().overall_score, 100);
     }
 
     #[test]
