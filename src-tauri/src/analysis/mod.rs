@@ -148,7 +148,14 @@ pub async fn run_risk_assessment(
         return Err(error);
     }
 
-    let mut risk_result = provider.score_risk(&seen, &contract_type).await?;
+    let mut risk_result = match provider.score_risk(&seen, &contract_type).await {
+        Ok(result) => result,
+        Err(e) => {
+            let conn = db.conn.lock().expect("db lock poisoned");
+            documents::update_status(&conn, document_id, "extracted", Some(&e.to_string()))?;
+            return Err(e);
+        }
+    };
     let mut left_out_flags: Vec<RiskFlag> = Vec::new();
 
     if !complete {
@@ -414,5 +421,57 @@ mod tests {
         assert!(summary.starts_with("Went through all 10 pages."), "{summary}");
         assert!(summary.contains("may miss what is on the pages with very little text"), "{summary}");
         assert!(!summary.contains("Read all"), "no contradiction with thin pages: {summary}");
+    }
+
+    /// Answers `answers` parts of a contract and is stopped at the next one.
+    struct StoppedAfter {
+        answers: usize,
+        asked: std::sync::Mutex<usize>,
+    }
+
+    #[async_trait::async_trait]
+    impl AiProvider for StoppedAfter {
+        fn name(&self) -> &str { "fake" }
+        async fn text_budget_bytes(&self, _c: &ContractType) -> AppResult<Option<usize>> { Ok(Some(3000)) }
+        async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
+            let mut asked = self.asked.lock().unwrap();
+            *asked += 1;
+            if *asked > self.answers {
+                return Err(AppError::Stopped("Stopped by the test.".into()));
+            }
+            Ok(serde_json::from_value(serde_json::json!({
+                "parties": [], "effective_date": null, "termination_date": null, "contract_type": "lease", "raw_json": "",
+                "clauses": [{ "clause_type": "other", "title": "Lease", "text": "Example Lease Agreement", "section_reference": null, "importance": "low" }],
+            }))?)
+        }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
+            Err(AppError::Stopped("Stopped at the score.".into()))
+        }
+        async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_reading_leaves_the_one_before_and_stores_only_the_message() {
+        let db = Database::in_memory().unwrap();
+        let id = crate::testsupport::ingest(&db, "stopped", &crate::testsupport::contracts::lease_lines(5, &[]), "lease");
+        let stopped_after = |answers| Arc::new(StoppedAfter { answers, asked: Default::default() });
+        let whole = run_extraction(&db, stopped_after(100), &id).await.unwrap();
+
+        let provider = stopped_after(2);
+        let error = run_full_analysis(&db, provider.clone(), &id).await.unwrap_err();
+        assert!(matches!(error, AppError::Stopped(_)), "{error:?}");
+        assert_eq!(*provider.asked.lock().unwrap(), 3, "no part is sent after the stop");
+        let status = || {
+            let doc = documents::get_by_id(&db.conn.lock().unwrap(), &id).unwrap();
+            (doc.processing_status, doc.error_message.unwrap_or_default())
+        };
+        let stored = || extractions::list_by_document(&db.conn.lock().unwrap(), &id).unwrap();
+        assert_eq!(stored().iter().map(|e| e.id.clone()).collect::<Vec<_>>(), [whole.id.clone()]);
+        assert_eq!(status(), ("extracted".to_string(), "Stopped by the test.".to_string()));
+
+        // Stopped after the whole contract was read: the reading is stored, and the message says why
+        // there is no score.
+        assert!(run_full_analysis(&db, stopped_after(100), &id).await.is_err());
+        assert_eq!((stored().len(), status()), (2, ("extracted".to_string(), "Stopped at the score.".to_string())));
     }
 }

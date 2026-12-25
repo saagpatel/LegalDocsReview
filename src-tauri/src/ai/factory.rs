@@ -7,7 +7,7 @@ use crate::error::{AppError, AppResult};
 
 /// Who gets the contract, as chosen in Settings. The address and the model belong to it for Ollama,
 /// because some models pass the contract on.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Recipient {
     Ollama { url: String, model: String },
     Other(String),
@@ -27,7 +27,8 @@ pub fn recipient(conn: &rusqlite::Connection) -> AppResult<Recipient> {
 /// soon as another one is chosen.
 pub fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
     let conn = db.conn.lock().expect("db lock poisoned");
-    let provider: Box<dyn AiProvider> = match recipient(&conn)? {
+    let chosen = recipient(&conn)?;
+    let provider: Box<dyn AiProvider> = match chosen.clone() {
         Recipient::Ollama { url, model } => Box::new(OllamaProvider::new(url, model)),
         Recipient::Other(name) if name == "claude" => {
             let api_key = settings::get(&conn, "claude_api_key")?
@@ -42,7 +43,7 @@ pub fn create_provider(db: &Database) -> AppResult<Arc<dyn AiProvider>> {
         Recipient::Other(name) => return Err(AppError::Validation(format!("Unknown AI provider: {name}"))),
     };
     // Still under the lock that a change in Settings needs.
-    Ok(Arc::new(UntilChanged::new(provider)))
+    Ok(Arc::new(UntilChanged::new(provider, chosen, &conn)?))
 }
 
 #[cfg(test)]

@@ -29,13 +29,16 @@ pub(super) const OLLAMA_ANSWER: Duration = Duration::from_secs(60 * 60);
 /// For questions that need no model, such as the version.
 pub(super) const QUICK_ANSWER: Duration = Duration::from_secs(30);
 
-/// What went wrong with a request, in words that say when the time was up.
-pub(super) fn reason(e: &reqwest::Error) -> String {
-    if e.is_timeout() {
-        "there was no full answer within the time limit, so the app stopped waiting".to_string()
-    } else {
-        e.to_string()
+/// The error for a request that failed. When `limit` was up, the next request would most likely wait
+/// as long, so that ends the whole work.
+pub(super) fn request_failed(what: &str, e: &reqwest::Error, limit: Duration) -> AppError {
+    if !e.is_timeout() || e.is_connect() {
+        return AppError::AiProvider(format!("{what}: {e}"));
     }
+    AppError::Stopped(format!(
+        "Stopped, because no full answer came within {} minutes, the limit for each answer. Nothing more is sent. A smaller or faster model may answer in time.",
+        limit.as_secs() / 60
+    ))
 }
 
 /// The client for requests to `address`, which waits at most `limit` for an answer. It never follows a redirect, which would take the contract
@@ -207,8 +210,12 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let _open = std::thread::spawn(move || listener.incoming().flatten().collect::<Vec<_>>());
         let asked = client_for(&url, Duration::from_millis(300)).post(&url).body("a contract").send();
-        let error = asked.await.unwrap_err();
-        assert!(reason(&error).contains("within the time limit"), "{error:?}");
+        let error = request_failed("It failed", &asked.await.unwrap_err(), OLLAMA_ANSWER);
+        assert!(matches!(&error, AppError::Stopped(words) if words.contains("within 60 minutes")), "{error:?}");
+        // One that is refused has nothing to do with the time.
+        let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let refused = client_for("http://127.0.0.1", QUICK_ANSWER).get(format!("http://{gone}")).send().await.unwrap_err();
+        assert!(matches!(request_failed("It failed", &refused, QUICK_ANSWER), AppError::AiProvider(_)), "{refused:?}");
     }
 
     #[tokio::test]

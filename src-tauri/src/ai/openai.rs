@@ -3,7 +3,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use super::http::{client_for, reason, ONLINE_ANSWER};
+use super::http::{client_for, request_failed, ONLINE_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -92,7 +92,7 @@ impl OpenAiProvider {
             .json(&request)
             .send()
             .await
-            .map_err(|e| AppError::AiProvider(format!("OpenAI connection failed: {}", reason(&e))))?;
+            .map_err(|e| request_failed("OpenAI connection failed", &e, ONLINE_ANSWER))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -103,7 +103,7 @@ impl OpenAiProvider {
         }
 
         let oai_resp: OpenAiResponse = response.json().await
-            .map_err(|e| AppError::AiProvider(format!("Failed to parse OpenAI response: {}", reason(&e))))?;
+            .map_err(|e| request_failed("Failed to parse OpenAI response", &e, ONLINE_ANSWER))?;
 
         oai_resp
             .choices

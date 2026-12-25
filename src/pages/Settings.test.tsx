@@ -56,7 +56,9 @@ it("puts what applies now first until the choice is saved", async () => {
   await spoken(status, "In use now: this Mac only.");
   expect(within(await box()).getByRole("status")).toBe(status);
   expect(await box()).not.toHaveClass("bg-amber-50");
-  expect(await box()).toHaveTextContent(/while that runs, the app stops it/);
+  expect(await box()).toHaveTextContent(
+    /while that runs, the app stops at once.*already sent cannot be taken back/,
+  );
   expect(stored.ai_provider).toBe("ollama");
 });
 

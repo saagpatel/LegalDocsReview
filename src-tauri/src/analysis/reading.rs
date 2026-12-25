@@ -235,7 +235,7 @@ fn contract_type_name(ct: &ContractType) -> String {
 }
 
 /// Read the whole contract through the provider, window by window.
-/// Fails only if no window returned a usable answer.
+/// Fails only if no window returned a usable answer, or if the provider was stopped on the way.
 pub async fn read_contract(
     provider: &Arc<dyn AiProvider>,
     pages: &[ReadPage],
@@ -295,6 +295,7 @@ pub async fn read_contract(
                     }
                 }
             }
+            Err(e @ AppError::Stopped(_)) => return Err(e),
             Err(e) => {
                 ok_windows.push(false);
                 last_error = Some(e);

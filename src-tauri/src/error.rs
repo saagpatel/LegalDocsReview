@@ -14,6 +14,10 @@ pub enum AppError {
     #[error("AI provider error: {0}")]
     AiProvider(String),
 
+    /// The work ended early for a reason that also holds for the rest of it. Nothing of it counts.
+    #[error("{0}")]
+    Stopped(String),
+
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 

@@ -183,7 +183,33 @@ it.each([
     "async fn compare_history(&self, all: &str) { self.generate_text(SYSTEM, all).await }",
   ],
   [OLLAMA, "self.generate_json(SYSTEM, all).await"],
-  [OLLAMA, "self.generate(SYSTEM, all, false, 0.3, 2048).await"],
+  [OLLAMA, "self.ask_ollama(SYSTEM, all, false, 0.3, 2048).await"],
+  // More contracts than the one a person chose, through a function that takes a provider.
+  [
+    "src-tauri/src/commands/analysis_commands.rs",
+    "for d in documents::list(&conn)? { run_extraction(&db, provider.clone(), &d.id).await?; }",
+  ],
+  [
+    "src-tauri/src/commands/report_commands.rs",
+    "for d in documents::list(&conn)? { compose_report(&db, provider.clone(), &d.id).await?; }",
+  ],
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    "run_risk_assessment(&db, p, &id, &extraction).await",
+  ],
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    "read_contract(&p, &pages, &kind, 12).await",
+  ],
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    "run_extraction_with(&db, p, &id, 12).await",
+  ],
+  // Another way to change who gets the contract, which would stop nothing.
+  [
+    "src-tauri/src/commands/template_commands.rs",
+    'settings::set(&conn, "ai_provider", "openai")?;',
+  ],
   ["src/pages/Upload.tsx", "await analyzeDocument(doc.id);"],
   ["src/pages/Upload.tsx", 'invoke("analyze_document", { documentId })'],
   [REVIEW, "useEffect(() => { handleAnalyze(); }, []);"],
@@ -226,6 +252,7 @@ it("notices a shipped file that loads a test file", () => {
 
 it("raises no alarm for ordinary code", () => {
   for (const code of [
+    "<p>Generate reports, or generate one here</p>",
     "const location = useLocation(); query.refetch();",
     '"http://localhost:1420"; "http://www.w3.org/2000/svg"; "Could not fetch (offline)"',
     "<a href={`#${id}`}>",

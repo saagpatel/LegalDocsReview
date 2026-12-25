@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::error::{AppError, AppResult};
 use super::context;
-use super::http::{client_for, reason as why, refuse_redirect, OLLAMA_ANSWER, QUICK_ANSWER};
+use super::http::{client_for, refuse_redirect, request_failed, OLLAMA_ANSWER, QUICK_ANSWER};
 use super::prompts;
 use super::provider::AiProvider;
 use super::types::*;
@@ -183,7 +183,7 @@ impl OllamaProvider {
     /// One call, with the same guard everywhere: num_ctx from the estimate and the model's limit,
     /// truncate and shift off, and a refusal before sending if the call cannot fit. When the limit
     /// is not known nothing is refused for size; the model's own count is checked afterwards.
-    async fn generate(
+    async fn ask_ollama(
         &self,
         system: &str,
         prompt: &str,
@@ -194,7 +194,7 @@ impl OllamaProvider {
         let (truncate_known, version_answered) = self.check_version().await?;
         let limit = self.model_limit().await;
         if !truncate_known && limit.is_none() && !version_answered {
-            return Err(AppError::AiProvider(
+            return Err(AppError::Stopped(
                 "Ollama did not answer questions about its version or the model, so the app cannot tell whether the text fits. Check that Ollama is running and the model name is right.".to_string(),
             ));
         }
@@ -251,13 +251,17 @@ impl OllamaProvider {
                     None => reason,
                 })
             };
+            let lost = |what: &str, e: reqwest::Error| match request_failed(what, &e, OLLAMA_ANSWER) {
+                AppError::AiProvider(words) => fail(words),
+                stopped => stopped,
+            };
             let response = self
                 .client
                 .post(&url)
                 .json(&request)
                 .send()
                 .await
-                .map_err(|e| fail(format!("Ollama connection failed: {}", why(&e))))?;
+                .map_err(|e| lost("Ollama connection failed", e))?;
 
             refuse_redirect(&response, "/api/generate")?;
             if !response.status().is_success() {
@@ -277,7 +281,7 @@ impl OllamaProvider {
             let ollama_resp: OllamaResponse = response
                 .json()
                 .await
-                .map_err(|e| fail(format!("Failed to parse Ollama response: {}", why(&e))))?;
+                .map_err(|e| lost("Failed to parse Ollama response", e))?;
 
             // From 0.12.6 on, Ollama itself refuses a prompt that does not fit (truncate is false).
             // Only where the version is unknown is the model's own count checked.
@@ -308,11 +312,11 @@ impl OllamaProvider {
     }
 
     async fn generate_json(&self, system: &str, prompt: &str) -> AppResult<String> {
-        self.generate(system, prompt, true, 0.1, EXTRACT_PREDICT).await
+        self.ask_ollama(system, prompt, true, 0.1, EXTRACT_PREDICT).await
     }
 
     async fn generate_text(&self, system: &str, prompt: &str) -> AppResult<String> {
-        self.generate(system, prompt, false, 0.3, TEXT_PREDICT).await
+        self.ask_ollama(system, prompt, false, 0.3, TEXT_PREDICT).await
     }
 }
 

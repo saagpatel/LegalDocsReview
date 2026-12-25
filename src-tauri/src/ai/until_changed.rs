@@ -2,48 +2,70 @@
 
 use std::future::{poll_fn, Future};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::task::Poll;
 
 use async_trait::async_trait;
+use rusqlite::{Connection, OpenFlags};
+use tokio::sync::watch;
 
+use super::factory::{recipient, Recipient};
 use super::provider::AiProvider;
 use super::types::*;
 use crate::error::{AppError, AppResult};
 
-/// Counts how often somebody else was chosen.
-static CHANGES: AtomicU64 = AtomicU64::new(0);
+/// Tells all that runs that somebody else was chosen.
+static CHOSEN_ANEW: LazyLock<watch::Sender<()>> = LazyLock::new(|| watch::Sender::new(()));
 
-/// Stop every analysis and report that was started before now.
+/// Stop every analysis and report that was started before now, also one that waits for an answer.
 pub fn stop_what_is_running() {
-    CHANGES.fetch_add(1, Ordering::SeqCst);
+    CHOSEN_ANEW.send_replace(());
 }
 
-/// A provider that stops for good when another one is chosen. It looks each time its work goes on,
-/// so also between the requests of one call, and gives up a request that waits for its answer as
-/// soon as something arrives.
+/// A provider that stops for good when another one is chosen. The request it waits for is dropped at
+/// once, which closes its connection.
 pub struct UntilChanged {
     inner: Box<dyn AiProvider>,
-    changes: &'static AtomicU64,
-    before: u64,
+    news: watch::Receiver<()>,
+    stored: Option<Stored>,
+}
+
+/// The choice in the database. A second running copy of the app can change it, and nothing tells
+/// this one, so it is read again each time the work goes on.
+struct Stored {
+    settings: Mutex<Connection>,
+    chosen: Recipient,
+}
+
+impl Stored {
+    /// `None` for a database in memory, which no other copy can reach.
+    fn of(conn: &Connection, chosen: Recipient) -> AppResult<Option<Self>> {
+        let Some(path) = conn.path().filter(|path| !path.is_empty()) else { return Ok(None) };
+        let settings = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+        Ok(Some(Self { settings: Mutex::new(settings), chosen }))
+    }
+
+    /// A choice that cannot be read counts as another one: nobody knows who may get the contract.
+    fn still_holds(&self) -> bool {
+        recipient(&self.settings.lock().expect("settings lock poisoned")).is_ok_and(|now| now == self.chosen)
+    }
 }
 
 impl UntilChanged {
-    pub fn new(inner: Box<dyn AiProvider>) -> Self {
-        Self::counting(inner, &CHANGES)
-    }
-
-    fn counting(inner: Box<dyn AiProvider>, changes: &'static AtomicU64) -> Self {
-        Self { inner, changes, before: changes.load(Ordering::SeqCst) }
+    pub fn new(inner: Box<dyn AiProvider>, chosen: Recipient, conn: &Connection) -> AppResult<Self> {
+        Ok(Self { inner, news: CHOSEN_ANEW.subscribe(), stored: Stored::of(conn, chosen)? })
     }
 
     async fn run<T>(&self, work: impl Future<Output = AppResult<T>> + Send) -> AppResult<T> {
-        let mut work = pin!(work);
+        let mut news = self.news.clone();
+        let (mut news, mut work) = (pin!(news.changed()), pin!(work));
+        // The work goes on only from here, so no request of it starts unseen.
         poll_fn(|context| {
-            if self.changes.load(Ordering::SeqCst) == self.before {
+            let chosen_anew = news.as_mut().poll(context).is_ready();
+            if !chosen_anew && self.stored.as_ref().is_none_or(Stored::still_holds) {
                 return work.as_mut().poll(context);
             }
-            Poll::Ready(Err(AppError::AiProvider(
+            Poll::Ready(Err(AppError::Stopped(
                 "Stopped, because another AI provider, address or model was chosen in Settings. Nothing more is sent to the one before. Start again to use the new one.".to_string(),
             )))
         })
@@ -77,62 +99,63 @@ impl AiProvider for UntilChanged {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::OllamaProvider;
-    use crate::testsupport::mock_ollama::MockOllama;
-    use std::sync::Arc;
+    use crate::ai::{create_provider, OllamaProvider};
+    use crate::db::{settings, Database};
+    use crate::testsupport::mock_ollama::{read_request, MockOllama};
+    use std::io::{Read, Write};
+    use std::sync::{mpsc, Arc};
+    use std::time::Duration;
 
-    /// The first answer of the model comes while somebody chooses another provider.
-    #[tokio::test]
-    async fn after_a_change_nothing_more_is_sent_to_the_one_before() {
-        static HERE: AtomicU64 = AtomicU64::new(0);
-        let server = MockOllama::start(
-            Some(32768),
-            Arc::new(|prompt| {
-                if prompt.contains("Second window.") {
-                    HERE.fetch_add(1, Ordering::SeqCst);
-                }
-                r#"{"parties": [], "clauses": []}"#.to_string()
-            }),
-        );
-        let ollama = || Box::new(OllamaProvider::new(server.url.clone(), "llama3".into()));
-        let provider = UntilChanged::counting(ollama(), &HERE);
-        let ask = |text: &'static str| provider.extract_clauses(text, &ContractType::Lease);
-        assert!(ask("First window.").await.is_ok());
-        assert!(ask("Second window.").await.unwrap_err().to_string().contains("Nothing more is sent"));
-        let sent = server.requests.lock().unwrap().len();
-        assert!(ask("Third window.").await.is_err());
-        assert_eq!(server.requests.lock().unwrap().len(), sent);
-        // One that starts after the change works.
-        assert!(UntilChanged::counting(ollama(), &HERE).extract_clauses("Again.", &ContractType::Lease).await.is_ok());
+    fn until(change: &watch::Sender<()>, inner: Box<dyn AiProvider>) -> UntilChanged {
+        UntilChanged { inner, news: change.subscribe(), stored: None }
     }
 
-    /// The change comes between two requests of one call: before the contract, nothing was sent yet.
+    /// The server takes the contract and never answers. The change ends the wait and the connection.
     #[tokio::test]
-    async fn a_change_between_two_requests_of_one_call_stops_the_second() {
-        static HERE: AtomicU64 = AtomicU64::new(0);
-        struct TwoRequests(Arc<AtomicU64>);
-        #[async_trait]
-        impl AiProvider for TwoRequests {
-            fn name(&self) -> &str { "two" }
-            async fn extract_clauses(&self, _: &str, _: &ContractType) -> AppResult<ExtractionResponse> { unreachable!() }
-            async fn score_risk(&self, _: &ExtractionResponse, _: &ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
-            async fn generate_summary(&self, _: &ExtractionResponse, _: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
-            async fn text_budget_bytes(&self, _: &ContractType) -> AppResult<Option<usize>> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                HERE.fetch_add(1, Ordering::SeqCst);
-                let mut waited = false;
-                poll_fn(|context| {
-                    context.waker().wake_by_ref();
-                    if std::mem::replace(&mut waited, true) { Poll::Ready(()) } else { Poll::Pending }
-                })
-                .await;
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(None)
+    async fn a_change_drops_the_request_that_waits_for_its_answer() {
+        let change = Arc::new(watch::Sender::new(()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (closed, was_closed) = mpsc::channel();
+        let chosen_anew = change.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let Some((path, _)) = read_request(&mut stream) else { continue };
+                if path == "/api/generate" {
+                    chosen_anew.send_replace(());
+                    let _ = closed.send(matches!(stream.read(&mut [0; 1]), Ok(0) | Err(_)));
+                    return;
+                }
+                let known = r#"{"version": "0.13.0", "model_info": {"llama.context_length": 32768}}"#;
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{known}", known.len());
             }
-        }
-        let sent = Arc::new(AtomicU64::new(0));
-        let provider = UntilChanged::counting(Box::new(TwoRequests(sent.clone())), &HERE);
+        });
+        let provider = until(&change, Box::new(OllamaProvider::new(url, "llama3".into())));
+        let error = provider.extract_clauses("A lease.", &ContractType::Lease).await.unwrap_err();
+        assert!(matches!(&error, AppError::Stopped(words) if words.contains("Nothing more is sent")), "{error:?}");
+        let ended = tokio::task::spawn_blocking(move || was_closed.recv_timeout(Duration::from_secs(20))).await.unwrap();
+        assert_eq!(ended, Ok(true), "the connection is still open");
+        // It has stopped for good, and one that starts after the change works.
         assert!(provider.text_budget_bytes(&ContractType::Lease).await.is_err());
-        assert_eq!(sent.load(Ordering::SeqCst), 1);
+        let server = MockOllama::start(Some(32768), Arc::new(|_| r#"{"clauses": []}"#.to_string()));
+        let next = until(&change, Box::new(OllamaProvider::new(server.url.clone(), "llama3".into())));
+        assert!(next.extract_clauses("A lease.", &ContractType::Lease).await.is_ok());
+    }
+
+    /// Another copy of the app shares the database, but cannot tell this one.
+    #[tokio::test]
+    async fn a_change_in_another_running_copy_stops_this_one_before_its_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app.db");
+        let (here, there) = (Database::new(&path).unwrap(), Database::new(&path).unwrap());
+        let server = MockOllama::start(Some(32768), Arc::new(|_| r#"{"clauses": []}"#.to_string()));
+        settings::set(&here.conn.lock().unwrap(), "ollama_url", &server.url).unwrap();
+        let provider = create_provider(&here).unwrap();
+        assert!(provider.extract_clauses("First part.", &ContractType::Lease).await.is_ok());
+        let sent = server.requests.lock().unwrap().len();
+        settings::set(&there.conn.lock().unwrap(), "ai_provider", "openai").unwrap();
+        let error = provider.extract_clauses("Second part.", &ContractType::Lease).await.unwrap_err();
+        assert!(matches!(error, AppError::Stopped(_)), "{error:?}");
+        assert_eq!(server.requests.lock().unwrap().len(), sent);
     }
 }
