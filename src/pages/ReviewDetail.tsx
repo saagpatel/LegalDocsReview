@@ -19,9 +19,16 @@ import {
 } from "@/lib/commands";
 import type { AnalysisResult } from "@/lib/commands";
 import { CONTRACT_TYPE_LABELS, STATUS_LABELS } from "@/types";
-import type { Document, ExtractedClause, RiskFlag, RiskLevel } from "@/types";
+import type {
+  Coverage,
+  Document,
+  ExtractedClause,
+  RiskFlag,
+  RiskLevel,
+} from "@/types";
 import ClauseTable from "@/components/analysis/ClauseTable";
 import RiskPanel from "@/components/analysis/RiskPanel";
+import CoverageNotice from "@/components/analysis/CoverageNotice";
 
 function ReviewDetail() {
   const { id } = useParams<{ id: string }>();
@@ -36,6 +43,7 @@ function ReviewDetail() {
   const [riskLevel, setRiskLevel] = useState<RiskLevel | null>(null);
   const [riskFlags, setRiskFlags] = useState<RiskFlag[]>([]);
   const [riskSummary, setRiskSummary] = useState<string | null>(null);
+  const [coverage, setCoverage] = useState<Coverage | null>(null);
 
   const loadDocument = useCallback(async () => {
     if (!id) return;
@@ -56,8 +64,10 @@ function ReviewDetail() {
           try {
             const data = JSON.parse(latestExt.extracted_data) as {
               clauses?: ExtractedClause[];
+              coverage?: Coverage;
             };
             setClauses(data.clauses ?? []);
+            setCoverage(data.coverage ?? null);
           } catch {
             // extraction data not parseable
           }
@@ -96,8 +106,10 @@ function ReviewDetail() {
       const result: AnalysisResult = await analyzeDocument(id);
       const data = result.extraction_data as {
         clauses?: ExtractedClause[];
+        coverage?: Coverage;
       };
       setClauses(data.clauses ?? []);
+      setCoverage(data.coverage ?? null);
       setRiskScore(result.overall_score);
       setRiskLevel(result.risk_level as RiskLevel);
       setRiskFlags(result.risk_flags as unknown as RiskFlag[]);
@@ -251,6 +263,11 @@ function ReviewDetail() {
               </div>
             </dl>
           </div>
+
+          {/* How much of the contract the reading covered, above every result */}
+          {(clauses.length > 0 || riskScore !== null) && (
+            <CoverageNotice coverage={coverage} />
+          )}
 
           {/* Extracted clauses */}
           {clauses.length > 0 && (

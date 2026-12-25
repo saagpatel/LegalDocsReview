@@ -62,6 +62,12 @@ export interface Coverage {
   complete: boolean;
   /** Pages with no text (a scan inside a PDF). Never counted as read. */
   empty_pages?: number[];
+  /** Pages with only a few letters (a stamp, a page number). */
+  thin_pages?: number[];
+  /** Page edges (page n into n + 1) where a clause may have been cut in two. */
+  split_edges?: number[];
+  /** Things the reading noticed, such as two dates that disagree. */
+  notes?: string[];
 }
 
 export interface RiskAssessment {

@@ -42,10 +42,34 @@ describe("coverageLine", () => {
     expect(isComplete({ ...c, complete: true })).toBe(false);
   });
 
-  it("handles text without pages", () => {
-    expect(coverageLine({ ...base, paged: false })).toBe("Read the whole text");
-    expect(coverageLine({ ...base, paged: false, complete: false })).toBe(
-      "Read part of the text",
+  it("never calls text without pages complete", () => {
+    const unpaged = { ...base, paged: false };
+    expect(coverageLine(unpaged)).toBe(
+      "Read the stored text; pages could not be checked",
+    );
+    expect(isComplete(unpaged)).toBe(false);
+    expect(
+      coverageLine({
+        ...unpaged,
+        complete: false,
+        windows_ok: 1,
+        windows_total: 2,
+      }),
+    ).toBe("Read part of the stored text; pages could not be checked");
+  });
+
+  it("names thin pages, cut edges and notes", () => {
+    const c = {
+      ...base,
+      complete: false,
+      page_count: 3,
+      read_pages: [1, 2, 3],
+      thin_pages: [2],
+      split_edges: [1],
+      notes: ["The effective date differs between parts of the contract"],
+    };
+    expect(coverageLine(c)).toBe(
+      "Read pages 1-3 of 3. Page 2 has very little text. A clause running over the edge after page 1 may have been cut in two. The effective date differs between parts of the contract",
     );
   });
 

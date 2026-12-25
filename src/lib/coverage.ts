@@ -18,29 +18,56 @@ export function pageRanges(pages: number[]): string {
  * The one line that heads every analysis. A result made before coverage was
  * recorded has none, and says so.
  */
+function addSentence(line: string, sentence: string): string {
+  return `${line.replace(/\.$/, "")}. ${sentence}`;
+}
+
 export function coverageLine(coverage: Coverage | null | undefined): string {
   if (!coverage) return "Coverage unknown";
   if (!coverage.paged) {
-    return coverage.complete ? "Read the whole text" : "Read part of the text";
+    // Without stored pages nobody can say which parts were read.
+    return coverage.windows_ok < coverage.windows_total
+      ? "Read part of the stored text; pages could not be checked"
+      : "Read the stored text; pages could not be checked";
   }
   const empty = coverage.empty_pages ?? [];
-  if (coverage.complete && empty.length === 0) {
-    const n = coverage.page_count;
-    return `Read all ${n} ${n === 1 ? "page" : "pages"}`;
-  }
-  const base = `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
+  const thin = coverage.thin_pages ?? [];
+  const edges = coverage.split_edges ?? [];
+  let line =
+    coverage.complete && empty.length === 0
+      ? `Read all ${coverage.page_count} ${coverage.page_count === 1 ? "page" : "pages"}`
+      : `Read pages ${pageRanges(coverage.read_pages)} of ${coverage.page_count}`;
   if (empty.length === 1) {
-    return `${base}. Page ${empty[0]} has no text; it may be a scan.`;
+    line = addSentence(line, `Page ${empty[0]} has no text; it may be a scan.`);
+  } else if (empty.length > 1) {
+    line = addSentence(
+      line,
+      `Pages ${pageRanges(empty)} have no text; they may be scans.`,
+    );
   }
-  if (empty.length > 1) {
-    return `${base}. Pages ${pageRanges(empty)} have no text; they may be scans.`;
+  if (thin.length === 1)
+    line = addSentence(line, `Page ${thin[0]} has very little text.`);
+  else if (thin.length > 1)
+    line = addSentence(
+      line,
+      `Pages ${pageRanges(thin)} have very little text.`,
+    );
+  if (edges.length > 0) {
+    line = addSentence(
+      line,
+      `A clause running over the edge after page ${pageRanges(edges)} may have been cut in two.`,
+    );
   }
-  return base;
+  for (const note of coverage.notes ?? []) line = addSentence(line, note);
+  return line;
 }
 
 /** True only when the whole contract is known to have been read. */
 export function isComplete(coverage: Coverage | null | undefined): boolean {
   return (
-    !!coverage && coverage.complete && (coverage.empty_pages ?? []).length === 0
+    !!coverage &&
+    coverage.paged &&
+    coverage.complete &&
+    (coverage.empty_pages ?? []).length === 0
   );
 }
