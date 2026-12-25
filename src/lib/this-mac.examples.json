@@ -22,6 +22,8 @@
     "http://localhost@example.com",
     "https://127.0.0.1.example.com",
     "localhost:11434",
+    "http://",
+    "https:",
     ""
   ]
 }

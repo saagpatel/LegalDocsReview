@@ -1,0 +1,28 @@
+{
+  "destinations": [
+    {
+      "provider": "claude",
+      "name": "Anthropic",
+      "host": "api.anthropic.com",
+      "sends": "The contract's text and type, the clauses and risks found in it, and your API key. A comparison sends both contracts in full."
+    },
+    {
+      "provider": "openai",
+      "name": "OpenAI",
+      "host": "api.openai.com",
+      "sends": "The contract's text and type, the clauses and risks found in it, and your API key. A comparison sends both contracts in full."
+    }
+  ],
+  "proxy": "If your system uses a proxy, it normally sees only this address. A company proxy that inspects encrypted traffic can also read the contract.",
+  "ollama": {
+    "sends": "The contract's text and type, and the clauses and risks found in it. A comparison sends both contracts in full.",
+    "sendsNothing": "Nothing. The app gives the contract only to Ollama on this Mac.",
+    "sendsNothingYet": "Nothing. The app refuses to send without a full address.",
+    "toThisMac": "This Mac only, unless the model is one of Ollama's cloud models under a name that does not end in \"cloud\". The app cannot tell.",
+    "toAddress": "Contracts are sent to this address",
+    "notEncrypted": "The text travels unencrypted, and through your system's proxy if there is one.",
+    "toCloud": "For a model whose name ends in \"cloud\", Ollama passes the contract on to its own servers, also when Ollama runs on this Mac.",
+    "toNowhere": "No full address yet. It must start with http:// or https://."
+  },
+  "when": "Only when you analyze, compare or make a report."
+}
