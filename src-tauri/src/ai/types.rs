@@ -49,7 +49,7 @@ pub struct ExtractionResponse {
 }
 
 /// How much of a contract a reading covered: the union of pages whose window returned valid JSON.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Coverage {
     /// Pages in the contract. 0 when unknown.
     pub page_count: i32,
@@ -65,30 +65,61 @@ pub struct Coverage {
     /// to the model, so they are never counted as read.
     #[serde(default)]
     pub empty_pages: Vec<i32>,
+    /// Pages with only a few letters (a stamp, a page number). They were sent and count as read,
+    /// but the line says they hold almost nothing.
+    #[serde(default)]
+    pub thin_pages: Vec<i32>,
+    /// Page edges (page n into page n + 1) where a clause could be cut in two without any window
+    /// seeing it whole.
+    #[serde(default)]
+    pub split_edges: Vec<i32>,
+    /// Things the reading noticed that the reader should know, such as two dates that disagree.
+    #[serde(default)]
+    pub notes: Vec<String>,
 }
 
 impl Coverage {
     /// The one line that heads every analysis and report.
     pub fn line(&self) -> String {
         if !self.paged {
-            return if self.complete {
-                "Read the whole text".to_string()
+            // Without stored pages nobody can say which parts were read, so it is never "complete".
+            return if self.windows_ok < self.windows_total {
+                "Read part of the stored text; pages could not be checked".to_string()
             } else {
-                "Read part of the text".to_string()
+                "Read the stored text; pages could not be checked".to_string()
             };
         }
-        if self.complete && self.empty_pages.is_empty() {
+        let mut line = if self.complete && self.empty_pages.is_empty() {
             let n = self.page_count;
-            return format!("Read all {n} {}", if n == 1 { "page" } else { "pages" });
-        }
-        let mut line = format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count);
+            format!("Read all {n} {}", if n == 1 { "page" } else { "pages" })
+        } else {
+            format!("Read pages {} of {}", page_ranges(&self.read_pages), self.page_count)
+        };
         match self.empty_pages.as_slice() {
             [] => {}
-            [p] => line.push_str(&format!(". Page {p} has no text; it may be a scan.")),
-            many => line.push_str(&format!(". Pages {} have no text; they may be scans.", page_ranges(many))),
+            [p] => line = add_sentence(&line, &format!("Page {p} has no text; it may be a scan.")),
+            many => line = add_sentence(&line, &format!("Pages {} have no text; they may be scans.", page_ranges(many))),
+        }
+        match self.thin_pages.as_slice() {
+            [] => {}
+            [p] => line = add_sentence(&line, &format!("Page {p} has very little text.")),
+            many => line = add_sentence(&line, &format!("Pages {} have very little text.", page_ranges(many))),
+        }
+        if !self.split_edges.is_empty() {
+            line = add_sentence(&line, &format!(
+                "A clause running over the edge after page {} may have been cut in two.",
+                page_ranges(&self.split_edges)
+            ));
+        }
+        for n in &self.notes {
+            line = add_sentence(&line, n);
         }
         line
     }
+}
+
+fn add_sentence(line: &str, sentence: &str) -> String {
+    format!("{}. {sentence}", line.trim_end_matches('.'))
 }
 
 /// `[1,2,3,5,7,8]` becomes `1-3, 5, 7-8`.
@@ -132,6 +163,10 @@ pub struct RiskAssessmentResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiskFlag {
+    /// True when the model says this flag is about something the contract does NOT contain.
+    /// Missing in answers that did not give it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about_absence: Option<bool>,
     pub category: String,
     pub severity: String,
     pub description: String,

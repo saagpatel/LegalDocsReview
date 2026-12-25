@@ -309,6 +309,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
         description: Option<String>,
         clause_reference: Option<String>,
         suggestion: Option<String>,
+        about_absence: Option<bool>,
     }
 
     let raw: RawRisk = serde_json::from_str(json_str)
@@ -328,6 +329,7 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
             .into_iter()
             .filter(|f| f.description.is_some())
             .map(|f| RiskFlag {
+                about_absence: f.about_absence,
                 category: f.category.unwrap_or_else(|| "other".to_string()),
                 severity: f.severity.unwrap_or_else(|| "medium".to_string()),
                 description: f.description.unwrap_or_default(),
@@ -384,6 +386,13 @@ impl AiProvider for OllamaProvider {
         "ollama"
     }
 
+    async fn text_budget_bytes(&self, contract_type: &ContractType) -> AppResult<Option<usize>> {
+        let limit = self.model_limit().await.unwrap_or(context::FALLBACK_LIMIT);
+        let scaffold = prompts::extraction_system_prompt(contract_type).len()
+            + prompts::extraction_user_prompt("", contract_type).len();
+        Ok(Some(context::text_budget_bytes(limit, EXTRACT_PREDICT, scaffold)))
+    }
+
     async fn extract_clauses(
         &self,
         text: &str,
@@ -430,7 +439,7 @@ impl AiProvider for OllamaProvider {
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize extraction: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Failed to serialize risk: {e}")))?;
-        let prompt = prompts::summary_user_prompt(&extraction_json, &risk_json);
+        let prompt = prompts::summary_user_prompt(extraction, &extraction_json, &risk_json);
         self.generate_text(&system, &prompt).await
     }
 }

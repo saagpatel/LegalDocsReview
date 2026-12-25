@@ -128,7 +128,17 @@ pub async fn run_risk_assessment(
     let mut risk_result = provider.score_risk(&extraction, &contract_type).await?;
 
     if !complete {
-        risk_result.flags.retain(|f| !risk_rules::claims_missing(&f.description));
+        risk_rules::limit_to_part_reading(&mut risk_result.flags);
+        let line = extraction
+            .coverage
+            .as_ref()
+            .map(|c| c.line())
+            .unwrap_or_else(|| "How much was read is not recorded".to_string());
+        risk_result.summary = format!(
+            "{}. The score and this summary cover only what was read. {}",
+            line.trim_end_matches('.'),
+            risk_result.summary
+        );
     }
 
     // Apply rule-based risk checks

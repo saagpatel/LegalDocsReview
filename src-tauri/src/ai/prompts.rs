@@ -75,7 +75,7 @@ pub fn risk_user_prompt(
          RULES:\n\
          1. Score overall risk 0-100 (0=no risk, 100=extreme risk)\n\
          2. Set risk_level to \"low\" (0-33), \"medium\" (34-66), or \"high\" (67-100)\n\
-         3. Flag specific issues with severity, description, and fix suggestions\n\
+         3. Flag specific issues with severity, description, and fix suggestions. Set about_absence to true on every flag that is about something the contract does not contain, and to false on every other flag\n\
          4. Common risks: missing indemnification cap, one-sided termination, auto-renewal traps, \
             broad non-compete, unlimited liability, missing governing law\n\
          5. Respond with ONLY the JSON object below — no other text\n{}\n\
@@ -116,7 +116,12 @@ pub fn summary_system_prompt() -> &'static str {
      Respond with plain text only — no JSON, no markdown headers."
 }
 
-pub fn summary_user_prompt(extraction_json: &str, risk_json: &str) -> String {
+pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &str, risk_json: &str) -> String {
+    let part = if extraction.coverage.as_ref().is_some_and(|c| !c.complete) {
+        "Only part of the contract was read. Say so in the first sentence. Do NOT say that any clause is missing, absent or not specified.\n\n"
+    } else {
+        ""
+    };
     format!(
         "Write a 2-3 paragraph executive summary of this contract review for a client.\n\n\
          Include:\n\
@@ -124,9 +129,9 @@ pub fn summary_user_prompt(extraction_json: &str, risk_json: &str) -> String {
          2. Notable clauses and their implications\n\
          3. Risk highlights and recommended actions\n\n\
          Keep it professional, concise, and actionable.\n\n\
-         EXTRACTED CLAUSES:\n{}\n\n\
+         {}EXTRACTED CLAUSES:\n{}\n\n\
          RISK ASSESSMENT:\n{}",
-        extraction_json, risk_json
+        part, extraction_json, risk_json
     )
 }
 
@@ -200,6 +205,7 @@ const RISK_ASSESSMENT_SCHEMA: &str = r#"{
     {
       "category": "indemnification|liability|termination|non_compete|confidentiality|payment|governing_law|other",
       "severity": "high|medium|low",
+      "about_absence": true or false: true when this flag is about something the contract does NOT contain (a missing, absent or unspecified clause),
       "description": "Clear description of the risk",
       "clause_reference": "Section X or null",
       "suggestion": "Recommended action to mitigate"
@@ -241,7 +247,7 @@ mod tests {
     }
 
     fn coverage(complete: bool) -> Coverage {
-        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![] }
+        Coverage { page_count: 4, read_pages: vec![1, 2], windows_total: 1, windows_ok: 1, paged: true, complete, empty_pages: vec![], thin_pages: vec![], split_edges: vec![], notes: vec![] }
     }
 
     #[test]

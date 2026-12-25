@@ -1,8 +1,11 @@
 //! Reading a contract in windows of whole pages, and saying how much was read.
 //!
-//! A window is a run of whole pages that fits the model's text budget. Windows overlap by one
-//! page, there are at most [`MAX_WINDOWS`] of them, and the answers are merged. Coverage is the
-//! union of the pages of windows that came back as valid JSON, nothing more.
+//! A window is a run of whole pages that fits the model's text budget. A window of two or more
+//! pages shares its last page with the next window. Where a window held a single page there is no
+//! shared page, so the next window starts with the tail of the page before it. If even that is
+//! impossible the edge is recorded in the coverage. There are at most [`MAX_WINDOWS`] windows, and
+//! the answers are merged. Coverage is the union of the pages of windows that came back as valid
+//! JSON, nothing more.
 
 use std::sync::Arc;
 
@@ -10,6 +13,12 @@ use crate::ai::{AiProvider, ContractType, Coverage, ExtractedClause, ExtractionR
 use crate::error::{AppError, AppResult};
 
 pub const MAX_WINDOWS: usize = 12;
+
+/// Bytes of the previous page carried into a window that shares no page with the one before it.
+pub const TAIL_BYTES: usize = 1200;
+
+/// A page with fewer letters than this is marked as holding very little text.
+const THIN_LETTERS: usize = 40;
 
 /// One page of the contract. `number` 0 means an unpaged text.
 #[derive(Debug, Clone)]
@@ -66,6 +75,33 @@ pub fn plan_windows(pages: &[ReadPage], budget_bytes: Option<usize>, max_windows
     windows
 }
 
+/// The last `TAIL_BYTES` of a page, starting at a word.
+fn tail_of(page: &ReadPage) -> String {
+    let t = page.text.trim_end();
+    if t.len() <= TAIL_BYTES {
+        return t.to_string();
+    }
+    let mut start = t.len() - TAIL_BYTES;
+    while !t.is_char_boundary(start) {
+        start += 1;
+    }
+    let cut = &t[start..];
+    match cut.find(char::is_whitespace) {
+        Some(i) => cut[i..].trim_start().to_string(),
+        None => cut.to_string(),
+    }
+}
+
+/// Window text, with the tail of the page before it when no page is shared with the last window.
+pub fn window_text_with_tail(pages: &[ReadPage], w: Window, carry_tail: bool) -> String {
+    let body = window_text(pages, w);
+    if carry_tail && w.first > 0 {
+        let prev = &pages[w.first - 1];
+        return format!("[End of page {}, repeated so a clause over the page edge stays whole]\n{}\n{}", prev.number, tail_of(prev), body);
+    }
+    body
+}
+
 pub fn window_text(pages: &[ReadPage], w: Window) -> String {
     pages[w.first..=w.last]
         .iter()
@@ -84,6 +120,7 @@ fn same_clause(a: &ExtractedClause, b: &ExtractedClause) -> bool {
 
 /// Merge window answers: the same clause seen in two overlapping windows is kept once.
 pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> ExtractionResponse {
+    let mut date_notes: Vec<String> = Vec::new();
     let mut merged = ExtractionResponse {
         parties: Vec::new(),
         effective_date: None,
@@ -100,8 +137,8 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
                 merged.parties.push(p);
             }
         }
-        merged.effective_date = merged.effective_date.or(part.effective_date);
-        merged.termination_date = merged.termination_date.or(part.termination_date);
+        merged.effective_date = keep_first_date(merged.effective_date.take(), part.effective_date, "effective", &mut date_notes);
+        merged.termination_date = keep_first_date(merged.termination_date.take(), part.termination_date, "termination", &mut date_notes);
         for c in part.clauses {
             match merged.clauses.iter_mut().find(|m| same_clause(m, &c)) {
                 Some(existing) => {
@@ -113,7 +150,22 @@ pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType) -> Ex
             }
         }
     }
+    merged.coverage = Some(Coverage { notes: date_notes, ..Coverage::default() });
     merged
+}
+
+/// The first date found stays, and a different later one is said out loud instead of dropped.
+fn keep_first_date(current: Option<String>, later: Option<String>, what: &str, notes: &mut Vec<String>) -> Option<String> {
+    match (current, later) {
+        (Some(a), Some(b)) if a.trim() != b.trim() => {
+            let note = format!("The {what} date differs between parts of the contract ({a} and {b}); {a} is shown");
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+            Some(a)
+        }
+        (a, b) => a.or(b),
+    }
 }
 
 fn contract_type_name(ct: &ContractType) -> String {
@@ -145,24 +197,46 @@ pub async fn read_contract(
         return Err(AppError::Validation("No page has any text. The PDF may be a scan.".to_string()));
     }
     let all_pages = pages;
+    let thin_pages: Vec<i32> = if paged {
+        with_text
+            .iter()
+            .filter(|p| p.text.chars().filter(|c| c.is_alphabetic()).count() < THIN_LETTERS)
+            .map(|p| p.number as i32)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let pages = &with_text[..];
     let budget = provider.text_budget_bytes(contract_type).await?;
-    let windows = plan_windows(pages, budget, max_windows);
+    // The tail of a page rides along in a window that shares no page with the one before it, so the
+    // window budget leaves room for it. A budget too small for that carries no tail at all.
+    let tail_ok = budget.is_some_and(|b| b >= 4 * TAIL_BYTES);
+    let plan_budget = match budget {
+        Some(b) if tail_ok => Some(b - TAIL_BYTES),
+        other => other,
+    };
+    let windows = plan_windows(pages, plan_budget, max_windows);
     let mut parts = Vec::new();
+    let mut ok_windows: Vec<bool> = Vec::new();
     let mut read: Vec<i32> = Vec::new();
     let mut last_error: Option<AppError> = None;
-    for w in &windows {
-        let text = window_text(pages, *w);
+    for (i, w) in windows.iter().enumerate() {
+        let shares_a_page = i > 0 && windows[i - 1].last >= w.first;
+        let text = window_text_with_tail(pages, *w, tail_ok && !shares_a_page);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
                 parts.push(r);
+                ok_windows.push(true);
                 for p in &pages[w.first..=w.last] {
                     if !read.contains(&(p.number as i32)) {
                         read.push(p.number as i32);
                     }
                 }
             }
-            Err(e) => last_error = Some(e),
+            Err(e) => {
+                ok_windows.push(false);
+                last_error = Some(e);
+            }
         }
     }
     if parts.is_empty() {
@@ -172,14 +246,24 @@ pub async fn read_contract(
     }
     read.sort_unstable();
 
+    // An edge between two windows that share no page is covered only by a carried tail, and only
+    // when the later window came back. Otherwise a clause over that edge may be cut in two.
+    let mut split_edges: Vec<i32> = Vec::new();
+    if paged {
+        for i in 1..windows.len() {
+            let shares_a_page = windows[i - 1].last >= windows[i].first;
+            if !shares_a_page && ok_windows[i - 1] && ok_windows[i] && !tail_ok {
+                split_edges.push(pages[windows[i].first - 1].number as i32);
+            }
+        }
+    }
+
     let windows_ok = parts.len() as i32;
     let mut merged = merge(parts, contract_type);
+    let notes = merged.coverage.take().map(|c| c.notes).unwrap_or_default();
     let page_count = if paged { all_pages.len() as i32 } else { 0 };
-    let complete = if paged {
-        read.len() == all_pages.len()
-    } else {
-        windows_ok as usize == windows.len()
-    };
+    // Text without page numbers can never be shown to be the whole contract.
+    let complete = paged && read.len() == all_pages.len() && split_edges.is_empty();
     merged.coverage = Some(Coverage {
         page_count,
         read_pages: if paged { read } else { Vec::new() },
@@ -188,6 +272,9 @@ pub async fn read_contract(
         paged,
         complete,
         empty_pages,
+        thin_pages,
+        split_edges,
+        notes,
     });
     Ok(merged)
 }
@@ -303,5 +390,146 @@ mod tests {
         let a = part(&[], vec![clause("use_restrictions", "No pets.")]);
         let b = part(&[], vec![clause("use_restrictions", "No smoking indoors.")]);
         assert_eq!(merge(vec![a, b], &ContractType::Lease).clauses.len(), 2);
+    }
+
+    // ---- reading with a fake provider ----
+
+    use std::sync::Mutex;
+    use crate::ai::{ComparisonResponse, RiskAssessmentResponse};
+
+    struct Fake {
+        budget: Option<usize>,
+        /// Windows (0-based call numbers) that fail.
+        fail: Vec<usize>,
+        seen: Mutex<Vec<String>>,
+        dates: Vec<Option<String>>,
+    }
+
+    impl Fake {
+        fn new(budget: Option<usize>, fail: &[usize]) -> Arc<Fake> {
+            Arc::new(Fake { budget, fail: fail.to_vec(), seen: Mutex::new(vec![]), dates: vec![] })
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl AiProvider for Fake {
+        fn name(&self) -> &str { "fake" }
+        async fn text_budget_bytes(&self, _c: &ContractType) -> AppResult<Option<usize>> { Ok(self.budget) }
+        async fn extract_clauses(&self, text: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
+            let n = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(text.to_string());
+                seen.len() - 1
+            };
+            if self.fail.contains(&n) {
+                return Err(AppError::AiProvider("window failed".into()));
+            }
+            let mut r = part(&[], vec![]);
+            r.effective_date = self.dates.get(n).cloned().flatten();
+            Ok(r)
+        }
+        async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
+        async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
+        async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
+    }
+
+    fn words(n: usize, tag: &str) -> String {
+        let mut t = String::new();
+        while t.len() < n {
+            t.push_str("lorem ipsum ");
+        }
+        t.push_str(tag);
+        t
+    }
+
+    fn lettered(sizes: &[usize]) -> Vec<ReadPage> {
+        sizes.iter().enumerate().map(|(i, n)| ReadPage { number: i as u32 + 1, text: words(*n, &format!(" END{}", i + 1)) }).collect()
+    }
+
+    #[tokio::test]
+    async fn unpaged_text_is_never_called_complete() {
+        let fake = Fake::new(None, &[]);
+        let p: Arc<dyn AiProvider> = fake;
+        let r = read_contract(&p, &[ReadPage { number: 0, text: "Some lease text.".into() }], &ContractType::Lease, MAX_WINDOWS).await.unwrap();
+        let c = r.coverage.unwrap();
+        assert!(!c.paged && !c.complete);
+        assert_eq!(c.line(), "Read the stored text; pages could not be checked");
+    }
+
+    #[tokio::test]
+    async fn a_window_that_fails_in_the_middle_leaves_its_pages_unread() {
+        // One page per window (a budget a little over one page, no tail), the second window fails.
+        let pages = lettered(&[900, 900, 900]);
+        let fake = Fake::new(Some(1100), &[1]);
+        let p: Arc<dyn AiProvider> = fake.clone();
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!((c.windows_total, c.windows_ok), (3, 2));
+        assert_eq!(c.read_pages, vec![1, 3]);
+        assert!(!c.complete);
+        assert!(c.line().starts_with("Read pages 1, 3 of 3"), "{}", c.line());
+    }
+
+    #[tokio::test]
+    async fn a_blank_page_is_never_sent_and_never_counted_read() {
+        let mut pages = lettered(&[300, 300, 300]);
+        pages[1].text = "   \n 12 \n".into();
+        let fake = Fake::new(None, &[]);
+        let p: Arc<dyn AiProvider> = fake.clone();
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.empty_pages, vec![2]);
+        assert_eq!(c.read_pages, vec![1, 3]);
+        assert!(!c.complete);
+        assert!(c.line().contains("Page 2 has no text"), "{}", c.line());
+        assert!(!fake.seen.lock().unwrap()[0].contains("[Page 2]"));
+    }
+
+    #[tokio::test]
+    async fn a_page_with_only_a_stamp_counts_as_read_but_is_marked() {
+        let mut pages = lettered(&[300, 300]);
+        pages[1].text = "RECEIVED".into();
+        let p: Arc<dyn AiProvider> = Fake::new(None, &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.thin_pages, vec![2]);
+        assert!(c.complete);
+        assert!(c.line().contains("Page 2 has very little text"), "{}", c.line());
+    }
+
+    #[tokio::test]
+    async fn the_tail_of_the_previous_page_crosses_an_edge_that_no_window_shares() {
+        // Pages of 3000 bytes, budget 5000: with the tail reserved, one page fits a window.
+        let pages = lettered(&[3000, 3000, 3000]);
+        let fake = Fake::new(Some(5000), &[]);
+        let p: Arc<dyn AiProvider> = fake.clone();
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.windows_total, 3);
+        assert!(c.complete && c.split_edges.is_empty(), "{c:?}");
+        let seen = fake.seen.lock().unwrap();
+        assert!(!seen[0].contains("repeated"));
+        assert!(seen[1].starts_with("[End of page 1"), "{}", &seen[1][..60]);
+        assert!(seen[1].contains("END1"), "the end of page 1 is in window 2");
+        assert!(seen[1].contains("[Page 2]") && !seen[1].contains("END2 END3"));
+        assert!(seen[2].contains("END2"));
+    }
+
+    #[tokio::test]
+    async fn an_edge_that_cannot_carry_a_tail_is_recorded_in_the_coverage() {
+        let pages = lettered(&[1500, 1500, 1500]);
+        let p: Arc<dyn AiProvider> = Fake::new(Some(2000), &[]);
+        let c = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap().coverage.unwrap();
+        assert_eq!(c.split_edges, vec![1, 2]);
+        assert!(!c.complete);
+        assert!(c.line().contains("after page 1-2 may have been cut in two"), "{}", c.line());
+    }
+
+    #[tokio::test]
+    async fn two_dates_that_disagree_are_both_named() {
+        let pages = lettered(&[900, 900]);
+        let mut fake = Fake { budget: Some(1100), fail: vec![], seen: Mutex::new(vec![]), dates: vec![Some("2026-01-01".into()), Some("2026-02-01".into())] };
+        fake.budget = Some(1100);
+        let p: Arc<dyn AiProvider> = Arc::new(fake);
+        let r = read_contract(&p, &pages, &ContractType::Lease, MAX_WINDOWS).await.unwrap();
+        assert_eq!(r.effective_date.as_deref(), Some("2026-01-01"));
+        let c = r.coverage.unwrap();
+        assert!(c.line().contains("2026-01-01 and 2026-02-01"), "{}", c.line());
     }
 }

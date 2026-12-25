@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn the_report_opens_with_the_coverage_line() {
-        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![] };
+        let full = Coverage { page_count: 40, read_pages: vec![], windows_total: 2, windows_ok: 2, paged: true, complete: true, empty_pages: vec![], thin_pages: vec![], split_edges: vec![], notes: vec![] };
         let part = Coverage { read_pages: vec![1, 2, 3], complete: false, ..full.clone() };
         let a = build_report_content(&extraction(Some(full)), &risk(), "s");
         let b = build_report_content(&extraction(Some(part)), &risk(), "s");

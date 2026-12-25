@@ -7,6 +7,12 @@ use super::types::*;
 pub trait AiProvider: Send + Sync {
     fn name(&self) -> &str;
 
+    /// How many bytes of contract text one extraction call can carry. `None` means no practical
+    /// limit, so the whole contract goes in one call.
+    async fn text_budget_bytes(&self, _contract_type: &ContractType) -> AppResult<Option<usize>> {
+        Ok(None)
+    }
+
     /// Extract clauses from one window of text.
     async fn extract_clauses(
         &self,

@@ -162,7 +162,7 @@ impl AiProvider for OpenAiProvider {
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
         let risk_json = serde_json::to_string_pretty(risk)
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
-        let prompt = prompts::summary_user_prompt(&extraction_json, &risk_json);
+        let prompt = prompts::summary_user_prompt(extraction, &extraction_json, &risk_json);
         self.call_api(&system, &prompt, 2048, false).await
     }
 }
