@@ -150,6 +150,13 @@ export async function listTemplates(): Promise<Template[]> {
   return invoke<Template[]>("list_templates");
 }
 
+/** Copies a template into the contracts, marked as a baseline. The template stays. */
+export async function copyTemplateAsBaseline(
+  templateId: string,
+): Promise<Document> {
+  return invoke<Document>("copy_template_as_baseline", { templateId });
+}
+
 export async function deleteTemplate(templateId: string): Promise<void> {
   return invoke<void>("delete_template", { templateId });
 }

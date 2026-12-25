@@ -29,6 +29,8 @@ function open(slow: Record<string, Promise<unknown>>) {
       return {
         id: documentId,
         filename: `${documentId}.pdf`,
+        // The second one is a copy of a template, which has no file.
+        stored_path: first ? "/data/documents/one.pdf" : "",
         file_size: 1,
         contract_type: "lease",
         raw_text: "text",
@@ -93,6 +95,17 @@ it("closes the question when the page moves on to another document", async () =>
   fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await goToSecond();
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+});
+
+it("speaks of no file for a contract that was pasted in", async () => {
+  open({});
+  expect(await screen.findByText("Uploaded")).toBeInTheDocument();
+  await goToSecond();
+  expect(screen.getByText("Added")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+  const question = screen.getByRole("alertdialog");
+  expect(question).toHaveTextContent("everything read from it, its reports");
+  expect(question).not.toHaveTextContent("file");
 });
 
 it("says when a deleted document's file was not found", async () => {

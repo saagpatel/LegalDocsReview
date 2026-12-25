@@ -311,8 +311,9 @@ function Review({ id }: { id: string | undefined }) {
           onDelete={handleDelete}
         >
           This also deletes everything read from it, its reports, and every
-          comparison with it. The app's own copy of the file goes too, unless
-          another document needs it. The file you uploaded stays where it is.
+          comparison with it.
+          {doc.stored_path &&
+            " The app's own copy of the file goes too, unless another document needs it. The file you uploaded stays where it is."}
         </ConfirmDelete>
       )}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
@@ -423,7 +424,9 @@ function Review({ id }: { id: string | undefined }) {
                 <dd className="font-medium">{doc.page_count ?? "N/A"}</dd>
               </div>
               <div>
-                <dt className="text-gray-500">Uploaded</dt>
+                <dt className="text-gray-500">
+                  {doc.stored_path ? "Uploaded" : "Added"}
+                </dt>
                 <dd className="font-medium">
                   {new Date(doc.created_at).toLocaleString()}
                 </dd>

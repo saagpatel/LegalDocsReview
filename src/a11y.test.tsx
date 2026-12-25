@@ -289,7 +289,7 @@ describe.each([
     path: "/templates",
     button: "Delete template Old lease",
     command: ["delete_template", { templateId: "t2" }],
-    says: "The template and its contract text are deleted from this app. This cannot be undone.",
+    says: "The template and its contract text are deleted from this app. A copy of it that is used as a baseline stays. This cannot be undone.",
   },
 ])("Deleting a $what", ({ path, named, button, command, says }) => {
   const deletes = () =>
@@ -354,4 +354,18 @@ describe.each([
     finish(null);
     await vi.waitFor(() => expect(opener).not.toBeInTheDocument());
   });
+});
+
+it("copies a template once as a baseline and opens the copy", async () => {
+  show("/templates", { copy_template_as_baseline: { ...doc, id: "copy" } });
+  const button = await screen.findByRole("button", {
+    name: "Use as baseline: Standard lease",
+  });
+  fireEvent.click(button);
+  fireEvent.click(button);
+  await screen.findByText("Extracted Text");
+  const copies = invoke.mock.calls.filter(
+    ([command]) => command === "copy_template_as_baseline",
+  );
+  expect(copies).toEqual([["copy_template_as_baseline", { templateId: "t1" }]]);
 });

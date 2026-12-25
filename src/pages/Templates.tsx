@@ -1,9 +1,15 @@
 import { useState, useCallback, useEffect, useRef } from "react";
 import { FileCheck, Plus, Trash2, X } from "lucide-react";
 import toast from "react-hot-toast";
+import { useNavigate } from "react-router";
 import ConfirmDelete from "@/components/ConfirmDelete";
 import Loading from "@/components/Loading";
-import { listTemplates, createTemplate, deleteTemplate } from "@/lib/commands";
+import {
+  copyTemplateAsBaseline,
+  listTemplates,
+  createTemplate,
+  deleteTemplate,
+} from "@/lib/commands";
 import type { Template } from "@/lib/commands";
 import { useFocusMain } from "@/lib/useFocusMain";
 import { CONTRACT_TYPE_LABELS } from "@/types";
@@ -80,6 +86,23 @@ function Templates() {
     [refresh],
   );
 
+  const navigate = useNavigate();
+  const copying = useRef(false);
+  const handleCopy = async (id: string) => {
+    if (copying.current) return;
+    copying.current = true;
+    try {
+      const copy = await copyTemplateAsBaseline(id);
+      toast.success("Copied to your contracts as a baseline");
+      navigate(`/documents/${copy.id}`);
+    } catch (err) {
+      copying.current = false;
+      toast.error(
+        `Failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
+
   if (loading) {
     return <Loading label="Loading templates" />;
   }
@@ -93,7 +116,8 @@ function Templates() {
           onClose={() => setAsking(null)}
           onDelete={() => handleDelete(asking.template.id)}
         >
-          The template and its contract text are deleted from this app.
+          The template and its contract text are deleted from this app. A copy
+          of it that is used as a baseline stays.
         </ConfirmDelete>
       )}
       <div className="flex items-center justify-between mb-8">
@@ -241,16 +265,25 @@ function Templates() {
                   {tpl.description && ` — ${tpl.description}`}
                 </p>
               </div>
-              <button
-                onClick={(e) =>
-                  !deleting.current &&
-                  setAsking({ opener: e.currentTarget, template: tpl })
-                }
-                aria-label={`Delete template ${tpl.name}`}
-                className="p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
-              >
-                <Trash2 className="h-4 w-4" aria-hidden="true" />
-              </button>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  onClick={() => handleCopy(tpl.id)}
+                  aria-label={`Use as baseline: ${tpl.name}`}
+                  className="px-3 py-2 text-sm text-brand-600 hover:text-brand-700 hover:bg-brand-50 rounded-lg transition-colors"
+                >
+                  Use as baseline
+                </button>
+                <button
+                  onClick={(e) =>
+                    !deleting.current &&
+                    setAsking({ opener: e.currentTarget, template: tpl })
+                  }
+                  aria-label={`Delete template ${tpl.name}`}
+                  className="p-2 text-red-600 hover:text-red-700 hover:bg-red-50 rounded-lg transition-colors"
+                >
+                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           ))}
         </div>
