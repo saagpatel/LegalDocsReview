@@ -178,10 +178,18 @@ fn same_clause(a: &ExtractedClause, b: &ExtractedClause) -> bool {
 }
 
 /// Merge window answers: the same clause seen in two overlapping windows is kept once. A quote that
-/// stands in the contract wins over one that does not. Only between equals does the longer one win.
+/// stands in the contract wins over one with another tick mark beside it, and that one over all others.
+/// Only between equals does the longer one win.
 pub fn merge(parts: Vec<ExtractionResponse>, contract_type: &ContractType, pages: &[ReadPage]) -> ExtractionResponse {
     let contract = Contract::new(pages.iter().map(|p| PageText { page: p.number, text: &p.text }).collect());
-    let worth = |c: &ExtractedClause| (matches!(contract.find(&c.text), Lookup::Found(_)), c.text.len());
+    let worth = |c: &ExtractedClause| {
+        let rank = match contract.find(&c.text) {
+            Lookup::Found(_) => 2,
+            Lookup::OtherMark(_) => 1,
+            Lookup::Missing | Lookup::TooShort => 0,
+        };
+        (rank, c.text.len())
+    };
     let mut date_notes: Vec<String> = Vec::new();
     let mut merged = ExtractionResponse {
         parties: Vec::new(),
@@ -292,7 +300,7 @@ pub async fn read_contract(
         carries_edge.push(whole);
         match provider.extract_clauses(&text, contract_type).await {
             Ok(r) => {
-                let named = r.clauses.iter().any(|c| !c.text.trim().is_empty());
+                let named = r.clauses.iter().any(|c| c.is_named());
                 good.push(named);
                 if !named {
                     silent.extend(w.first..=w.last);
@@ -479,7 +487,7 @@ mod tests {
         budget: Option<usize>,
         /// Windows (0-based call numbers) that fail.
         fail: Vec<usize>,
-        /// Windows that answer without a clause.
+        /// Windows that answer with a filler instead of a clause.
         silent: Vec<usize>,
         seen: Mutex<Vec<String>>,
         dates: Vec<Option<String>>,
@@ -508,7 +516,7 @@ mod tests {
             if self.fail.contains(&n) {
                 return Err(AppError::AiProvider("window failed".into()));
             }
-            let clauses = if self.silent.contains(&n) { vec![] } else { vec![clause("other", "Lorem ipsum.")] };
+            let clauses = vec![clause("other", if self.silent.contains(&n) { "Not specified." } else { "Lorem ipsum." })];
             let mut r = part(&[], clauses);
             r.effective_date = self.dates.get(n).cloned().flatten();
             Ok(r)
@@ -603,7 +611,7 @@ mod tests {
 
     #[test]
     fn a_quote_that_stands_in_the_contract_wins_over_a_longer_one_that_does_not() {
-        let text = "The deposit is 1,450 dollars. It is held in a separate account.";
+        let text = "The deposit is 1,450 dollars. It is held in a separate account.\n\u{2610} The Landlord pays for repairs.";
         let pages = [ReadPage { number: 1, text: text.into() }];
         let short = "The deposit is 1,450 dollars.";
         let altered = "The deposit is 1,450 dollars. It is held in a separate account for ten years.";
@@ -616,6 +624,15 @@ mod tests {
         assert_eq!(kept(&[altered, short]), [short]);
         assert_eq!(kept(&[short, long]), [long], "both stand there, so the longer one stays");
         assert_eq!(kept(&[altered, short, long]), [long]);
+        // Words behind a tick mark stand there too, but a quote with its mark is worth more.
+        let (unmarked, marked) = ("The Landlord pays for repairs.", "\u{2610} The Landlord pays for repairs.");
+        let invented = "The Landlord pays for repairs. He also pays for the garden.";
+        for order in [[unmarked, invented], [invented, unmarked]] {
+            assert_eq!(kept(&order), [unmarked]);
+        }
+        for order in [[unmarked, marked], [marked, unmarked]] {
+            assert_eq!(kept(&order), [marked]);
+        }
     }
 
     #[tokio::test]
