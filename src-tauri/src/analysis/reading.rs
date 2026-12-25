@@ -21,7 +21,7 @@ pub const TAIL_BYTES: usize = 1200;
 const MIN_TAIL: usize = 200;
 
 /// A page with fewer letters than this is marked as holding very little text.
-const THIN_LETTERS: usize = 40;
+pub const THIN_LETTERS: usize = 40;
 
 /// One page of the contract. `number` 0 means an unpaged text.
 #[derive(Debug, Clone)]
@@ -458,7 +458,7 @@ mod tests {
     // ---- reading with a fake provider ----
 
     use std::sync::Mutex;
-    use crate::ai::{ComparisonResponse, RiskAssessmentResponse};
+    use crate::ai::{RiskAssessmentResponse};
 
     struct Fake {
         budget: Option<usize>,
@@ -492,7 +492,6 @@ mod tests {
             Ok(r)
         }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> { unreachable!() }
-        async fn compare_documents(&self, _a: &str, _b: &str, _c: &ContractType) -> AppResult<ComparisonResponse> { unreachable!() }
         async fn generate_summary(&self, _e: &ExtractionResponse, _r: &RiskAssessmentResponse) -> AppResult<String> { unreachable!() }
     }
 

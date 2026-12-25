@@ -19,6 +19,52 @@ pub fn limit_to_part_reading(flags: &mut Vec<RiskFlag>) -> Vec<RiskFlag> {
     left_out
 }
 
+/// Appended to a flag that may be about a clause whose quote is not confirmed.
+pub const UNCONFIRMED_NOTE: &str = " (This may be about a clause the model did return, but whose quote is not confirmed.)";
+
+/// Words, or their beginnings, by which a flag names a clause type. None for `other` and unknown
+/// types.
+fn names_of(clause_type: &str) -> &'static [&'static str] {
+    match clause_type {
+        "governing_law" => &["governing law", "jurisdiction", "choice of law"],
+        "term_and_duration" | "lease_term" => &["duration", "lease term", "term of"],
+        "term_and_termination" | "termination_and_renewal" => &["terminat", "renewal"],
+        "rent_and_payment" | "payment_terms" => &["rent", "payment"],
+        "security_deposit" => &["security deposit", "deposit"],
+        "maintenance_and_repairs" => &["maintenance", "repair"],
+        "insurance_requirements" => &["insurance"],
+        "limitation_of_liability" => &["liabilit"],
+        "indemnification" => &["indemnif", "indemnit"],
+        "intellectual_property" => &["intellectual property", "ip ownership"],
+        "definition_of_confidential_info" | "confidentiality" | "obligations_of_receiving_party" => &["confidential"],
+        "exclusions" => &["exclusion"],
+        "default_and_remedies" | "remedies" => &["remed", "default"],
+        "dispute_resolution" => &["dispute", "arbitration"],
+        "warranties" => &["warrant"],
+        "premises_description" => &["premises description", "description of the premises"],
+        "scope_of_services" => &["scope of"],
+        "use_restrictions" => &["use restriction"],
+        "non_solicitation" => &["non-solicit", "solicit"],
+        "return_of_materials" => &["return of"],
+        "force_majeure" => &["force majeure"],
+        _ => &[],
+    }
+}
+
+/// The model was not shown the clauses that are not confirmed, so it may call one of them missing.
+/// No words can tell such a flag from a real warning. So every flag stays and counts, and one that
+/// names an unconfirmed clause type gets a note, unless the model says it is about something the
+/// contract does contain. A wrong guess only adds a sentence.
+pub fn note_unconfirmed(flags: &mut [RiskFlag], unconfirmed_types: &[String]) {
+    for flag in flags.iter_mut().filter(|f| f.about_absence != Some(false)) {
+        let text = format!(" {}", flag.description.to_lowercase());
+        let named = |name: &&str| text.match_indices(*name).any(|(at, _)| !text[..at].ends_with(char::is_alphanumeric));
+        if unconfirmed_types.iter().any(|t| names_of(t).iter().any(&named)) {
+            flag.description.push_str(UNCONFIRMED_NOTE);
+        }
+    }
+}
+
 /// Rule-based flags. Every flag here says a clause is missing, so none is produced unless the
 /// whole contract was read.
 pub fn apply_rules(extraction: &ExtractionResponse, contract_type: &ContractType, complete: bool) -> Vec<RiskFlag> {
@@ -259,6 +305,29 @@ mod tests {
         assert_eq!(text.len(), 2, "{text:?}");
         assert_eq!(text[0], "Tenant defaults after one missing payment");
         assert!(text[1].ends_with(UNCHECKED_NOTE), "a flag without the field is kept and labelled: {text:?}");
+    }
+
+    /// Real warnings that also name an unconfirmed clause, and ones that do not. None is dropped.
+    #[test]
+    fn every_flag_stays_and_one_that_names_an_unconfirmed_type_gets_a_note() {
+        let unconfirmed: Vec<String> = ["termination_and_renewal", "limitation_of_liability", "rent_and_payment", "force_majeure", "other", ""].map(String::from).to_vec();
+        for (description, noted) in [
+            ("No force majeure or termination clause was found.", true),
+            ("No indemnification or limitation of liability clause found.", true),
+            ("There is no cap on rent increases at renewal.", true),
+            ("No force majeure clause.", true),
+            ("The Landlord may raise the price with no notice before renewal.", true),
+            ("There is no termination right for the Tenant in this section.", true),
+            ("There is currently no cap on what the Tenant owes.", false),
+            ("The Landlord may enter at any time without notice.", false),
+        ] {
+            for absence in [Some(true), None, Some(false)] {
+                let mut flags = vec![flag(description, absence)];
+                note_unconfirmed(&mut flags, &unconfirmed);
+                assert!(flags[0].description.starts_with(description));
+                assert_eq!(flags[0].description.ends_with(UNCONFIRMED_NOTE), noted && absence != Some(false), "{description} {absence:?}");
+            }
+        }
     }
 
     #[test]

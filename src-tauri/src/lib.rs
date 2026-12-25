@@ -2,6 +2,8 @@ mod error;
 mod db;
 mod ai;
 mod documents;
+mod diff;
+mod quote_match;
 mod analysis;
 mod commands;
 mod navigation;
@@ -64,6 +66,7 @@ pub fn run() {
             analyze_document,
             get_extractions,
             get_risk_assessments,
+            get_clause_checks,
             // Comparison
             compare_documents,
             // Templates

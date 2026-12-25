@@ -88,29 +88,6 @@ pub fn risk_user_prompt(
     )
 }
 
-pub fn comparison_system_prompt() -> &'static str {
-    "You are a legal document comparison expert. Compare two contract versions and categorize differences. \
-     You MUST respond with valid JSON only — no markdown, no explanations, no preamble."
-}
-
-pub fn comparison_user_prompt(text_a: &str, text_b: &str, contract_type: &ContractType) -> String {
-    format!(
-        "Compare these two versions of a {} and identify all differences.\n\n\
-         RULES:\n\
-         1. Categorize each difference as \"substantive\" or \"formatting\"\n\
-         2. Rate significance as \"high\", \"medium\", or \"low\"\n\
-         3. Quote exact text from each document\n\
-         4. Respond with ONLY the JSON object below — no other text\n\n\
-         JSON Schema:\n{}\n\n\
-         DOCUMENT A:\n---\n{}\n---\n\n\
-         DOCUMENT B:\n---\n{}\n---",
-        contract_type.display_name(),
-        COMPARISON_SCHEMA,
-        text_a,
-        text_b
-    )
-}
-
 pub fn summary_system_prompt() -> &'static str {
     "You are a legal document summarizer. Write a concise, client-ready executive summary. \
      Respond with plain text only — no JSON, no markdown headers."
@@ -122,6 +99,14 @@ pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &st
     } else {
         ""
     };
+    let unconfirmed = if extraction.unconfirmed_types.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "The contract may also have clauses of these types, but their text could not be confirmed: {}. Do NOT say that they are missing and do not describe them.\n\n",
+            extraction.unconfirmed_types.join(", ")
+        )
+    };
     format!(
         "Write a 2-3 paragraph executive summary of this contract review for a client.\n\n\
          Include:\n\
@@ -129,9 +114,9 @@ pub fn summary_user_prompt(extraction: &ExtractionResponse, extraction_json: &st
          2. Notable clauses and their implications\n\
          3. Risk highlights and recommended actions\n\n\
          Keep it professional, concise, and actionable.\n\n\
-         {}EXTRACTED CLAUSES:\n{}\n\n\
+         {}{}EXTRACTED CLAUSES:\n{}\n\n\
          RISK ASSESSMENT:\n{}",
-        part, extraction_json, risk_json
+        part, unconfirmed, extraction_json, risk_json
     )
 }
 
@@ -214,20 +199,6 @@ const RISK_ASSESSMENT_SCHEMA: &str = r#"{
   "summary": "2-3 sentence risk overview"
 }"#;
 
-const COMPARISON_SCHEMA: &str = r#"{
-  "differences": [
-    {
-      "category": "parties|payment|term|liability|indemnification|confidentiality|termination|other",
-      "diff_type": "substantive|formatting",
-      "description": "What changed and why it matters",
-      "text_a": "Exact text from document A or null",
-      "text_b": "Exact text from document B or null",
-      "significance": "high|medium|low"
-    }
-  ],
-  "summary": "Overall comparison summary"
-}"#;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +232,15 @@ mod tests {
         assert!(part.contains(say));
         // Unconfirmed types are always named.
         assert!(none.contains("governing_law"));
+    }
+
+    #[test]
+    fn the_summary_prompt_keeps_unconfirmed_types_from_being_called_missing() {
+        let mut e = extraction(None);
+        let prompt = summary_user_prompt(&e, "{}", "{}");
+        assert!(prompt.contains("could not be confirmed: governing_law. Do NOT say that they are missing"));
+        e.unconfirmed_types.clear();
+        assert!(!summary_user_prompt(&e, "{}", "{}").contains("could not be confirmed"));
     }
 
     #[test]
