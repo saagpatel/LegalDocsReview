@@ -155,7 +155,18 @@ pub fn reset_interrupted(conn: &Connection) -> AppResult<usize> {
     )?)
 }
 
+/// The stored files of all documents.
+pub fn stored_paths(conn: &Connection) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT stored_path FROM documents")?;
+    let paths = stmt.query_map([], |row| row.get(0))?.collect::<Result<Vec<_>, _>>()?;
+    Ok(paths)
+}
+
+/// Deletes a document with everything read from it. Foreign keys take most of it along. A
+/// comparison quotes both of its documents, so it goes with either one.
+/// Call it inside a transaction.
 pub fn delete(conn: &Connection, id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1", params![id])?;
     let rows = conn.execute("DELETE FROM documents WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("Document {id} not found")));
@@ -300,6 +311,30 @@ mod tests {
         let doc = insert(&conn, &sample_create()).unwrap();
         delete(&conn, &doc.id).unwrap();
         assert!(get_by_id(&conn, &doc.id).is_err());
+    }
+
+    #[test]
+    fn deleting_a_document_takes_comparisons_that_name_it_and_leaves_the_others() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let [gone, kept, third] = [0, 1, 2].map(|_| insert(&conn, &sample_create()).unwrap().id);
+        for (a, b) in [(&gone, &kept), (&kept, &gone), (&kept, &third)] {
+            conn.execute(
+                "INSERT INTO comparisons (id, document_a_id, document_b_id, comparison_type, differences)
+                 VALUES (?1 || ?2, ?1, ?2, 'document', '[]')",
+                [a, b],
+            ).unwrap();
+        }
+        delete(&conn, &gone).unwrap();
+        assert!(get_by_id(&conn, &gone).is_err() && get_by_id(&conn, &kept).is_ok());
+        let left: i64 = conn.query_row("SELECT COUNT(*) FROM comparisons", [], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1);
+        let named: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM comparisons WHERE document_a_id = ?1 OR document_b_id = ?1",
+            [&gone],
+            |r| r.get(0),
+        ).unwrap();
+        assert_eq!(named, 0);
     }
 
     #[test]

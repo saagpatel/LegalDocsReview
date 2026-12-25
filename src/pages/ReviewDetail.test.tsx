@@ -1,12 +1,12 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import toast from "react-hot-toast";
+import toast, { type Toast } from "react-hot-toast";
 import { Link, MemoryRouter, Route, Routes } from "react-router";
 import { expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
 import ReviewDetail from "./ReviewDetail";
 
 vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn() },
+  default: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 const clauses = (title: string) => ({
@@ -54,6 +54,61 @@ const goToSecond = async () => {
   fireEvent.click(screen.getByText("Second"));
   await screen.findByRole("heading", { name: "two.pdf" });
 };
+
+it("says when a deleted document's file was not found", async () => {
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "get_document")
+      return {
+        id: "one",
+        filename: "one.pdf",
+        file_size: 1,
+        contract_type: "lease",
+        raw_text: "text",
+        processing_status: "extracted",
+      };
+    if (command === "delete_document")
+      return "Its file was not found: /data/documents/gone.pdf.";
+    return [];
+  });
+  render(
+    <MemoryRouter initialEntries={["/documents/one"]}>
+      <Routes>
+        <Route path="/" element={<p>Home</p>} />
+        <Route path="/documents/:id" element={<ReviewDetail />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  const button = await screen.findByRole("button", { name: "Delete" });
+  act(() => {
+    button.click();
+    button.click();
+  });
+  expect(button).toBeDisabled();
+  await screen.findByText("Home");
+  const deletes = invoke.mock.calls.filter(([c]) => c === "delete_document");
+  expect(deletes).toHaveLength(1);
+  // It stays until somebody closes it, because nothing else says where the file is.
+  const [message, options] = vi.mocked(toast.success).mock.lastCall!;
+  expect(options).toEqual({ duration: Infinity });
+  const said = message as (shown: Toast) => React.ReactElement;
+  render(said({ id: "t1" } as Toast));
+  expect(
+    screen.getByText(/one.pdf was deleted. Its file was not found: .data/),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(toast.dismiss).toHaveBeenCalledWith("t1");
+});
+
+it("stays on the document the person went to while a delete ran", async () => {
+  let done = (_: string | null) => {};
+  open({ delete_document: new Promise((resolve) => (done = resolve)) });
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  await goToSecond();
+  await act(async () => done(null));
+  expect(toast.success).toHaveBeenLastCalledWith("one.pdf was deleted");
+  expect(screen.getByRole("heading", { name: "two.pdf" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+});
 
 it("starts one analysis for a double click", async () => {
   invoke.mockClear();
