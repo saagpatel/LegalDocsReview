@@ -10,6 +10,7 @@ import type { ClauseCheck, ExtractedClause } from "@/types";
 
 const LABELS: Record<ClauseCheck["state"], string> = {
   found: "In the contract",
+  behind_a_mark: "Not confirmed, behind a mark",
   missing: "Not confirmed",
   too_short: "Too short to check",
 };
@@ -128,7 +129,9 @@ function ClauseRow({ clause, check, onShow, onHide, open }: ClauseRowProps) {
             <p className="mt-2 text-xs text-gray-700">
               {check.state === "too_short"
                 ? "A quote of one or two words is too short to check. "
-                : "These words were not found in the contract. The model may have changed or invented them, or the PDF text may be scrambled. "}
+                : check.state === "behind_a_mark"
+                  ? "These words stand in the contract behind a mark (○, ☐) that may mean “not chosen”. Look there. "
+                  : "These words were not found in the contract. The model may have changed or invented them, or the PDF text may be scrambled. "}
               Not confirmed does not mean false. Look for it in the contract
               before you rely on this clause.
             </p>
@@ -138,7 +141,7 @@ function ClauseRow({ clause, check, onShow, onHide, open }: ClauseRowProps) {
               Contract text opened below the list.
             </p>
           )}
-          {check?.state === "found" && onShow && (
+          {check && check.spans.length > 0 && onShow && (
             <button
               type="button"
               onClick={() => show(true)}

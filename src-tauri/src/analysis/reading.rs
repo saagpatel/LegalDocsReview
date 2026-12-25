@@ -305,14 +305,15 @@ pub async fn read_contract(
             }
         }
     }
-    let windows_ok = good.iter().filter(|g| **g).count() as i32;
-    if windows_ok == 0 {
+    if !good.contains(&true) {
         return Err(last_error.unwrap_or_else(|| {
             AppError::AiProvider(
                 "The model did not name a single clause, so the contract does not count as read. Try again or use another model.".to_string(),
             )
         }));
     }
+    // The windows that answered, also those that named no clause.
+    let windows_ok = parts.len() as i32;
     let good_windows = || windows.iter().zip(&carries_edge).zip(&good).filter(|(_, good)| **good).map(|(w, _)| w);
     let was_read = |page: usize| good_windows().any(|(w, _)| (w.first..=w.last).contains(&page));
     let read: Vec<i32> = (0..pages.len()).filter(|p| was_read(*p)).map(|p| pages[p].number as i32).collect();
@@ -565,7 +566,7 @@ mod tests {
         assert_eq!(c.read_pages, vec![1, 2, 3, 4, 5, 6]);
         assert_eq!(c.split_edges, vec![3]);
         assert!(!c.complete);
-        assert_eq!(c.line(), "Read pages 1-6 of 6. A clause running over the edge after page 3 may have been cut in two. Part of the reading brought no usable answer. Run the analysis again.");
+        assert_eq!(c.line(), "Read pages 1-6 of 6. A clause running over the edge after page 3 may have been cut in two. Part of the reading failed. Run the analysis again.");
         // With no failure every edge was seen.
         let c = coverage_of(&pages, Fake::new(Some(2000), &[])).await;
         assert!(c.complete && c.split_edges.is_empty(), "{c:?}");
@@ -587,8 +588,8 @@ mod tests {
         let pages = lettered(&[900; 4]);
         // Windows (1, 2), (2, 3), (3, 4): the last one names nothing, so page 4 was not read.
         let c = coverage_of(&pages, Fake::silent(Some(2000), &[], &[2])).await;
-        assert_eq!((c.read_pages.clone(), c.windows_ok, c.complete), (vec![1, 2, 3], 2, false));
-        assert!(c.line().contains("The model named no clause on page 4, so that does not count as read"), "{}", c.line());
+        assert_eq!((c.read_pages.clone(), c.windows_ok, c.complete), (vec![1, 2, 3], 3, false));
+        assert!(c.line().ends_with("The model named no clause on page 4, so that does not count as read"), "not told to run it again: {}", c.line());
         // The middle one: both pages were read elsewhere, the edge between them was not.
         let c = coverage_of(&pages, Fake::silent(Some(2000), &[], &[1])).await;
         assert_eq!((c.split_edges.clone(), c.complete), (vec![2], false));

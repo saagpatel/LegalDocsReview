@@ -107,12 +107,13 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE risk_assessments (id, document_id, extraction_id, overall_score, risk_level, flags, summary, ai_provider, created_at, left_out_flags, unconfirmed_clauses);
              INSERT INTO risk_assessments VALUES ('r', 'd', 'e', 85, 'low', '[]', NULL, 'ollama', 'now', NULL, NULL);
+             INSERT INTO risk_assessments VALUES ('t', 'g', 'e', 8, 'Minimal risk', '[]', NULL, 'ollama', 'now', NULL, NULL);
              INSERT INTO risk_assessments VALUES ('s', 'f', 'e', 8, 'high', '[]', NULL, 'ollama', 'now', NULL, NULL);",
         )
         .unwrap();
-        for (id, document) in [("r", "d"), ("s", "f")] {
-            assert_eq!(get_by_id(&conn, id).unwrap().risk_level, "high");
-            assert_eq!(get_by_document(&conn, document).unwrap()[0].risk_level, "high");
+        for (id, document, level) in [("r", "d", "high"), ("s", "f", "high"), ("t", "g", "low")] {
+            assert_eq!(get_by_id(&conn, id).unwrap().risk_level, level);
+            assert_eq!(get_by_document(&conn, document).unwrap()[0].risk_level, level);
         }
     }
 }

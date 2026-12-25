@@ -66,7 +66,7 @@ export function coverageLine(coverage: Coverage | null | undefined): string {
   if (!answered)
     line = addSentence(
       line,
-      "Part of the reading brought no usable answer. Run the analysis again.",
+      "Part of the reading failed. Run the analysis again.",
     );
   return line;
 }

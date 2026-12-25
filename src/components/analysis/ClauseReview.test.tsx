@@ -94,6 +94,30 @@ describe("ClauseReview", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows where words behind a tick mark stand and does not call them missing", async () => {
+    const behind = {
+      ...answer.checks[0]!,
+      state: "behind_a_mark" as const,
+      before: "\u25cb",
+    };
+    checksFor.mockResolvedValue({
+      ...answer,
+      checks: [behind, answer.checks[1]!],
+    });
+    render(<ClauseReview clauses={clauses} extractionId="e1" />);
+    fireEvent.click(await row(/Rent.*Not confirmed, behind a mark, page 2/));
+    expect(
+      screen.getByText(/stand in the contract behind a mark.*Look there/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/not found in the contract/)).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Show in the contract" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("0 of 2 quotes found in the contract, 2 not confirmed."),
+    ).toBeInTheDocument();
+  });
+
   it("tells a quote too short to check from one that is missing", async () => {
     const short = { ...answer.checks[1]!, state: "too_short" as const };
     checksFor.mockResolvedValue({

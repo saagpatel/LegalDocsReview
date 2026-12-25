@@ -408,11 +408,16 @@ fn parse_risk_response(json_str: &str) -> AppResult<RiskAssessmentResponse> {
     let word = raw.risk_level.unwrap_or_default();
     let summary = raw.summary.unwrap_or_else(|| "Risk assessment completed.".to_string());
     let by_score = level_of(score, "");
-    // Not a word about a level that goes with the score.
-    let summary = if word.trim().is_empty() || word.trim().eq_ignore_ascii_case(by_score) {
-        summary
-    } else {
-        format!("The model contradicts itself: it gave the score {score}, which is {by_score}, and called the risk \"{}\". The worse of the two is shown. {summary}", word.trim())
+    let summary = match level_named(&word) {
+        Some(named) if named != by_score => format!(
+            "The model contradicts itself: it gave the score {score}, which is {by_score}, and called the risk \"{}\". The worse of the two is shown. {summary}",
+            word.trim()
+        ),
+        None if !word.trim().is_empty() => format!(
+            "The model called the risk \"{}\", a word this app does not know. The level shown is the one of the score. {summary}",
+            word.trim()
+        ),
+        _ => summary,
     };
 
     Ok(RiskAssessmentResponse {
@@ -585,6 +590,12 @@ mod tests {
     fn the_worse_of_score_and_word_is_shown_and_a_contradiction_is_said() {
         for (score, word, level, agree) in [
             (0, "low", "low", true),
+            (10, "Low risk", "low", true),
+            (10, "minimal", "low", true),
+            (50, "MODERATE", "medium", true),
+            (50, "medium-risk", "medium", true),
+            (90, "Severe", "high", true),
+            (20, "moderate risk", "medium", false),
             (33, "Low ", "low", true),
             (34, "low", "medium", false),
             (66, "medium", "medium", true),
@@ -597,6 +608,12 @@ mod tests {
         ] {
             let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "{word}", "summary": "Fine."}}"#)).unwrap();
             assert_eq!((answer.risk_level.as_str(), answer.summary == "Fine."), (level, agree), "{score} {word}: {}", answer.summary);
+            assert_eq!(answer.summary.contains("contradicts itself"), !agree, "{score} {word}");
+        }
+        for (score, level) in [(8, "low"), (50, "medium"), (90, "high")] {
+            let answer = parse_risk_response(&format!(r#"{{"overall_score": {score}, "risk_level": "elevated"}}"#)).unwrap();
+            assert_eq!(answer.risk_level, level);
+            assert!(answer.summary.contains("\"elevated\", a word this app does not know") && !answer.summary.contains("contradicts"), "{}", answer.summary);
         }
     }
 

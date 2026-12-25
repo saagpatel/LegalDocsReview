@@ -68,8 +68,8 @@ export interface QuoteSpan {
 }
 
 export interface ClauseCheck {
-  /** Found in the contract, looked for and missing, or too short to look for. */
-  state: "found" | "missing" | "too_short";
+  /** Found, there but behind a tick mark, looked for and missing, or too short to look for. */
+  state: "found" | "behind_a_mark" | "missing" | "too_short";
   spans: QuoteSpan[];
   /** The same words stand in more than one place. */
   several: boolean;

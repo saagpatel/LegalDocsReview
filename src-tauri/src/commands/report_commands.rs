@@ -79,6 +79,11 @@ fn quote_lines(check: Option<&Lookup>, quote: &str) -> String {
     let place = match check {
         Some(Lookup::Found(place)) => place,
         Some(Lookup::TooShort) => return format!("Not checked: too short to confirm.\n  Text: {quote}"),
+        Some(Lookup::BehindAMark(place)) => {
+            let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();
+            let at = if pages.is_empty() { String::new() } else { format!(" (page {})", page_ranges(&pages)) };
+            return format!("Not confirmed. These words {}{at}\n  Text: {quote}", verify::BEHIND_A_MARK);
+        }
         Some(Lookup::Missing) | None => return format!("Not confirmed. These words were not found in the contract.\n  Text: {quote}"),
     };
     let pages: Vec<i32> = place.spans.iter().filter(|s| s.page > 0).map(|s| s.page as i32).collect();

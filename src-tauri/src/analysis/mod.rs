@@ -13,6 +13,7 @@ use std::time::Instant;
 use crate::ai::{level_of, AiProvider, ContractType, ExtractionResponse, RiskFlag};
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
+use crate::quote_match::Lookup;
 
 /// Fill in the stored pages of an older document before a reading starts. The PDF is read with
 /// the database lock free, and a failure only means the reading falls back to the whole text.
@@ -140,8 +141,9 @@ pub async fn run_risk_assessment(
     let total = extraction.clauses.len();
     let unconfirmed = total - seen.clauses.len();
     if total > 0 && seen.clauses.is_empty() {
+        let behind = if checks.iter().any(|k| matches!(k, Lookup::BehindAMark(_))) { format!(" Some of the words {}", verify::BEHIND_A_MARK) } else { String::new() };
         let error = AppError::Validation(format!(
-            "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made. The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
+            "None of the {total} quotes the model gave could be confirmed in the contract, so no score was made.{behind} The clauses are listed, but look for each in the contract before you rely on it. Try again or use another model."
         ));
         let conn = db.conn.lock().expect("db lock poisoned");
         documents::update_status(&conn, document_id, "extracted", Some(&error.to_string()))?;
@@ -182,9 +184,12 @@ pub async fn run_risk_assessment(
             .filter(|(_, k)| !verify::is_confirmed(k))
             .map(|(c, _)| c.title.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
+        // Words that stand there must not be called missing.
+        let behind = checks.iter().filter(|k| matches!(k, Lookup::BehindAMark(_))).count();
+        let behind = if behind == 0 { String::new() } else { format!(" The words of {behind} of them {}", verify::BEHIND_A_MARK) };
         // A paragraph of its own, so that the report can tell it from the model's summary.
         risk_result.summary = format!(
-            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract or is too short to check): {}. The model did not see them when it gave the score.\n\n{}",
+            "{unconfirmed} of {total} clauses are not confirmed (their quote was not found in the contract, is too short to check or stands behind a mark): {}.{behind} The model did not see them when it gave the score.\n\n{}",
             titles.join(", "),
             risk_result.summary
         );

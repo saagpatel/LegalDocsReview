@@ -100,9 +100,9 @@ function Review({ clauses, extractionId }: ClauseReviewProps) {
           shown={shownCheck && shown?.index}
           onShow={(index, button, focus) => {
             opener.current = button;
-            // A clause that is not confirmed has no place in the contract to show.
+            // A clause whose words were not found has no place in the contract to show.
             setShown((s) =>
-              checks?.[index]?.state === "found"
+              checks?.[index]?.spans.length
                 ? { index, turn: (s?.turn ?? 0) + 1, focus }
                 : null,
             );

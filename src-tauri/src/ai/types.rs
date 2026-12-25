@@ -116,7 +116,7 @@ impl Coverage {
             line = add_sentence(&line, n);
         }
         if !self.every_part_answered() {
-            line = add_sentence(&line, "Part of the reading brought no usable answer. Run the analysis again.");
+            line = add_sentence(&line, "Part of the reading failed. Run the analysis again.");
         }
         line
     }
@@ -176,20 +176,30 @@ pub struct RiskAssessmentResponse {
     pub summary: String,
 }
 
-/// The level to show for a score. When the model's own word for it is worse, that one is shown. A word
-/// the app does not know counts as high, so that nothing looks better than the model called it.
+const LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+/// The level a model's word stands for, or `None` for a word the app does not know.
+pub fn level_named(word: &str) -> Option<&'static str> {
+    let word = word.to_lowercase().replace(['_', '-', '.'], " ");
+    let words: Vec<&str> = word.split_whitespace().filter(|w| *w != "risk").collect();
+    let level = match words.join(" ").as_str() {
+        "low" | "minimal" | "minor" => 0,
+        "medium" | "moderate" => 1,
+        "high" | "severe" | "critical" | "extreme" => 2,
+        _ => return None,
+    };
+    Some(LEVELS[level])
+}
+
+/// The level to show for a score. When the model's own word for it is worse, that one is shown.
 pub fn level_of(score: i32, word: &str) -> &'static str {
     let from_score = match score {
         ..=33 => 0,
         34..=66 => 1,
         67.. => 2,
     };
-    let from_word = match word.trim().to_lowercase().as_str() {
-        "" | "low" => 0,
-        "medium" => 1,
-        _ => 2,
-    };
-    ["low", "medium", "high"][from_score.max(from_word)]
+    let from_word = level_named(word).and_then(|name| LEVELS.iter().position(|l| *l == name)).unwrap_or(0);
+    LEVELS[from_score.max(from_word)]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
