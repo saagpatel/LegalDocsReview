@@ -15,6 +15,7 @@ import Loading from "@/components/Loading";
 import {
   getDocument,
   markBaseline,
+  unmarkBaseline,
   deleteDocument,
   analyzeDocument,
   getExtractions,
@@ -172,19 +173,28 @@ function Review({ id }: { id: string | undefined }) {
 
   const isBaseline = !!doc?.is_baseline;
   const filename = doc?.filename ?? "The document";
-  const handleMarkBaseline = useCallback(async () => {
-    if (!id || isBaseline) return;
+  const changingMark = useRef(false);
+  const handleBaseline = useCallback(async () => {
+    if (!id || changingMark.current) return;
+    changingMark.current = true;
     try {
-      await markBaseline(id);
+      await (isBaseline ? unmarkBaseline(id) : markBaseline(id));
       markChanges.current += 1;
-      setDoc((d) => d && { ...d, is_baseline: true });
+      setDoc((d) => d && { ...d, is_baseline: !isBaseline });
       toast.success(
-        `${filename} is a baseline now. Baselines are listed first in Comparison.`,
+        isBaseline
+          ? `${filename} is no longer a baseline. The document and its comparisons stay.`
+          : `${filename} is a baseline now. Baselines are listed first in Comparison.`,
       );
     } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
       toast.error(
-        `${filename} could not be marked: ${err instanceof Error ? err.message : String(err)}`,
+        isBaseline
+          ? `${filename} is still a baseline: ${why}`
+          : `${filename} could not be marked: ${why}`,
       );
+    } finally {
+      changingMark.current = false;
     }
   }, [id, isBaseline, filename]);
 
@@ -288,12 +298,12 @@ function Review({ id }: { id: string | undefined }) {
             // Stays in place when it is done, so the keyboard keeps its place too.
             <button
               type="button"
-              onClick={handleMarkBaseline}
-              aria-disabled={!!doc.is_baseline}
-              className="flex items-center gap-2 text-gray-700 hover:bg-gray-100 px-3 py-2 rounded-lg transition-colors text-sm aria-disabled:cursor-default aria-disabled:hover:bg-transparent"
+              // The second click of a double click does not take the mark away again.
+              onClick={(e) => e.detail < 2 && handleBaseline()}
+              className="flex items-center gap-2 text-gray-700 hover:bg-gray-100 px-3 py-2 rounded-lg transition-colors text-sm"
             >
               <Bookmark className="h-4 w-4" aria-hidden="true" />
-              {doc.is_baseline ? "Marked as baseline" : "Use as baseline"}
+              {isBaseline ? "Remove baseline mark" : "Use as baseline"}
             </button>
           )}
           <button

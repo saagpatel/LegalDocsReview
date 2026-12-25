@@ -85,19 +85,27 @@ it("takes the open contract and the clauses away with their document", async () 
   expect(screen.queryByText("Stored")).not.toBeInTheDocument();
 });
 
-it("marks a document as a baseline and says so", async () => {
+it("marks a document as a baseline and takes the mark away again", async () => {
   open({});
   const button = await screen.findByRole("button", { name: "Use as baseline" });
   button.focus();
   fireEvent.click(button);
-  expect(await screen.findByText(/· Baseline$/)).toBeInTheDocument();
-  expect(invoke).toHaveBeenCalledWith("mark_baseline", { documentId: "one" });
-  // The keyboard keeps its place, and a second press asks for nothing.
-  expect(button).toHaveFocus();
-  expect(button).toHaveTextContent("Marked as baseline");
-  const asked = invoke.mock.calls.length;
+  // A second press before the answer asks for nothing.
   fireEvent.click(button);
-  expect(invoke).toHaveBeenCalledTimes(asked);
+  expect(await screen.findByText(/· Baseline$/)).toBeInTheDocument();
+  const asked = () =>
+    invoke.mock.calls.filter(([command]) => /baseline/.test(String(command)));
+  expect(asked()).toEqual([["mark_baseline", { documentId: "one" }]]);
+  expect(button).toHaveTextContent("Remove baseline mark");
+  fireEvent.click(button, { detail: 2 });
+  expect(asked()).toHaveLength(1);
+
+  fireEvent.click(button);
+  await vi.waitFor(() => expect(button).toHaveTextContent("Use as baseline"));
+  expect(asked()[1]).toEqual(["unmark_baseline", { documentId: "one" }]);
+  expect(screen.queryByText(/· Baseline$/)).not.toBeInTheDocument();
+  // The same button all along, so the keyboard keeps its place.
+  expect(button).toHaveFocus();
 });
 
 it("keeps the button and says so when the mark is refused", async () => {
@@ -147,4 +155,20 @@ it("keeps a new mark when an older read of the document arrives after it", async
   );
   // The rest of the answer counts, only its mark is out of date.
   expect(screen.getByText(/Analyzed · Baseline$/)).toBeInTheDocument();
+});
+
+it("still shows the mark when taking it away is refused", async () => {
+  const refused = Promise.reject(new Error("disk full"));
+  refused.catch(() => {});
+  open({ unmark_baseline: refused });
+  const button = await screen.findByRole("button", { name: "Use as baseline" });
+  fireEvent.click(button);
+  await screen.findByText(/· Baseline$/);
+  fireEvent.click(button);
+  await vi.waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "one.pdf is still a baseline: disk full",
+    ),
+  );
+  expect(button).toHaveTextContent("Remove baseline mark");
 });
