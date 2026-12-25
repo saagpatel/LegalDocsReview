@@ -1,4 +1,4 @@
-mod risk_rules;
+pub(crate) mod risk_rules;
 pub(crate) mod reading;
 pub(crate) mod compare;
 pub(crate) mod verify;
@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
-use crate::ai::{AiProvider, ContractType, ExtractionResponse, RiskFlag};
+use crate::ai::{level_of, AiProvider, ContractType, ExtractionResponse, RiskFlag};
 use crate::db::{Database, documents, extractions, pages, risk_assessments};
 use crate::error::{AppError, AppResult};
 
@@ -162,7 +162,7 @@ pub async fn run_risk_assessment(
     if !complete {
         left_out_flags = risk_rules::limit_to_part_reading(&mut risk_result.flags);
         let left_out = left_out_flags.len();
-        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && !c.thin_pages.is_empty());
+        let thin_only = extraction.coverage.as_ref().is_some_and(|c| c.complete && c.every_part_answered() && !c.thin_pages.is_empty());
         let line = extraction
             .coverage
             .as_ref()
@@ -204,9 +204,9 @@ pub async fn run_risk_assessment(
 
     // Recalculate score if rule-based flags bumped severity
     if risk_result.flags.iter().any(|f| f.severity == "high") && risk_result.overall_score < 67 {
-        risk_result.overall_score = 67.max(risk_result.overall_score);
-        risk_result.risk_level = "high".to_string();
+        risk_result.overall_score = 67;
     }
+    risk_result.risk_level = level_of(risk_result.overall_score, &risk_result.risk_level).to_string();
 
     let conn = db.conn.lock().expect("db lock poisoned");
     let ra = risk_assessments::insert(
@@ -381,6 +381,8 @@ mod tests {
         Coverage { page_count: 10, read_pages, windows_total: 2, windows_ok: 2, paged: true, complete, empty_pages: vec![], split_edges: vec![], thin_pages: vec![], notes: vec![] }
     }
 
+    const RENT: &str = "The Tenant shall pay the rent on the first day of each month.";
+
     /// Tries to start a second analysis while it reads, and again while it scores. Then it fails.
     struct StartsAnother {
         db: Arc<Database>,
@@ -401,7 +403,8 @@ mod tests {
         async fn extract_clauses(&self, _t: &str, _c: &ContractType) -> AppResult<ExtractionResponse> {
             self.start().await;
             Ok(serde_json::from_value(serde_json::json!({
-                "parties": [], "effective_date": null, "termination_date": null, "clauses": [], "contract_type": "lease", "raw_json": "",
+                "parties": [], "effective_date": null, "termination_date": null, "contract_type": "lease", "raw_json": "",
+                "clauses": [{"clause_type": "rent_and_payment", "title": "Rent", "text": RENT, "section_reference": null, "importance": "high"}],
             }))?)
         }
         async fn score_risk(&self, _e: &ExtractionResponse, _c: &ContractType) -> AppResult<RiskAssessmentResponse> {
@@ -415,6 +418,7 @@ mod tests {
     async fn a_contract_is_analyzed_once_at_a_time_and_again_after_a_failure() {
         let db = Arc::new(Database::in_memory().unwrap());
         let (doc, _) = stored_extraction(&db, None);
+        documents::update_text(&db.conn.lock().unwrap(), &doc, RENT, 1).unwrap();
         for _ in 0..2 {
             let provider = Arc::new(StartsAnother { db: db.clone(), doc: doc.clone(), refused: Mutex::default() });
             let error = run_full_analysis(&db, provider.clone(), &doc).await.unwrap_err();

@@ -16,6 +16,9 @@ const PLANTS: &[(&str, &str)] = &[
     (PLANT_LAST, "governing_law"),
 ];
 
+/// Stands on every page, so that every window has a clause to name.
+const EVERYWHERE: &str = "Example Lease Agreement";
+
 /// Extraction replies quote whichever planted sentences are in the prompt. Risk replies always
 /// claim a missing indemnification clause, to see what the app does with it.
 fn handler() -> Handler {
@@ -23,6 +26,7 @@ fn handler() -> Handler {
         if prompt.contains("DOCUMENT TEXT:") {
             let clauses: Vec<Value> = PLANTS
                 .iter()
+                .chain(&[(EVERYWHERE, "other")])
                 .filter(|(s, _)| prompt.contains(s))
                 .map(|(s, t)| json!({"clause_type": t, "title": t, "text": s, "section_reference": null, "importance": "high"}))
                 .collect();
@@ -183,6 +187,10 @@ fn coverage_lines() {
     assert_eq!(unpaged.line(), "Read the stored text; pages could not be checked");
     let partial = Coverage { windows_total: 2, windows_ok: 1, complete: false, ..unpaged };
     assert_eq!(partial.line(), "Read part of the stored text; pages could not be checked");
+    // Stored by an older app, which overlooked the part that failed.
+    let failed = Coverage { windows_total: 5, windows_ok: 4, ..c(&[1, 2, 3], 3, true) };
+    assert_eq!(failed.line(), "Read pages 1-3 of 3. Part of the reading failed. Run the analysis again.");
+    assert!(!failed.is_whole() && c(&[1, 2, 3], 3, true).is_whole());
     let thin = Coverage { thin_pages: vec![2], split_edges: vec![1], ..c(&[1, 2, 3], 3, false) };
     assert!(thin.line().contains("Page 2 has very little text; it may be a scan."));
     let all_thin = Coverage { thin_pages: vec![2], ..c(&[1, 2, 3], 3, true) };
