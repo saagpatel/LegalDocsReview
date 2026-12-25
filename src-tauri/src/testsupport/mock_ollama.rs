@@ -27,6 +27,12 @@ impl MockOllama {
 
     /// Like `start`, with the version `/api/version` reports.
     pub fn start_with_version(context_length: Option<usize>, version: &str, handler: Handler) -> Self {
+        Self::start_full(context_length, version, 1.0, handler)
+    }
+
+    /// Like `start_with_version`, with the tokens the server counts for a prompt scaled by
+    /// `count_factor` (1.0 counts 4 bytes a token; text of digits counts more).
+    pub fn start_full(context_length: Option<usize>, version: &str, count_factor: f64, handler: Handler) -> Self {
         let version = version.to_string();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -40,7 +46,7 @@ impl MockOllama {
                 }
                 let Ok(stream) = conn else { continue };
                 let (reqs, handler, version) = (reqs.clone(), handler.clone(), version.clone());
-                std::thread::spawn(move || serve(stream, context_length, version, reqs, handler));
+                std::thread::spawn(move || serve(stream, context_length, version, count_factor, reqs, handler));
             }
         });
         Self { url: format!("http://{addr}"), requests, stop, addr }
@@ -105,6 +111,7 @@ fn serve(
     mut stream: TcpStream,
     context_length: Option<usize>,
     version: String,
+    count_factor: f64,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
     handler: Handler,
 ) {
@@ -126,7 +133,7 @@ fn serve(
                 value["system"].as_str().unwrap_or(""),
                 value["prompt"].as_str().unwrap_or("")
             );
-            let tokens = prompt.len() / 4;
+            let tokens = ((prompt.len() / 4) as f64 * count_factor) as usize;
             let num_ctx = value["options"]["num_ctx"].as_u64().unwrap_or(2048) as usize;
             let truncate = value["truncate"].as_bool().unwrap_or(true);
             if !truncate && tokens + 1 > num_ctx {

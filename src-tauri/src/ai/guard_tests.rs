@@ -42,35 +42,18 @@ async fn every_request_sets_num_ctx_and_turns_truncate_and_shift_off() {
 }
 
 #[tokio::test]
-async fn the_text_budget_comes_from_the_models_own_limit() {
-    let small = MockOllama::start(Some(8192), reply());
-    let big = MockOllama::start(Some(131072), reply());
-    let a = OllamaProvider::new(small.url.clone(), "m".into());
-    let b = OllamaProvider::new(big.url.clone(), "m".into());
-    let (x, y) = (
-        a.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(),
-        b.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(),
-    );
-    assert!(x > 0 && y > x * 10, "{x} {y}");
-    // A model that reports nothing gets the conservative 8192 default.
-    let none = MockOllama::start(None, reply());
-    let c = OllamaProvider::new(none.url.clone(), "m".into());
-    assert_eq!(c.text_budget_bytes(&ContractType::Lease).await.unwrap().unwrap(), x);
-}
-
-#[tokio::test]
 async fn a_limit_that_could_not_be_read_is_asked_for_again_not_remembered() {
     let none = MockOllama::start(None, reply());
     let p = OllamaProvider::new(none.url.clone(), "m".into());
-    p.text_budget_bytes(&ContractType::Lease).await.unwrap();
-    p.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap();
+    p.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap();
     let shows = none.requests.lock().unwrap().iter().filter(|(path, _)| path == "/api/show").count();
     assert_eq!(shows, 2);
     // A limit that was read is remembered: one request serves both calls.
     let known = MockOllama::start(Some(8192), reply());
     let q = OllamaProvider::new(known.url.clone(), "m".into());
-    q.text_budget_bytes(&ContractType::Lease).await.unwrap();
-    q.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    q.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap();
+    q.extract_clauses("A short lease.", &ContractType::Lease).await.unwrap();
     assert_eq!(known.requests.lock().unwrap().iter().filter(|(path, _)| path == "/api/show").count(), 1);
 }
 
@@ -148,4 +131,26 @@ async fn a_reply_cut_at_the_length_limit_is_an_error() {
         overall_score: 1, risk_level: "low".into(), flags: vec![], summary: String::new(),
     }).await.unwrap_err();
     assert!(err.to_string().contains("length limit"), "{err}");
+}
+
+#[tokio::test]
+async fn text_with_more_tokens_than_the_estimate_is_not_refused_after_a_good_answer() {
+    // A text of digits: the model counts about twice the tokens the 3 bytes a token estimate says.
+    let text = "1234567890 ".repeat(2700); // about 30 KB
+    let known = MockOllama::start_full(Some(131072), "0.13.0", 2.0, reply());
+    let p = OllamaProvider::new(known.url.clone(), "m".into());
+    let r = p.extract_clauses(&text, &ContractType::Lease).await;
+    assert!(r.is_ok(), "a valid contract must not fail after the model answered: {r:?}");
+    // Where the version is unknown, the model's own count is still checked afterwards.
+    let unknown = MockOllama::start_full(Some(131072), "0.0.0", 2.0, reply());
+    let q = OllamaProvider::new(unknown.url.clone(), "m".into());
+    let err = q.extract_clauses(&text, &ContractType::Lease).await.unwrap_err();
+    assert!(err.to_string().contains("do not fit"), "{err}");
+}
+
+#[tokio::test]
+async fn a_source_build_reporting_0_0_0_is_not_refused_as_too_old() {
+    let src = MockOllama::start_with_version(Some(8192), "0.0.0", reply());
+    let p = OllamaProvider::new(src.url.clone(), "m".into());
+    assert!(p.extract_clauses("A short lease.", &ContractType::Lease).await.is_ok());
 }

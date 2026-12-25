@@ -4,16 +4,19 @@ use crate::error::{AppError, AppResult};
 
 pub struct PdfExtractionResult {
     pub text: String,
-    pub page_count: i32,
+    /// `None` when the page numbers cannot be trusted: no count is stored then.
+    pub page_count: Option<i32>,
     /// Cleaned text of each page, in order. Page 1 is `pages[0]`. A page with no text (a scan inside
     /// a normal PDF) is an empty string, so page numbers still match the PDF. Empty when the page
     /// numbers cannot be trusted (see `walk_page_tree`): the text is still there, the pages are not.
     pub pages: Vec<String>,
 }
 
-/// The PDF library whose failures are remembered. A failure is only trusted for the library that
-/// produced it, so a newer library tries the same file again. A test checks this against Cargo.lock.
-pub const READER_VERSION: &str = "pdf-extract 0.7.12";
+/// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
+/// version. A failure is only trusted for the reader that produced it, so a newer library, or a
+/// change to how pages are checked (bump the "page walk" number), tries the same file again. A test
+/// checks the library version against Cargo.lock.
+pub const READER_VERSION: &str = "pdf-extract 0.7.12, page walk 1";
 
 /// Read a PDF on a blocking thread. The PDF library asserts on some files (a font with an unusual
 /// encoding, odd colour spaces, a page with no MediaBox); that panic ends this read and comes back
@@ -97,8 +100,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
                 "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
             ));
         }
-        let page_count = tree.unwrap_or(raw_pages.len()).max(raw_pages.len()) as i32;
-        return Ok(PdfExtractionResult { text, page_count, pages: Vec::new() });
+        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new() });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -118,7 +120,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
 
     Ok(PdfExtractionResult {
         text,
-        page_count: pages.len() as i32,
+        page_count: Some(pages.len() as i32),
         pages,
     })
 }
@@ -154,7 +156,7 @@ mod tests {
             lines("Charlie", 2),
         ]);
         let got = extract_from_bytes(&pdf).unwrap();
-        assert_eq!(got.page_count, 3);
+        assert_eq!(got.page_count, Some(3));
         assert_eq!(got.pages.len(), 3);
         assert_eq!(got.pages[0], "Alpha line 0\nAlpha line 1\nAlpha line 2");
         assert!(got.pages[1].starts_with("Bravo line 0") && got.pages[1].ends_with("Bravo line 3"));
@@ -166,7 +168,7 @@ mod tests {
     fn page_count_is_the_real_count_even_with_an_empty_page() {
         let pdf = crate::testsupport::pdfgen::build_pdf(&[lines("One", 2), vec![], lines("Three", 2)]);
         let got = extract_from_bytes(&pdf).unwrap();
-        assert_eq!(got.page_count, 3);
+        assert_eq!(got.page_count, Some(3));
         assert_eq!(got.pages[1], "");
     }
 
@@ -209,7 +211,7 @@ mod tests {
         let got = extract_from_bytes(&pdf).unwrap();
         assert!(got.pages.is_empty(), "page numbers cannot be trusted here");
         assert!(got.text.contains("One line 0"));
-        assert!(got.page_count >= 2);
+        assert_eq!(got.page_count, None);
     }
 
     #[test]
@@ -219,7 +221,7 @@ mod tests {
         pdf[at + 7] = b'2';
         let got = extract_from_bytes(&pdf).unwrap();
         assert_eq!(got.pages.len(), 3);
-        assert_eq!(got.page_count, 3);
+        assert_eq!(got.page_count, Some(3));
     }
 
     #[test]
@@ -245,7 +247,7 @@ mod tests {
             lock.contains("name = \"pdf-extract\"\nversion = \"0.7.12\""),
             "the PDF library changed: update READER_VERSION so earlier failures are tried again"
         );
-        assert_eq!(READER_VERSION, "pdf-extract 0.7.12");
+        assert!(READER_VERSION.starts_with("pdf-extract 0.7.12"));
     }
 
     #[test]
