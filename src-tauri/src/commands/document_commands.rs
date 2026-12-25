@@ -5,9 +5,7 @@ use crate::db::Database;
 use crate::db::documents::{self, Document, DocumentStats};
 use crate::db::pages;
 use crate::documents::{pdf, store};
-use crate::error::{AppError, AppResult};
-
-const NOT_THE_UPLOADED_ONE: &str = "The stored PDF is not the one that was uploaded, so its text was not taken. Please upload the contract again.";
+use crate::error::AppResult;
 
 #[tauri::command]
 pub async fn upload_document(
@@ -26,9 +24,7 @@ pub async fn upload_document(
 pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Document> {
     let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
 
-    let result = pdf::read_blocking(PathBuf::from(&doc.stored_path)).await.and_then(|read| {
-        if read.file_hash == doc.file_hash { Ok(read) } else { Err(AppError::PdfExtraction(NOT_THE_UPLOADED_ONE.into())) }
-    });
+    let result = pdf::read_blocking(store::pdf_of(&doc)).await;
 
     let conn = db.conn.lock().expect("db lock poisoned");
     match result {
@@ -46,8 +42,15 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
 
 /// Open a document. One saved by an older build gets its pages now, but a failure to fill them in
 /// is logged (the kind of error and the document id, never the file path) and never stops the
-/// document from opening.
+/// document from opening. One that was never read to the end, because the app was closed meanwhile, is
+/// read now.
 pub async fn open_document(db: &Database, document_id: &str) -> AppResult<Document> {
+    let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), document_id)?;
+    if doc.raw_text.is_none() && doc.processing_status == "pending" {
+        if let Err(e) = extract_text_for(db, document_id).await {
+            log::warn!("document {document_id}: still without text ({})", pages::error_kind(&e));
+        }
+    }
     if let Err(e) = pages::ensure(db, document_id).await {
         log::warn!("pages: document {document_id}: not stored ({})", pages::error_kind(&e));
     }
@@ -204,6 +207,25 @@ mod tests {
         assert_eq!(doc.processing_status, "error");
         assert!(doc.error_message.unwrap().contains("crashed"));
         assert!(doc.raw_text.is_none());
+    }
+
+    #[test]
+    fn opening_a_document_that_was_never_read_reads_it_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let [good, gone] = [0, 1].map(|_| add_document(&db, &path));
+        let open = |id: &str| tauri::async_runtime::block_on(open_document(&db, id)).unwrap();
+        assert!(open(&good).raw_text.unwrap().contains("A line 1"));
+        let kept = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let doc = open(&gone);
+        assert_eq!(doc.processing_status, "error");
+        assert!(doc.error_message.unwrap().contains("is gone"));
+        // A failure is an answer. It is not tried again at every opening.
+        std::fs::write(&path, kept).unwrap();
+        assert!(open(&gone).raw_text.is_none());
     }
 
     #[test]

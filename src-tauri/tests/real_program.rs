@@ -7,8 +7,6 @@ use std::time::{Duration, Instant};
 #[test]
 fn it_reads_one_pdf_and_ends() {
     let folder = tempfile::tempdir().unwrap();
-    let path = folder.path().join("not a.pdf");
-    std::fs::write(&path, "hello").unwrap();
     // A home of its own: should this start the app after all, it stays away from real documents.
     let mut helper = Command::new(env!("CARGO_BIN_EXE_legal-docs-review"))
         .arg("--read-one-pdf-for-the-app")
@@ -18,10 +16,10 @@ fn it_reads_one_pdf_and_ends() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let name = path.to_str().unwrap().as_bytes();
+    let pdf = b"hello";
     let mut to_helper = helper.stdin.take().unwrap();
-    to_helper.write_all(&(name.len() as u64).to_le_bytes()).unwrap();
-    to_helper.write_all(name).unwrap();
+    to_helper.write_all(&(pdf.len() as u64).to_le_bytes()).unwrap();
+    to_helper.write_all(pdf).unwrap();
 
     let started = Instant::now();
     while helper.try_wait().unwrap().is_none() && started.elapsed() < Duration::from_secs(30) {
