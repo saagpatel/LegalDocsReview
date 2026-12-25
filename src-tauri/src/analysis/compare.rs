@@ -6,23 +6,53 @@ use crate::ai::page_ranges;
 use crate::analysis::reading::{ReadPage, THIN_LETTERS};
 use crate::db::{comparisons, documents, Database};
 use crate::diff::{self, Line, Op, Read};
+use crate::documents::{compute_file_hash, pdf};
 use crate::error::{AppError, AppResult};
 use crate::quote_match::PageText;
 
+/// Not "No differences": nobody can tell whether a picture holds words.
+const SAME: &str = "No differences in the text that could be read. Every word of it is the same, in the same order.";
+
 /// What the text of a contract may be missing, so that its silence proves nothing. The letters are
 /// those that were compared, so a scan under a printed header counts as a page without text.
-fn unread(name: &str, pages: &[ReadPage], read: &Read) -> Vec<String> {
+/// `unseen` is what the PDF shows besides its text, or `None` when that is not known.
+fn unread(name: &str, pages: &[ReadPage], read: &Read, unseen: Option<&pdf::Unseen>) -> Vec<String> {
     if pages.iter().any(|p| p.number == 0) {
         return vec![format!(
             "{name}: the pages are not stored, only the text. Headers and page numbers in it count as words, and a page without text would not be noticed."
         )];
     }
     let with = |test: fn(usize) -> bool| -> Vec<i32> { pages.iter().zip(&read.letters).filter(|(_, n)| test(**n)).map(|(p, _)| p.number as i32).collect() };
-    [(with(|n| n == 0), "no text"), (with(|n| n > 0 && n < THIN_LETTERS), "very little text")]
+    let mut notes: Vec<String> = [(with(|n| n == 0), "no text"), (with(|n| n > 0 && n < THIN_LETTERS), "very little text")]
         .into_iter()
         .filter(|(pages, _)| !pages.is_empty())
         .map(|(pages, what)| format!("{name}: {what} on page {}. It may be a scan, and changes in a scan cannot be seen here.", page_ranges(&pages)))
-        .collect()
+        .collect();
+    match unseen {
+        None => notes.push(format!(
+            "{name}: the stored PDF could not be looked at again. Form fields, stamps, comments or letters that are not in its text would not be noticed."
+        )),
+        Some(unseen) => {
+            if !unseen.on_top.is_empty() {
+                notes.push(format!("{name}: form fields, stamps, signatures or comments on page {}. What they say is not compared.", page_ranges(&unseen.on_top)));
+            }
+            if !unseen.nameless.is_empty() {
+                notes.push(format!("{name}: some letters on page {} are not compared, because the PDF does not say which letters they are.", page_ranges(&unseen.nameless)));
+            }
+        }
+    }
+    notes
+}
+
+/// Look at the stored PDF again for what is not in its text. `None` when it is gone, is another file
+/// than the one that was uploaded, or cannot be read.
+async fn look_for_unseen(db: &Database, id: &str) -> AppResult<Option<pdf::Unseen>> {
+    let doc = documents::get_by_id(&db.conn.lock().expect("db lock poisoned"), id)?;
+    let path = std::path::PathBuf::from(&doc.stored_path);
+    if !compute_file_hash(&path).is_ok_and(|hash| hash == doc.file_hash) {
+        return Ok(None);
+    }
+    Ok(pdf::read_blocking(path).await.ok().filter(|read| !read.pages.is_empty()).map(|read| read.unseen))
 }
 
 /// What was left out of a contract, line by line with the number of its pages.
@@ -44,16 +74,19 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
     }
     super::backfill_pages(db, a_id).await;
     super::backfill_pages(db, b_id).await;
+    let (unseen_a, unseen_b) = (look_for_unseen(db, a_id).await?, look_for_unseen(db, b_id).await?);
     let conn = db.conn.lock().expect("db lock poisoned");
     let load = |id: &str| -> AppResult<(String, Vec<ReadPage>)> {
         Ok((documents::get_by_id(&conn, id)?.filename, super::pages_to_read(&conn, id)?.0))
     };
     let ((name_a, pages_a), (name_b, pages_b)) = (load(a_id)?, load(b_id)?);
+    // Both files may have the same name, so the notes say which contract they mean.
+    let (name_a, name_b) = (format!("First contract, {name_a}"), format!("Second contract, {name_b}"));
     fn view(pages: &[ReadPage]) -> Vec<PageText<'_>> {
         pages.iter().map(|p| PageText { page: p.number, text: &p.text }).collect()
     }
     let result = diff::compare(&view(&pages_a), &view(&pages_b));
-    let mut notes = [unread(&name_a, &pages_a, &result.a), unread(&name_b, &pages_b, &result.b)].concat();
+    let mut notes = [unread(&name_a, &pages_a, &result.a, unseen_a.as_ref()), unread(&name_b, &pages_b, &result.b, unseen_b.as_ref())].concat();
     let partial = !notes.is_empty();
     if result.coarse {
         notes.push("Some passages are too different to compare word by word. Each of them is shown as one change.".to_string());
@@ -63,7 +96,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
         let words = |ordinary: bool| result.broken.iter().filter(|(o, _)| *o == ordinary).map(|(_, word)| word.as_str()).collect::<Vec<_>>().join(", ");
         for (words, what) in [(words(false), "Look at these words, the hyphen may belong to them"), (words(true), "Probably only broken to fit the line")] {
             if !words.is_empty() {
-                notes.push(format!("{what}: {words}. They are broken at a line end in one contract only and count as the same."));
+                notes.push(format!("{what}: {words}. In one contract only they are broken at a line end or hold a hidden hyphen. They count as the same."));
             }
         }
     }
@@ -80,7 +113,7 @@ pub async fn compare_documents(db: &Database, a_id: &str, b_id: &str) -> AppResu
     let mut summary = match result.changes.len() {
         0 if partial => "No differences in the text that could be read.".to_string(),
         0 if !(nothing_left_out && no_broken_word) => "No differences in the text that was compared. The notes say what was left out.".to_string(),
-        0 => "No differences. Every word is the same, in the same order.".to_string(),
+        0 => SAME.to_string(),
         1 => "1 change found.".to_string(),
         n => format!("{n} changes found."),
     };
@@ -146,8 +179,34 @@ mod tests {
         assert_eq!(result["notes"], json!([]));
 
         let copy = ingest(&db, "copy", &contract("1.1 The Tenant shall not sublease the premises."), "lease");
-        assert_eq!(compared(&db, &a, &copy).await.0, "No differences. Every word is the same, in the same order.");
+        assert_eq!(compared(&db, &a, &copy).await.0, SAME);
         assert!(compare_documents(&db, &a, &a).await.is_err());
+    }
+
+    /// Two leases with the same words and another rent in a form field, or in letters without a name.
+    #[tokio::test]
+    async fn what_the_pdf_shows_and_the_text_does_not_hold_is_never_called_the_same() {
+        use crate::testsupport::{ingest_pdf, pdfgen::{build_pdf_edited, put_on_top, write_nameless}};
+        let db = Database::in_memory().unwrap();
+        let lines = contract("1.1 The rent is written below.");
+        let with_field = |rent: &str| build_pdf_edited(&lines, |objects| put_on_top(objects, 0, &format!("/Subtype /Widget /FT /Tx /T (rent) /V ({rent})")));
+        let a = ingest_pdf(&db, "a", &with_field("1,450"), "lease");
+        let b = ingest_pdf(&db, "b", &with_field("9,450"), "lease");
+        let c = ingest_pdf(&db, "c", &build_pdf_edited(&lines, |objects| write_nameless(objects, 1)), "lease");
+        let (summary, result) = compared(&db, &a, &b).await;
+        assert_eq!(summary, "No differences in the text that could be read. Part of the text may be missing, so there may be more. See the notes.");
+        // Both files are called contract.pdf.
+        assert_eq!(result["notes"], json!([
+            "First contract, contract.pdf: form fields, stamps, signatures or comments on page 1. What they say is not compared.",
+            "Second contract, contract.pdf: form fields, stamps, signatures or comments on page 1. What they say is not compared."
+        ]));
+        let (summary, result) = compared(&db, &c, &a).await;
+        assert!(summary.contains("Part of the text may be missing"), "{summary}");
+        assert!(result["notes"][0].as_str().unwrap().contains("some letters on page 2 are not compared"), "{result}");
+        // Without the file nobody can tell.
+        db.conn.lock().unwrap().execute("UPDATE documents SET stored_path = '' WHERE id = ?1", [&a]).unwrap();
+        let (_, result) = compared(&db, &a, &b).await;
+        assert!(result["notes"][0].as_str().unwrap().contains("could not be looked at again"), "{result}");
     }
 
     /// "Every word is the same" stands only when nothing at all was left out.

@@ -37,6 +37,29 @@ pub fn build_pdf_with(pages: &[Vec<String>], extra_object: String) -> Vec<u8> {
     assemble(&objects, "")
 }
 
+/// The same, with the objects changed by `edit` before they are written.
+pub fn build_pdf_edited(pages: &[Vec<String>], edit: impl FnOnce(&mut Vec<String>)) -> Vec<u8> {
+    let mut objects = page_objects(pages, false, false);
+    edit(&mut objects);
+    assemble(&objects, "")
+}
+
+/// Lay something on top of a page, counted from 0, such as a form field.
+pub fn put_on_top(objects: &mut [String], page: usize, entries: &str) {
+    let with = format!(" /Annots [<< /Type /Annot {entries} /Rect [50 50 200 70] >>] /Contents ");
+    objects[3 + 2 * page] = objects[3 + 2 * page].replace(" /Contents ", &with);
+}
+
+/// Write two letters on a page, counted from 0, in a font that does not say which letters they are.
+pub fn write_nameless(objects: &mut [String], page: usize) {
+    let inside = "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /Odd /FontDescriptor << /Type /FontDescriptor /FontName /Odd >> >>";
+    let font = format!("/F2 << /Type /Font /Subtype /Type0 /BaseFont /Odd /Encoding /Identity-H /DescendantFonts [{inside}] >> /F1 ");
+    objects[3 + 2 * page] = objects[3 + 2 * page].replace("/F1 ", &font);
+    let content = objects[4 + 2 * page].split_once("stream\n").unwrap().1.trim_end_matches("endstream");
+    let content = format!("{content}BT /F2 10 Tf 1 0 0 1 50 100 Tm <00010002> Tj ET\n");
+    objects[4 + 2 * page] = format!("<< /Length {} >>\nstream\n{content}endstream", content.len());
+}
+
 /// The same, locked with a password nobody knows.
 pub fn build_pdf_locked(pages: &[Vec<String>]) -> Vec<u8> {
     let mut objects = page_objects(pages, false, false);

@@ -308,6 +308,7 @@ mod on_unix {
             text: "% \u{0} é\n契約".into(),
             page_count: Some(1),
             pages: vec!["% \u{0} é\n契約".into()],
+            unseen: Default::default(),
         });
         let mark = std::str::from_utf8(MARK).unwrap();
         let json = serde_json::to_string(&answer).unwrap();

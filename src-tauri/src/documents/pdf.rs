@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use pdf_extract::{Document, MediaBox, Object, ObjectId, OutputDev, OutputError, PlainTextOutput, Transform};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
@@ -17,6 +18,19 @@ pub struct PdfExtractionResult {
     /// a normal PDF) is an empty string, so page numbers still match the PDF. Empty when the page
     /// numbers cannot be trusted (see `walk_page_tree`): the text is still there, the pages are not.
     pub pages: Vec<String>,
+    /// What the pages show and `pages` does not hold. Empty without pages.
+    #[serde(default)]
+    pub unseen: Unseen,
+}
+
+/// Page numbers, from 1, with something on them that is not in the text. Text inside a picture is
+/// not among it: nothing in the file tells it from other pictures.
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq)]
+pub struct Unseen {
+    /// Form fields, stamps, comments, signatures: everything that lies on top of a page but links.
+    pub on_top: Vec<i32>,
+    /// Letters whose font does not say which letters they are.
+    pub nameless: Vec<i32>,
 }
 
 /// The reader whose failures are remembered: the PDF library version plus our own page-walk logic
@@ -66,7 +80,6 @@ fn read_in_this_process(path: &Path) -> AppResult<PdfExtractionResult> {
 /// shift every later page), or a tree that loops or nests too deep. The /Count entries are not
 /// used: a wrong one does not make a healthy PDF unreadable.
 fn walk_page_tree(doc: &pdf_extract::Document) -> Result<usize, String> {
-    use pdf_extract::Object;
     const MAX_DEPTH: usize = 64;
     let catalog = doc.catalog().map_err(|_| "no catalog".to_string())?;
     let root = catalog
@@ -104,8 +117,78 @@ fn walk_page_tree(doc: &pdf_extract::Document) -> Result<usize, String> {
     Ok(pages)
 }
 
+/// Takes the text of a page like the library's own `extract_text`, and notices letters that come
+/// without a name.
+struct PageReader<'a> {
+    text: PlainTextOutput<&'a mut String>,
+    nameless: bool,
+}
+
+impl OutputDev for PageReader<'_> {
+    fn begin_page(&mut self, page: u32, media_box: &MediaBox, art_box: Option<(f64, f64, f64, f64)>) -> Result<(), OutputError> {
+        self.text.begin_page(page, media_box, art_box)
+    }
+    fn end_page(&mut self) -> Result<(), OutputError> {
+        self.text.end_page()
+    }
+    fn output_character(&mut self, place: &Transform, width: f64, spacing: f64, size: f64, letter: &str) -> Result<(), OutputError> {
+        self.nameless |= letter.is_empty() || letter.contains(['\0', '\u{FFFD}']);
+        self.text.output_character(place, width, spacing, size, letter)
+    }
+    fn begin_word(&mut self) -> Result<(), OutputError> {
+        self.text.begin_word()
+    }
+    fn end_word(&mut self) -> Result<(), OutputError> {
+        self.text.end_word()
+    }
+    fn end_line(&mut self) -> Result<(), OutputError> {
+        self.text.end_line()
+    }
+}
+
+/// True when anything but a link lies on top of the page. What cannot be looked at counts too.
+fn has_something_on_top(doc: &Document, page: ObjectId) -> bool {
+    fn of<'a>(doc: &'a Document, dictionary: &'a Object, key: &[u8]) -> Option<&'a Object> {
+        doc.dereference(dictionary.as_dict().ok()?.get(key).ok()?).ok().map(|(_, o)| o)
+    }
+    let Ok(page) = doc.get_object(page) else { return true };
+    if page.as_dict().is_ok_and(|page| !page.has(b"Annots")) {
+        return false;
+    }
+    let is_link = |o: &Object| {
+        let on_top = doc.dereference(o).ok().map(|(_, o)| o);
+        on_top.and_then(|o| of(doc, o, b"Subtype")?.as_name().ok()).is_some_and(|kind| kind == b"Link")
+    };
+    !of(doc, page, b"Annots").and_then(|list| list.as_array().ok()).is_some_and(|list| list.iter().all(is_link))
+}
+
+/// The text of every page the library sees, and what is not in it.
+fn read_pages(bytes: &[u8]) -> Result<(Vec<String>, Unseen), OutputError> {
+    let mut doc = Document::load_mem(bytes)?;
+    if doc.is_encrypted() {
+        doc.decrypt("")?;
+    }
+    let (mut texts, mut unseen) = (Vec::new(), Unseen::default());
+    for (number, page) in doc.get_pages() {
+        let mut text = String::new();
+        let mut reader = PageReader { text: PlainTextOutput::new(&mut text), nameless: false };
+        // As the library does it: a page that fails ends the reading, and the counts then differ.
+        if pdf_extract::output_doc_page(&doc, &mut reader, number).is_err() {
+            break;
+        }
+        if reader.nameless {
+            unseen.nameless.push(number as i32);
+        }
+        if has_something_on_top(&doc, page) {
+            unseen.on_top.push(number as i32);
+        }
+        texts.push(text);
+    }
+    Ok((texts, unseen))
+}
+
 fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
-    let raw_pages = pdf_extract::extract_text_from_mem_by_pages(bytes)
+    let (raw_pages, unseen) = read_pages(bytes)
         .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
     let doc = pdf_extract::Document::load_mem(bytes)
         .map_err(|e| AppError::PdfExtraction(format!("Failed to read the PDF: {e}")))?;
@@ -124,7 +207,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
                 "PDF contains no extractable text. It may be a scanned document requiring OCR.".into(),
             ));
         }
-        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new() });
+        return Ok(PdfExtractionResult { text, page_count: None, pages: Vec::new(), unseen: Unseen::default() });
     }
 
     let pages: Vec<String> = raw_pages.iter().map(|p| clean_text(p)).collect();
@@ -146,6 +229,7 @@ fn extract_from_bytes(bytes: &[u8]) -> AppResult<PdfExtractionResult> {
         text,
         page_count: Some(pages.len() as i32),
         pages,
+        unseen,
     })
 }
 
@@ -254,6 +338,21 @@ mod tests {
         let at = pdf.windows(6).position(|w| w == b"/Count").unwrap();
         pdf[at..at + 6].copy_from_slice(b"/Cxunt");
         assert_eq!(extract_from_bytes(&pdf).unwrap().pages.len(), 3);
+    }
+
+    #[test]
+    fn what_a_page_shows_and_the_text_does_not_hold_is_told() {
+        use crate::testsupport::pdfgen::{build_pdf, build_pdf_edited, put_on_top, write_nameless};
+        let pages = [lines("One", 2), lines("Two", 2)];
+        assert_eq!(extract_from_bytes(&build_pdf(&pages)).unwrap().unseen, Unseen::default());
+        let field = extract_from_bytes(&build_pdf_edited(&pages, |objects| put_on_top(objects, 1, "/Subtype /Widget /FT /Tx /T (rent) /V (1,450)"))).unwrap();
+        assert!(!field.text.contains("1,450"));
+        assert_eq!(field.unseen, Unseen { on_top: vec![2], nameless: vec![] });
+        let link = extract_from_bytes(&build_pdf_edited(&pages, |objects| put_on_top(objects, 1, "/Subtype /Link"))).unwrap();
+        assert_eq!(link.unseen, Unseen::default());
+        let nameless = extract_from_bytes(&build_pdf_edited(&pages, |objects| write_nameless(objects, 0))).unwrap();
+        assert_eq!(nameless.pages[0], "One line 0\nOne line 1", "the letters are gone from the text");
+        assert_eq!(nameless.unseen, Unseen { on_top: vec![], nameless: vec![1] });
     }
 
     #[test]

@@ -61,7 +61,9 @@ function Comparison() {
         <p className="mt-1 text-sm text-gray-600">
           Not compared: line and page breaks, the shape of quotation marks,
           dashes and ligatures, page numbers, and lines repeated at the edges of
-          the pages. The notes name every line that was left out.
+          the pages. The notes name every line that was left out, and the pages
+          with form fields, stamps or comments, which are not compared either.
+          Words inside pictures cannot be seen here.
         </p>
       </div>
 
