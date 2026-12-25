@@ -3,52 +3,97 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { invoke } from "@/__mocks__/tauri";
 import Settings from "./Settings";
 
-vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn() },
-}));
+const toast = vi.hoisted(() => ({ error: vi.fn(), success: vi.fn() }));
+vi.mock("react-hot-toast", () => ({ default: toast }));
 
 let stored: Record<string, string>;
+let broken: string[];
 beforeEach(() => {
   stored = {};
+  broken = [];
+  toast.error.mockClear();
   invoke.mockImplementation(async (command: string, args) => {
     const { key, value } = args as { key: string; value: string };
+    if (broken.includes(`${command} ${key}`)) throw new Error("It broke");
     if (command === "set_setting") stored[key] = value;
     return stored[key] ?? null;
   });
 });
 
-const box = async () =>
-  within(await screen.findByRole("region", { name: "What leaves this Mac" }));
+const box = () => screen.findByRole("region", { name: "What leaves this Mac" });
+const change = async (label: string, value: string) =>
+  fireEvent.change(await screen.findByLabelText(label), { target: { value } });
+const save = () =>
+  fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
 
 it("starts with nothing leaving this Mac", async () => {
   render(<Settings />);
-  expect((await box()).getByText("This Mac only")).toBeInTheDocument();
-  expect((await box()).queryByText(/Not saved yet/)).not.toBeInTheDocument();
+  expect(await box()).toHaveTextContent("In use now: this Mac only.");
+  expect(await box()).not.toHaveClass("bg-amber-50");
 });
 
-it("follows the choice and says what applies until it is saved", async () => {
+it("puts what applies now first until the choice is saved", async () => {
+  stored.ai_provider = "claude";
   render(<Settings />);
-  fireEvent.change(await screen.findByLabelText("AI Provider"), {
-    target: { value: "claude" },
-  });
-  const now = await box();
-  expect(now.getByText("Anthropic (api.anthropic.com)")).toBeInTheDocument();
-  expect(now.getByText(/^Not saved yet.*: This Mac only$/)).toBeInTheDocument();
-  expect(screen.getByLabelText("Claude API Key")).toHaveAccessibleDescription(
-    "Stored on this Mac, not encrypted",
+  const status = within(await box()).getByRole("status");
+  await change("AI Provider", "ollama");
+
+  expect(status).toHaveTextContent(
+    "Not saved. After saving: this Mac only. Until then: Anthropic.",
   );
+  expect(await box()).toHaveTextContent(
+    /Until you save.*api\.anthropic\.com.*After saving.*This Mac only/,
+  );
+  // Contracts still go out, so the warning color stays.
+  expect(await box()).toHaveClass("bg-amber-50");
 
-  fireEvent.click(screen.getByRole("button", { name: "Save Settings" }));
-  await vi.waitFor(() => expect(now.queryByText(/^Not saved/)).toBeNull());
-  expect(stored.ai_provider).toBe("claude");
+  save();
+  await vi.waitFor(() =>
+    expect(status).toHaveTextContent("In use now: this Mac only."),
+  );
+  expect(within(await box()).getByRole("status")).toBe(status);
+  expect(await box()).not.toHaveClass("bg-amber-50");
+  expect(stored.ai_provider).toBe("ollama");
 });
 
-it("warns about a stored Ollama address on another machine", async () => {
-  stored.ollama_url = "http://192.168.1.20:11434";
+it("says how the keys are stored", async () => {
   render(<Settings />);
-  expect(
-    (await box()).getByText(
-      /^Contracts are sent to this address: http:\/\/192/,
-    ),
-  ).toBeInTheDocument();
+  for (const [provider, label] of [
+    ["claude", "Claude API Key"],
+    ["openai", "OpenAI API Key"],
+  ] as const) {
+    await change("AI Provider", provider);
+    expect(screen.getByLabelText(label)).toHaveAccessibleDescription(
+      "Stored on this Mac, not encrypted",
+    );
+  }
+});
+
+it("does not save an Ollama address without a computer in it", async () => {
+  render(<Settings />);
+  await change("Ollama URL", "http://");
+  save();
+  expect(toast.error).toHaveBeenCalledWith(
+    expect.stringMatching(/^Not saved\. The Ollama URL must start with/),
+  );
+  expect(stored).toEqual({});
+});
+
+it("shows what is stored after a save that failed halfway", async () => {
+  render(<Settings />);
+  await change("AI Provider", "claude");
+  broken = ["set_setting ollama_model"];
+  save();
+  await vi.waitFor(() => expect(toast.error).toHaveBeenCalled());
+  await vi.waitFor(async () =>
+    expect(await box()).toHaveTextContent("In use now: Anthropic."),
+  );
+});
+
+it("shows no box when the settings cannot be read", async () => {
+  broken = ["get_setting ollama_url"];
+  render(<Settings />);
+  await screen.findByLabelText("AI Provider");
+  expect(toast.error).toHaveBeenCalledWith("Failed to load settings: It broke");
+  expect(screen.queryByText("What leaves this Mac")).not.toBeInTheDocument();
 });

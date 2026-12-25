@@ -49,14 +49,14 @@ AI-assisted features require an OpenAI or Anthropic API key, or a locally runnin
 
 ## Tech Stack
 
-| Layer         | Technology                                                                 |
-| ------------- | -------------------------------------------------------------------------- |
-| Desktop shell | Tauri 2                                                                    |
-| Frontend      | React, TypeScript, Vite, Tailwind CSS                                      |
-| Backend       | Rust — PDF text extraction, clause parsing, risk logic                     |
-| AI providers  | OpenAI Chat Completions API, Anthropic Claude Messages API, Ollama (local) |
-| Storage       | SQLite via rusqlite (local app data dir)                                   |
-| Testing       | Vitest                                                                     |
+| Layer         | Technology                                                         |
+| ------------- | ------------------------------------------------------------------ |
+| Desktop shell | Tauri 2                                                            |
+| Frontend      | React, TypeScript, Vite, Tailwind CSS                              |
+| Backend       | Rust — PDF text extraction, clause parsing, risk logic             |
+| AI providers  | OpenAI Chat Completions API, Anthropic Claude Messages API, Ollama |
+| Storage       | SQLite via rusqlite (local app data dir)                           |
+| Testing       | Vitest                                                             |
 
 ## Architecture
 

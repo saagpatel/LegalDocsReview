@@ -4,57 +4,76 @@ import toast from "react-hot-toast";
 import Loading from "@/components/Loading";
 import PrivacyBox from "@/components/settings/PrivacyBox";
 import { getSetting, setSetting } from "@/lib/commands";
+import { hostOf } from "@/lib/privacy";
 import type { ProviderChoice } from "@/lib/privacy";
 
+// The same as create_provider in the Rust commands.
+const DEFAULTS: ProviderChoice = {
+  provider: "ollama",
+  ollamaUrl: "http://localhost:11434",
+  ollamaModel: "llama3",
+};
+
+async function readSaved(): Promise<ProviderChoice> {
+  const [provider, ollamaUrl, ollamaModel] = await Promise.all([
+    getSetting("ai_provider"),
+    getSetting("ollama_url"),
+    getSetting("ollama_model"),
+  ]);
+  return {
+    provider: provider ?? DEFAULTS.provider,
+    ollamaUrl: ollamaUrl ?? DEFAULTS.ollamaUrl,
+    ollamaModel: ollamaModel ?? DEFAULTS.ollamaModel,
+  };
+}
+
+const reason = (err: unknown) =>
+  err instanceof Error ? err.message : String(err);
+
 function Settings() {
-  const [aiProvider, setAiProvider] = useState("ollama");
-  const [ollamaUrl, setOllamaUrl] = useState("http://localhost:11434");
-  const [ollamaModel, setOllamaModel] = useState("llama3");
+  const [aiProvider, setAiProvider] = useState(DEFAULTS.provider);
+  const [ollamaUrl, setOllamaUrl] = useState(DEFAULTS.ollamaUrl);
+  const [ollamaModel, setOllamaModel] = useState(DEFAULTS.ollamaModel);
   const choice: ProviderChoice = {
     provider: aiProvider,
     ollamaUrl,
     ollamaModel,
   };
-  const [saved, setSaved] = useState(choice);
+  // Null while nobody knows what is stored. Then the box about it is not shown.
+  const [saved, setSaved] = useState<ProviderChoice | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    async function load() {
-      try {
-        const [provider, url, model] = await Promise.all([
-          getSetting("ai_provider"),
-          getSetting("ollama_url"),
-          getSetting("ollama_model"),
-        ]);
-        if (provider) setAiProvider(provider);
-        if (url) setOllamaUrl(url);
-        if (model) setOllamaModel(model);
-        setSaved((defaults) => ({
-          provider: provider || defaults.provider,
-          ollamaUrl: url || defaults.ollamaUrl,
-          ollamaModel: model || defaults.ollamaModel,
-        }));
-      } finally {
-        setLoading(false);
-      }
-    }
-    load();
+    readSaved()
+      .then((stored) => {
+        setSaved(stored);
+        setAiProvider(stored.provider);
+        setOllamaUrl(stored.ollamaUrl);
+        setOllamaModel(stored.ollamaModel);
+      })
+      .catch((err) => toast.error(`Failed to load settings: ${reason(err)}`))
+      .finally(() => setLoading(false));
   }, []);
 
   const handleSave = useCallback(async () => {
+    if (aiProvider === "ollama" && !hostOf(ollamaUrl)) {
+      toast.error(
+        "Not saved. The Ollama URL must start with http:// or https:// and name a computer, for example http://localhost:11434.",
+      );
+      return;
+    }
     try {
       await Promise.all([
         setSetting("ai_provider", aiProvider),
         setSetting("ollama_url", ollamaUrl),
         setSetting("ollama_model", ollamaModel),
       ]);
-      setSaved({ provider: aiProvider, ollamaUrl, ollamaModel });
       toast.success("Settings saved");
     } catch (err) {
-      toast.error(
-        `Failed to save: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      toast.error(`Failed to save: ${reason(err)}`);
     }
+    // Read again, because a save that failed can have stored a part.
+    setSaved(await readSaved().catch(() => null));
   }, [aiProvider, ollamaUrl, ollamaModel]);
 
   if (loading) {
@@ -170,7 +189,7 @@ function Settings() {
         )}
       </div>
 
-      <PrivacyBox choice={choice} saved={saved} />
+      {saved && <PrivacyBox choice={choice} saved={saved} />}
 
       <button
         onClick={handleSave}

@@ -235,6 +235,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_address_without_a_host_is_refused_before_any_request() {
+        for address in [
+            "http://",
+            "https:",
+            "http:",
+            "",
+            "localhost:11434",
+            "ftp://ollama",
+            "http://?x",
+        ] {
+            let provider = OllamaProvider::new(address.into(), "llama3".into());
+            let answer = provider
+                .extract_clauses("A short lease.", &ContractType::Lease)
+                .await;
+            let err = answer.unwrap_err().to_string();
+            assert!(err.contains("Nothing was sent"), "{address}: {err}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_slash_at_the_end_of_the_address_changes_nothing() {
         let ollama = mock();
         let provider = OllamaProvider::new(format!(" {}// ", ollama.url), "llama3".into());

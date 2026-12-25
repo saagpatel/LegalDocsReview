@@ -9,10 +9,13 @@ export interface ProviderChoice {
 export interface PrivacyLines {
   sends: string;
   to: string;
+  /** `to` in a few words, for a sentence. */
+  toShort: string;
   leavesThisMac: boolean;
 }
 
-function hostOf(address: string): string | null {
+/** Null for an address without a computer in it, which the app refuses to use. */
+export function hostOf(address: string): string | null {
   try {
     const { protocol, hostname } = new URL(address);
     return /^https?:$/.test(protocol) ? hostname : null;
@@ -28,26 +31,47 @@ const THIS_MAC =
 
 /** What is sent and to whom, for one choice of AI provider. */
 export function describePrivacy(choice: ProviderChoice): PrivacyLines {
-  const { ollama, destinations } = outbound;
+  const { ollama, destinations, proxy } = outbound;
   const outside = destinations.find((d) => d.provider === choice.provider);
   if (outside) {
-    const to = `${outside.name} (${outside.host})`;
-    return { sends: outside.sends, to, leavesThisMac: true };
+    return {
+      sends: outside.sends,
+      to: `${outside.name} (${outside.host})\n${proxy}`,
+      toShort: outside.name,
+      leavesThisMac: true,
+    };
   }
 
-  const host = hostOf(choice.ollamaUrl);
+  const address = choice.ollamaUrl.trim();
+  const host = hostOf(address);
   if (!host) {
-    const { sendsNothingYet: sends, toNowhere: to } = ollama;
-    return { sends, to, leavesThisMac: false };
+    return {
+      sends: ollama.sendsNothingYet,
+      to: ollama.toNowhere,
+      toShort: "nobody, because the address is not complete",
+      leavesThisMac: false,
+    };
   }
   const to: string[] = [];
+  const toShort: string[] = [];
   if (!THIS_MAC.test(host)) {
-    to.push(`${ollama.toAddress}: ${choice.ollamaUrl.trim()}`, ollama.proxy);
+    const encrypted = new URL(address).protocol === "https:";
+    to.push(
+      `${ollama.toAddress}: ${address}`,
+      encrypted ? proxy : ollama.notEncrypted,
+    );
+    toShort.push(address);
   }
-  if (/cloud$/i.test(choice.ollamaModel.trim())) to.push(ollama.toCloud);
-  if (to.length === 0) {
-    const { sendsNothing: sends, toThisMac } = ollama;
-    return { sends, to: toThisMac, leavesThisMac: false };
+  // A name can end in the exact version of a model, as in "x:cloud@sha256:12ab".
+  if (/cloud(@.*)?$/i.test(choice.ollamaModel.trim())) {
+    to.push(ollama.toCloud);
+    toShort.push("Ollama's own servers");
   }
-  return { sends: ollama.sends, to: to.join("\n"), leavesThisMac: true };
+  const leavesThisMac = to.length > 0;
+  return {
+    sends: leavesThisMac ? ollama.sends : ollama.sendsNothing,
+    to: to.join("\n") || ollama.toThisMac,
+    toShort: toShort.join(" and ") || "this Mac only",
+    leavesThisMac,
+  };
 }
