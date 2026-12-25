@@ -195,6 +195,30 @@ mod tests {
         assert_eq!((files(&first), status(&in_folder(&first)).as_str()), (before, "analyzing"));
     }
 
+    /// The link leads to another installation, or follows the folder, and an empty one is in its old place.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_elsewhere_after_the_lock_stops_the_start() {
+        for follows in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let [first, copy] = two_installations(dir.path());
+            let [link, away] = ["link", "away"].map(|name| dir.path().join(name));
+            symlink(&first, &link).unwrap();
+            let in_use = lock(&link).unwrap();
+            fs::remove_file(&link).unwrap();
+            if follows {
+                fs::rename(&first, &away).unwrap();
+                fs::create_dir(&first).unwrap();
+                symlink(&away, &link).unwrap();
+            } else {
+                symlink(&copy, &link).unwrap();
+            }
+            assert!(Database::open(in_use).err().unwrap().to_string().contains("was moved"), "{follows}");
+            assert_eq!(fs::read_dir(&first).unwrap().count() == 0, follows);
+            assert_eq!(status(&in_folder(&copy)), "analyzing");
+        }
+    }
+
     /// Each time SQLite opens the database while another folder is there.
     #[cfg(unix)]
     #[test]

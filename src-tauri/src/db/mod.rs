@@ -83,7 +83,9 @@ fn path_of(_conn: &Connection) -> PathBuf {
     PathBuf::new()
 }
 
-/// Whether the path still leads to the open folder, and SQLite has opened the database in it.
+/// Whether the path still leads to the open folder, and SQLite has opened the database in it. It does
+/// not notice another disk that is mounted there only for the moment of the opening, if the two files
+/// have the same number.
 pub fn is_in_place(folder: &DataFolder, conn: &Connection) -> AppResult<bool> {
     Ok(folder.is_in_place()? && folder.has(FILE, &path_of(conn))? && !has_moved(conn)?)
 }

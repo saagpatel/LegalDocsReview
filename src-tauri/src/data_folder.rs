@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 pub struct DataFolder {
     /// On macOS and Linux the real path, without links.
     pub path: PathBuf,
+    /// The path as it was given. It can be a link, and that can come to lead somewhere else.
+    #[cfg(unix)]
+    given: PathBuf,
     #[cfg(unix)]
     open: File,
 }
@@ -59,9 +62,10 @@ mod unix {
 
     impl DataFolder {
         pub fn open(path: &Path) -> io::Result<Self> {
+            let given = path.to_path_buf();
             let path = std::fs::canonicalize(path)?;
             let open = File::options().read(true).custom_flags(TO_WORK_IN | libc::O_DIRECTORY | libc::O_NOFOLLOW).open(&path)?;
-            Ok(Self { path, open })
+            Ok(Self { path, given, open })
         }
 
         /// Opens a plain file in the folder itself to write to it, and makes it if there is none.
@@ -77,10 +81,15 @@ mod unix {
             if file.metadata()?.is_file() { Ok(file) } else { Err(io::Error::other(format!("{name} is not a file"))) }
         }
 
-        /// Whether the path still leads to the open folder.
+        /// Whether both paths, the real one and the one that was given, still lead to the open folder.
         pub fn is_in_place(&self) -> io::Result<bool> {
             let own = self.open.metadata()?;
-            unless_gone(std::fs::metadata(&self.path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))
+            for path in [&self.path, &self.given] {
+                if !unless_gone(std::fs::metadata(path).map(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
         }
 
         /// Whether the file at this path is the one that has this name in the open folder. It is not
