@@ -143,7 +143,7 @@ pub async fn run_risk_assessment(
             } else {
                 "The score and this summary cover only what was read."
             },
-            if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because the rest was not read.") },
+            if left_out == 0 { String::new() } else { format!(" {left_out} flag(s) about something missing were left out, because some of the contract could not be read.") },
             risk_result.summary
         );
     }
