@@ -131,10 +131,18 @@ uv run python -m lease_pile booklet data
 ```
 
 It counts once more and writes `data/booklet.html`: the twelve single demands with the highest
-`odd`, word for word, each with the link of its filing. There is no page while the counts are not
-final. A clause that seems to name a company is left out, because companies appear only through
-the link. That check knows the parties named at the top of the lease and endings such as "Inc.",
-so read the quotes before you show the page to anybody. The page loads nothing from outside.
+`odd`, word for word, each with the link of its filing. There is no page while there are open
+questions.
+
+"Single" only means that no twin was found nearby. So before anything is printed, somebody has to
+look for a twin of each of the twelve in the whole list of demands. The command writes both into
+`data/to-search.json`. For a clause without a twin, add its line to `labels.jsonl`, such as
+`{"alone": "tenant must: ...", "of": 412}`; for one with a twin, add a `same` line. The number is
+the length of the list that was read. When the list grows, the search has to be done again.
+
+A clause that seems to name a company is left out, because companies appear only through the
+link. That check knows the parties named at the top of the lease and endings such as "Inc.", so
+read the quotes before you show the page to anybody. The page loads nothing from outside.
 
 To see it with twelve made-up clauses, marked as made up on the page:
 
@@ -153,12 +161,15 @@ This has not been done yet. Step by step:
 3. `uv run python -m lease_pile store data`. When it ends with 3, **stop**: 200 candidates gave
    fewer than 20 clean leases. That is a result. Note the reasons it prints. When it ends with 1,
    add more candidates. When it ends with 0, go on.
-4. Compare 100 clauses with their filings by eye. Go on only if at least 90 begin and end where
-   they should.
+4. Read the premises and the use of every lease that is kept or set apart, and write what the judge
+   got wrong into `data/decisions.tsv`. Compare 100 clauses with their filings by eye, and go on
+   only if at least 90 begin and end where they should. Note how many leases were left out.
 5. `uv run python -m lease_pile count data`. Have a model or a person label what is in
-   `data/to-label.jsonl` and compare what is in `data/to-compare.jsonl`, and add the answers to
-   `data/labels.jsonl`. Repeat until the command ends with 0.
-6. `uv run python -m lease_pile booklet data`. Open every link and compare every quote.
+   `data/to-label.jsonl`, compare what is in `data/to-compare.jsonl`, and look at
+   `data/to-check.jsonl`. Add the answers to `data/labels.jsonl`. Repeat until the command ends
+   with 0.
+6. `uv run python -m lease_pile booklet data`, and the search for twins that it asks for. Then open
+   every link and compare every quote.
 
 ## Tests
 

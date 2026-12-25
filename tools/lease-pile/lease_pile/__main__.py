@@ -136,14 +136,14 @@ def tally(folder: Path) -> tuple[reading.Labels, list[Group], bool]:
 
 
 def booklet(folder: Path) -> int:
-    """Writes the page, but only from final counts, and only when somebody has searched the whole list for a twin of each clause."""
+    """Writes the page, but only when no question is open, and somebody has searched the whole list for a twin of each clause."""
     path, search = folder / "booklet.html", folder / "to-search.json"
     # An older page would pass for the one of this run.
     path.unlink(missing_ok=True)
     search.unlink(missing_ok=True)
     labels, groups, done = tally(folder)
     if not done:
-        print("No booklet: the counts have to be final first.")
+        print("No booklet while there are open questions.")
         return 1
     pile = Pile(folder / "pile.sqlite")
     entries, left = choose(groups, pile)
@@ -159,7 +159,7 @@ def booklet(folder: Path) -> int:
         search.write_text(json.dumps({"search": unsure, "demands": every}, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"No booklet yet: look for a twin of {len(unsure)} clauses among all {len(groups)} demands. See to-search.json")
         return 1
-    path.write_text(page(entries, pile.count("kept"), len(groups), date.today()), encoding="utf-8")
+    path.write_text(page(entries, pile.count("kept"), len(groups), date.today(), pile.count("doubtful")), encoding="utf-8")
     print(f"{len(entries)} clauses in {path}")
     return 0
 

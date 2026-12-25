@@ -113,7 +113,7 @@ def _heading(demand: Demand) -> str:
     return f"{who}: {demand.what}" if demand.duty == "states" else f"{who} {demand.duty} {demand.what}"
 
 
-def page(entries: list[Entry], leases: int, demands: int, today: date) -> str:
+def page(entries: list[Entry], leases: int, demands: int, today: date, left_out: int = 0) -> str:
     fake = any(made_up(entry.url) for entry in entries)
     items = []
     for number, entry in enumerate(entries, 1):
@@ -125,6 +125,7 @@ def page(entries: list[Entry], leases: int, demands: int, today: date) -> str:
         )
     said = f"{len(entries)} clauses" if len(entries) != 1 else "1 clause"
     where = f"{leases} made-up office leases" if fake else f"{leases} office leases that companies filed in public"
+    left = f" {left_out} more leases did not count, because something in them did not add up." if left_out else ""
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -138,7 +139,7 @@ def page(entries: list[Entry], leases: int, demands: int, today: date) -> str:
 <main>
 <h1>The Strangest Lease in the Pile</h1>
 {f'<p class="made-up">{MADE_UP}</p>' if fake else ""}
-<p>{said} from {where}. Among {demands} different demands, each of these was found in one lease only.</p>
+<p>{said} from {where}. Among {demands} different demands, each of these was found in one lease only.{left}</p>
 <p><strong>Rare in this pile only. Not legal advice.</strong></p>
 <ol>
 {chr(10).join(items)}

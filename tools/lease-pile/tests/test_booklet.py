@@ -20,7 +20,7 @@ from lease_pile.store import Pile
 from tests import planted, sample
 
 TODAY = date(2026, 12, 25)
-PLAIN = ("paint the <b>door</b>", "pay $1,000 & no more", 'say "good day" to guests', "keep the clerk’s cat", "water a plant;\nand sing (softly)", "hold 1 < 2 lamps", "walk at 5% of speed")
+PLAIN = ("paint the <b>door</b>", "pay $1,000 & no more", 'say "good day" to guests', "keep the clerk’s cat", "water a plant (softly)", "hold 1 < 2 lamps", "walk at 5% of speed")
 NAMED = ("thank Zorvex daily", "call Acme Corp. first", "bow to ZORVEX staff", "wave at Quill Partners")
 
 
@@ -85,7 +85,7 @@ def odd_pile(seed: int) -> str:
         return f"refused {labels.refused}"
     if [word in quote for (_, _, word), quote in zip(sorted(wanted)[:12], seen.quotes, strict=False)] != [True] * min(12, len(wanted)) or len(seen.quotes) > 12:
         return "not the strangest twelve"
-    if any(quote not in leases[url] or not quote.startswith(("Tenant shall", "and sing")) for quote, url in zip(seen.quotes, seen.links, strict=True)):
+    if any(quote not in leases[url] or not quote.startswith("Tenant shall") for quote, url in zip(seen.quotes, seen.links, strict=True)):
         return "a quote is not whole or not in the lease of its link"
     return "names somebody" if re.search("zorvex|acme|quill", " ".join(seen.quotes), re.IGNORECASE) else ""
 
@@ -130,7 +130,9 @@ class Booklet(unittest.TestCase):
         line = json.dumps({"lease": "https://www.sec.gov/Archives/a.htm", "clause": "1", "quote": "keep a goat on the roof", **fixed})
         groups = count(read([line], pile), 1)
         entries, left = choose(groups, pile)
-        text = page(entries, 100, 400, TODAY)
+        self.assertNotIn("did not count", page(entries, 100, 400, TODAY))
+        text = page(entries, 100, 400, TODAY, 31)
+        self.assertIn("31 more leases did not count", text)
         self.assertEqual((Page(text).quotes, left), (["Tenant shall keep a goat on the roof of the tower."], []))
         self.assertIn("Read number 1 in the filing", text)
         self.assertIn("1 clause from 100 office leases that companies filed in public", text)
