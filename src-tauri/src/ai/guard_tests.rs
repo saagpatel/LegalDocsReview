@@ -59,6 +59,22 @@ async fn the_text_budget_comes_from_the_models_own_limit() {
 }
 
 #[tokio::test]
+async fn a_limit_that_could_not_be_read_is_asked_for_again_not_remembered() {
+    let none = MockOllama::start(None, reply());
+    let p = OllamaProvider::new(none.url.clone(), "m".into());
+    p.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    p.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    let shows = none.requests.lock().unwrap().iter().filter(|(path, _)| path == "/api/show").count();
+    assert_eq!(shows, 2);
+    // A limit that was read is remembered: one request serves both calls.
+    let known = MockOllama::start(Some(8192), reply());
+    let q = OllamaProvider::new(known.url.clone(), "m".into());
+    q.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    q.text_budget_bytes(&ContractType::Lease).await.unwrap();
+    assert_eq!(known.requests.lock().unwrap().iter().filter(|(path, _)| path == "/api/show").count(), 1);
+}
+
+#[tokio::test]
 async fn an_oversize_call_is_refused_before_it_is_sent_on_every_path() {
     let server = MockOllama::start(Some(8192), reply());
     let p = OllamaProvider::new(server.url.clone(), "llama3".into());

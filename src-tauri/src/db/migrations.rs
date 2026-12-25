@@ -99,6 +99,13 @@ pub fn run(conn: &Connection) -> AppResult<()> {
             FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
         );
 
+        -- Documents whose pages could not be read from the stored PDF (a scan with no text, or a
+        -- file the PDF library cannot read), so that the same file is not read again on every open.
+        CREATE TABLE IF NOT EXISTS page_backfill_failed (
+            document_id TEXT PRIMARY KEY,
+            FOREIGN KEY (document_id) REFERENCES documents(id) ON DELETE CASCADE
+        );
+
         CREATE INDEX IF NOT EXISTS idx_extractions_document ON extractions(document_id);
         CREATE INDEX IF NOT EXISTS idx_risk_document ON risk_assessments(document_id);
         CREATE INDEX IF NOT EXISTS idx_comparisons_doc_a ON comparisons(document_a_id);
