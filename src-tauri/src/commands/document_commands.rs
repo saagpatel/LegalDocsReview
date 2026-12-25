@@ -34,7 +34,12 @@ pub async fn extract_text_for(db: &Database, document_id: &str) -> AppResult<Doc
         Ok(extraction) => {
             pages::store_extraction(&conn, document_id, &extraction.text, extraction.page_count, &extraction.pages)?;
         }
+        // Another reading of the same document may have given its text meanwhile.
         Err(e) => {
+            let doc = documents::get_by_id(&conn, document_id)?;
+            if doc.raw_text.is_some() {
+                return Ok(doc);
+            }
             documents::update_status(&conn, document_id, "error", Some(&e.to_string()))?;
             return Err(e);
         }
@@ -140,7 +145,7 @@ mod tests {
             original_path: "/x/a.pdf".into(),
             stored_path: path.to_string_lossy().to_string(),
             file_hash: hash,
-            file_size: 1,
+            file_size: std::fs::metadata(path).unwrap().len() as i64,
             contract_type: "lease".into(),
         })
         .unwrap()
@@ -210,6 +215,21 @@ mod tests {
         assert_eq!(doc.processing_status, "error");
         assert!(doc.error_message.unwrap().contains("crashed"));
         assert!(doc.raw_text.is_none());
+    }
+
+    #[test]
+    fn a_reading_that_fails_beside_a_good_one_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.pdf");
+        std::fs::write(&path, build_pdf(&[lines("A", 2)])).unwrap();
+        let db = Database::in_memory().unwrap();
+        let id = add_document(&db, &path);
+        let read = || tauri::async_runtime::block_on(extract_text_for(&db, &id));
+        read().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let doc = read().unwrap();
+        assert_eq!((doc.processing_status.as_str(), doc.error_message), ("extracted", None));
+        assert!(doc.raw_text.unwrap().contains("A line 1"));
     }
 
     #[test]

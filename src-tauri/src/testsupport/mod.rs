@@ -31,7 +31,7 @@ pub(crate) fn ingest_pdf(db: &Database, tag: &str, pdf: &[u8], contract_type: &s
             original_path: path.to_string_lossy().to_string(),
             stored_path: path.to_string_lossy().to_string(),
             file_hash: crate::documents::compute_file_hash(&path).unwrap(),
-            file_size: 1,
+            file_size: std::fs::metadata(&path).unwrap().len() as i64,
             contract_type: contract_type.into(),
         },
     )

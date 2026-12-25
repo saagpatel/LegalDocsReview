@@ -50,7 +50,7 @@ pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
     }
     let cancelled = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(cancelled.clone());
-    match tauri::async_runtime::spawn_blocking(move || helper::read(pdf.load()?, &cancelled)).await {
+    match tauri::async_runtime::spawn_blocking(move || helper::read(|| pdf.load(), &cancelled)).await {
         Ok(result) => result,
         // The app's own side failed, not the file.
         Err(_) => Err(std::io::Error::other(helper::NOT_SAFE).into()),
@@ -60,7 +60,7 @@ pub async fn read_blocking(pdf: StoredPdf) -> AppResult<PdfExtractionResult> {
 /// The same for tests that are not async.
 #[cfg(test)]
 pub fn extract_text(path: &Path) -> AppResult<PdfExtractionResult> {
-    helper::read(std::fs::read(path)?, &AtomicBool::new(false))
+    helper::read(|| Ok(std::fs::read(path)?), &AtomicBool::new(false))
 }
 
 /// Only the helper calls this: a file can end the process that reads it.

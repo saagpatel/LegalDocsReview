@@ -33,7 +33,7 @@ fn the_helper_itself() {
 #[ignore = "not a test: an app that another test kills while it reads"]
 fn an_app_that_reads() {
     if std::env::args_os().skip_while(|arg| arg != "--").nth(1).is_some() {
-        let _ = read(ENDLESS.into(), &AtomicBool::new(false));
+        let _ = read(|| Ok(ENDLESS.into()), &AtomicBool::new(false));
     }
 }
 
@@ -54,11 +54,11 @@ mod on_unix {
     const DEEP: usize = 100_000;
 
     fn read_now(pdf: &[u8]) -> AppResult<PdfExtractionResult> {
-        read(pdf.into(), &AtomicBool::new(false))
+        read(|| Ok(pdf.into()), &AtomicBool::new(false))
     }
 
     fn run_now(command: Command, limits: Limits) -> Result<Answer, Stop> {
-        run(command, b"a pdf".into(), &limits, &AtomicBool::new(false))
+        run(command, || Ok(b"a pdf".into()), &limits, &AtomicBool::new(false))
     }
 
     /// A content of its own whose reading never ends.
@@ -119,7 +119,7 @@ mod on_unix {
         {
             let pdf = build_pdf_with(&lease_lines(1, &[]), object);
             // Read directly, it really ends a process, and for this reason.
-            let stop = run(command().unwrap(), pdf.clone(), &LIMITS, &AtomicBool::new(false));
+            let stop = run(command().unwrap(), || Ok(pdf.clone()), &LIMITS, &AtomicBool::new(false));
             assert!(matches!(stop, Err(Stop::Overflowed)), "{stop:?}");
             assert_eq!(read_now(&pdf).unwrap_err().to_string(), REMEMBERED);
         }
@@ -177,7 +177,7 @@ mod on_unix {
         let numbers = format!("[{}]", "0 ".repeat(1_000_000));
         let pdf = build_pdf_with(&lease_lines(1, &[]), numbers);
         let small = Limits { memory: 60 * 1024 * 1024, ..LIMITS };
-        let stop = run(command().unwrap(), pdf.clone(), &small, &AtomicBool::new(false)).unwrap_err();
+        let stop = run(command().unwrap(), || Ok(pdf.clone()), &small, &AtomicBool::new(false)).unwrap_err();
         assert!(matches!(stop, Stop::TooMuchMemory), "{stop:?}");
         // It was the limit: with the real one the same file is read.
         assert_eq!(read_now(&pdf).unwrap().page_count, Some(1));
@@ -190,7 +190,7 @@ mod on_unix {
         let path = documents::get_by_id(&conn, &id).unwrap().stored_path;
         fs::write(&path, pdf).unwrap();
         let hash = crate::documents::compute_file_hash(Path::new(&path)).unwrap();
-        conn.execute("UPDATE documents SET file_hash = ?1", [hash]).unwrap();
+        conn.execute("UPDATE documents SET file_hash = ?1, file_size = ?2", (hash, pdf.len() as i64)).unwrap();
         conn.execute("DELETE FROM document_pages", []).unwrap();
         id
     }
@@ -216,7 +216,7 @@ mod on_unix {
                 })
             });
             let first = ensure_with(&db, &id, |_| async {
-                let failed = read_within(&limits, pdf.clone(), &AtomicBool::new(false));
+                let failed = read_within(&limits, || Ok(pdf.clone()), &AtomicBool::new(false));
                 assert_eq!(failed.as_ref().unwrap_err().to_string(), MAY_PASS);
                 failed
             });
@@ -240,6 +240,8 @@ mod on_unix {
         assert_eq!(block_on(again).unwrap().missing, Some(NoPages::Unreadable));
     }
 
+    static IS_LOADED: AtomicBool = AtomicBool::new(false);
+
     #[test]
     fn a_second_reading_waits_its_turn_and_a_cancelled_one_ends() {
         let dir = tempfile::tempdir().unwrap();
@@ -252,11 +254,18 @@ mod on_unix {
         let limits = Limits { time: Duration::from_secs(5), ..LIMITS };
         let second = thread::spawn({
             let next = next.clone();
-            move || read_within(&limits, next, &AtomicBool::new(false))
+            move || {
+                let load = || {
+                    IS_LOADED.store(true, Ordering::Relaxed);
+                    Ok(next)
+                };
+                read_within(&limits, load, &AtomicBool::new(false))
+            }
         });
         // Longer than its limit: the wait does not count.
         thread::sleep(Duration::from_secs(6));
         assert!(!STARTED.lock().unwrap().iter().any(|(p, _)| *p == next));
+        assert!(!IS_LOADED.load(Ordering::Relaxed), "it holds its file while it waits");
         assert!(!is_gone(pid));
 
         first.abort();

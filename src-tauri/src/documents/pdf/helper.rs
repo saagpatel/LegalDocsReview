@@ -58,6 +58,8 @@ enum Answer {
 /// Why there is no answer.
 #[derive(Debug)]
 enum Stop {
+    /// The app itself could not load the file.
+    NotLoaded(AppError),
     NotStarted(io::Error),
     /// The file made the reader run out of stack.
     Overflowed,
@@ -69,18 +71,21 @@ enum Stop {
     Cancelled,
 }
 
-pub(super) fn read(pdf: Vec<u8>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
-    read_within(&LIMITS, pdf, cancelled)
+/// `load` gives the content of the file. It is asked when it is the turn of this one, so that those
+/// that wait do not each hold a whole file.
+pub(super) fn read(load: impl FnOnce() -> AppResult<Vec<u8>>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
+    read_within(&LIMITS, load, cancelled)
 }
 
 /// `AppError::PdfExtraction` stands only for what the file itself caused: the app remembers it and
 /// does not read the file again. Anything else may pass, so it is an `AppError::Io`.
-fn read_within(limits: &Limits, pdf: Vec<u8>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
-    let why = match command().map_err(Stop::NotStarted).and_then(|c| run(c, pdf, limits, cancelled)) {
+fn read_within(limits: &Limits, load: impl FnOnce() -> AppResult<Vec<u8>>, cancelled: &AtomicBool) -> AppResult<PdfExtractionResult> {
+    let why = match command().map_err(Stop::NotStarted).and_then(|c| run(c, load, limits, cancelled)) {
         Ok(Answer::Read(result)) => return Ok(result),
         Ok(Answer::Unreadable(words)) => return Err(AppError::PdfExtraction(words)),
         Ok(Answer::File(Some(number), _)) => return Err(io::Error::from_raw_os_error(number).into()),
         Ok(Answer::File(None, words)) => return Err(io::Error::other(words).into()),
+        Err(Stop::NotLoaded(error)) => return Err(error),
         Err(why) => why,
     };
     log::warn!("pdf helper: no answer ({why:?})");
@@ -124,7 +129,7 @@ impl Drop for Helper {
     }
 }
 
-fn run(mut command: Command, pdf: Vec<u8>, limits: &Limits, cancelled: &AtomicBool) -> Result<Answer, Stop> {
+fn run(mut command: Command, load: impl FnOnce() -> AppResult<Vec<u8>>, limits: &Limits, cancelled: &AtomicBool) -> Result<Answer, Stop> {
     // One helper at a time, so that the memory limit holds for all of them together, and none
     // inherits the pipes of another. The clock starts after the wait.
     static ONE: Mutex<()> = Mutex::new(());
@@ -132,6 +137,7 @@ fn run(mut command: Command, pdf: Vec<u8>, limits: &Limits, cancelled: &AtomicBo
     if cancelled.load(Ordering::Relaxed) {
         return Err(Stop::Cancelled);
     }
+    let pdf = load().map_err(Stop::NotLoaded)?;
 
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).env_clear();
     // Where the system finds its own libraries: an AppImage on Linux, any program on Windows.
