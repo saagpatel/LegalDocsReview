@@ -1,4 +1,4 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useDocuments } from "@/hooks/useDocuments";
 
@@ -37,6 +37,14 @@ const sampleStats = {
   failed: 0,
 };
 
+// The command mocks settle immediately. Flush their effects with React instead
+// of polling for a state change that never touches the DOM.
+async function mountDocuments() {
+  const { result } = await act(async () => renderHook(() => useDocuments()));
+  expect(result.current.loading).toBe(false);
+  return result;
+}
+
 describe("useDocuments", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -46,11 +54,7 @@ describe("useDocuments", () => {
     mocks.listDocuments.mockResolvedValue([sampleDoc]);
     mocks.getDocumentStats.mockResolvedValue(sampleStats);
 
-    const { result } = renderHook(() => useDocuments());
-
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false);
-    });
+    const result = await mountDocuments();
 
     expect(result.current.documents).toEqual([sampleDoc]);
     expect(result.current.stats).toEqual(sampleStats);
@@ -61,11 +65,7 @@ describe("useDocuments", () => {
     mocks.listDocuments.mockRejectedValue(new Error("load failed"));
     mocks.getDocumentStats.mockResolvedValue(sampleStats);
 
-    const { result } = renderHook(() => useDocuments());
-
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false);
-    });
+    const result = await mountDocuments();
 
     expect(result.current.error).toBe("load failed");
     expect(result.current.documents).toEqual([]);
@@ -81,11 +81,7 @@ describe("useDocuments", () => {
       .mockResolvedValueOnce({ ...sampleStats, total: 0, pending: 0 });
     mocks.deleteDocument.mockResolvedValue(undefined);
 
-    const { result } = renderHook(() => useDocuments());
-
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false);
-    });
+    const result = await mountDocuments();
 
     await act(async () => {
       await result.current.removeDocument("doc-1");
@@ -101,11 +97,7 @@ describe("useDocuments", () => {
     mocks.getDocumentStats.mockResolvedValue(sampleStats);
     mocks.deleteDocument.mockRejectedValue(new Error("delete failed"));
 
-    const { result } = renderHook(() => useDocuments());
-
-    await waitFor(() => {
-      expect(result.current.loading).toBe(false);
-    });
+    const result = await mountDocuments();
 
     await act(async () => {
       await expect(result.current.removeDocument("doc-1")).rejects.toThrow(
@@ -113,9 +105,7 @@ describe("useDocuments", () => {
       );
     });
 
-    await waitFor(() => {
-      expect(result.current.error).toBe("delete failed");
-    });
+    expect(result.current.error).toBe("delete failed");
     expect(result.current.documents).toEqual([sampleDoc]);
     expect(result.current.stats).toEqual(sampleStats);
   });
