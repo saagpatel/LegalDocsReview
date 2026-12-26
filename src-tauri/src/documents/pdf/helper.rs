@@ -139,6 +139,8 @@ fn run(mut command: Command, load: impl FnOnce() -> AppResult<Vec<u8>>, limits: 
     // One helper at a time, so that the memory limit holds for all of them together, and none
     // inherits the pipes of another. The clock starts after the wait.
     static ONE: Mutex<()> = Mutex::new(());
+    #[cfg(all(test, unix))]
+    tests::observe_queue(&ONE);
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     if cancelled.load(Ordering::Relaxed) {
         return Err(Stop::Cancelled);

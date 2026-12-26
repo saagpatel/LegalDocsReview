@@ -7,6 +7,20 @@ pub(super) fn only(test: &str) -> [String; 5] {
     [name, "--exact".into(), "--ignored".into(), "--nocapture".into(), "--".into()]
 }
 
+// Only the thread exercising the queue boundary registers a one-shot observer.
+#[cfg(unix)]
+thread_local! {
+    static WAITING: std::cell::Cell<Option<mpsc::Sender<()>>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(unix)]
+pub(super) fn observe_queue(lock: &Mutex<()>) {
+    if let Some(ready) = WAITING.take() {
+        assert!(matches!(lock.try_lock(), Err(std::sync::TryLockError::WouldBlock)));
+        ready.send(()).unwrap();
+    }
+}
+
 /// The helpers this process started, by what they read.
 static STARTED: Mutex<Vec<(Vec<u8>, u32)>> = Mutex::new(Vec::new());
 
@@ -260,7 +274,7 @@ mod on_unix {
         // STARTED is shared with other tests. Give this reading its own content.
         let next = build_pdf(&lease_lines(2, &[(0, "Waiting for the first reader.")]));
         let budget = Duration::from_secs(3);
-        let (ready, waiting) = mpsc::sync_channel(0);
+        let (ready, waiting) = mpsc::channel();
         let (loading, loaded) = mpsc::channel();
         let second = thread::spawn({
             let next = next.clone();
@@ -269,11 +283,11 @@ mod on_unix {
                     loading.send(()).unwrap();
                     Ok(next)
                 };
-                ready.send(()).unwrap();
+                WAITING.set(Some(ready));
                 read_within(&Limits { time: budget, ..LIMITS }, load, &AtomicBool::new(false))
             }
         });
-        // Start observing only when the reader is ready. It must neither load nor
+        // Start the interval only after the reader saw the busy lock. It must neither load nor
         // time out while queued, even after its entire reading budget has elapsed.
         waiting.recv_timeout(Duration::from_secs(60)).unwrap();
         assert_eq!(loaded.recv_timeout(budget + TICK), Err(mpsc::RecvTimeoutError::Timeout));
