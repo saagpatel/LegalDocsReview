@@ -295,6 +295,8 @@ mod on_unix {
         assert!(!is_gone(pid));
 
         first.abort();
+        // Cancellation must reap the helper before its ordinary 120-second timeout.
+        wait_until_gone(pid);
         assert_eq!(second.join().unwrap().unwrap(), read_in_this_process(&next).unwrap());
         loaded.try_recv().unwrap();
         assert!(is_gone(pid));
