@@ -1,0 +1,12 @@
+{
+  "name": "legal-docs-review-lighthouse",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@11.5.2",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "devDependencies": {
+    "@lhci/cli": "0.17.0"
+  }
+}

@@ -48,6 +48,29 @@ pnpm tauri dev
 
 AI-assisted features require an OpenAI or Anthropic API key, or a locally running Ollama instance, configured in **Settings**.
 
+### Optional Lighthouse tooling
+
+Lighthouse is installed separately and requires Node.js 22.19 or newer. From
+the repository root, install its locked dependencies only when needed.
+
+```bash
+corepack pnpm@11.5.2 --dir tools/lighthouse install --frozen-lockfile --ignore-scripts
+```
+
+With a local preview already running at `http://localhost:4173`, collect and
+assert locally using either configuration:
+
+```bash
+pnpm run lighthouse collect --config=lighthouserc.json
+pnpm run lighthouse assert --config=lighthouserc.json
+pnpm run lighthouse collect --config=.lighthouserc.production.json
+pnpm run lighthouse assert --config=.lighthouserc.production.json
+```
+
+These commands do not upload reports. The configurations specify public
+temporary storage for the upload command. Avoid `autorun` or `upload` when
+reports should remain local.
+
 ## Tech Stack
 
 | Layer         | Technology                                                         |

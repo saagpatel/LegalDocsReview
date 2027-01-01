@@ -35,6 +35,7 @@
     "perf:assets": "bash scripts/perf/check-assets.sh",
     "perf:memory": "node --expose-gc scripts/perf/memory-smoke.mjs",
     "perf:summary": "node scripts/perf/summarize.mjs",
+    "lighthouse": "node tools/lighthouse/node_modules/@lhci/cli/src/cli.js",
     "lint-staged": "lint-staged"
   },
   "dependencies": {
@@ -51,7 +52,6 @@
     "@commitlint/cli": "^19.8.1",
     "@commitlint/config-conventional": "^19.8.1",
     "@commitlint/cz-commitlint": "^19.8.1",
-    "@lhci/cli": "^0.15.1",
     "@tauri-apps/cli": "^2.10.0",
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.1.0",
