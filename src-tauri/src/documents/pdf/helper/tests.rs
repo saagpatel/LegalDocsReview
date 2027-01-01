@@ -57,7 +57,7 @@ mod on_unix {
     use crate::db::pages::{ensure, ensure_with, NoPages};
     use crate::db::{documents, Database};
     use crate::testsupport::contracts::lease_lines;
-    use crate::testsupport::pdfgen::{build_pdf, build_pdf_locked, build_pdf_with};
+    use crate::testsupport::pdfgen::{add_to_page, build_pdf, build_pdf_edited, build_pdf_locked, build_pdf_with};
     use crate::documents::store::StoredPdf;
     use std::fs;
     use std::path::Path;
@@ -115,23 +115,41 @@ mod on_unix {
         within_a_minute("the helper to end", || is_gone(pid).then_some(()));
     }
 
-    fn nested(open: &str, close: &str) -> String {
-        format!("{}1{}", open.repeat(DEEP), close.repeat(DEEP))
-    }
-
     fn in_an_object_stream(object: String) -> String {
         let body = format!("9 0 {object}");
         format!("<< /Type /ObjStm /N 1 /First 4 /Length {} >>\nstream\n{body}\nendstream", body.len())
     }
 
+    /// A page with `forms` drawings, each of which draws the next one and the last one the first. The
+    /// PDF library follows them for as long as it has a stack.
+    fn draws_itself(forms: usize) -> Vec<u8> {
+        build_pdf_edited(&lease_lines(1, &[]), |objects| {
+            let first = objects.len() + 1;
+            let drawing = |i: usize| format!("/XObject << /Next {} 0 R >>", first + i % forms);
+            add_to_page(objects, 0, &drawing(0), "/Next Do");
+            for i in 0..forms {
+                let resources = drawing(i + 1);
+                objects.push(format!("<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >> /Length 8 >>\nstream\n/Next Do\nendstream"));
+            }
+        })
+    }
+
+    /// These ended the reader until pdf-extract 0.12, and so did nested dictionaries. Those are not
+    /// here: the 100 levels that the library now allows still need more stack than the reader has in
+    /// a build without optimization, such as this one.
+    #[test]
+    fn deeply_nested_arrays_that_no_page_uses_do_not_matter() {
+        let arrays = format!("{}1{}", "[".repeat(DEEP), "]".repeat(DEEP));
+        let plain = read_now(&build_pdf(&lease_lines(1, &[]))).unwrap();
+        for object in [in_an_object_stream(arrays.clone()), arrays] {
+            let read = read_now(&build_pdf_with(&lease_lines(1, &[]), object)).unwrap();
+            assert_eq!((read.text, read.pages, read.page_count), (plain.text.clone(), plain.pages.clone(), Some(1)));
+        }
+    }
+
     #[test]
     fn a_file_that_ends_its_reader_does_not_end_the_app() {
-        let arrays = nested("[", "]");
-        let dictionaries = nested("<</A ", ">>");
-        for object in
-            [in_an_object_stream(arrays.clone()), in_an_object_stream(dictionaries.clone()), arrays, dictionaries]
-        {
-            let pdf = build_pdf_with(&lease_lines(1, &[]), object);
+        for pdf in [draws_itself(1), draws_itself(2)] {
             // Read directly, it really ends a process, and for this reason.
             let stop = run(command().unwrap(), || Ok(pdf.clone()), &LIMITS, &AtomicBool::new(false));
             assert!(matches!(stop, Err(Stop::Overflowed)), "{stop:?}");
@@ -256,7 +274,7 @@ mod on_unix {
     #[test]
     fn a_file_that_ends_its_reader_is_remembered_and_not_read_again() {
         let db = Database::in_memory().unwrap();
-        let id = old_document(&db, &build_pdf_with(&lease_lines(1, &[]), nested("[", "]")));
+        let id = old_document(&db, &draws_itself(1));
         assert_eq!(block_on(ensure(&db, &id)).unwrap().missing, Some(NoPages::Unreadable));
         assert_eq!(remembered(&db), 1);
         let again = ensure_with(&db, &id, |_| async { panic!("read again") });

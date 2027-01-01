@@ -31,7 +31,7 @@ pub struct PdfExtractionResult {
 /// version. A failure is only trusted for the reader that produced it, so a newer library, or a
 /// change to how pages are checked (bump the "page walk" number), tries the same file again. A test
 /// checks the library version against Cargo.lock.
-pub const READER_VERSION: &str = "pdf-extract 0.7.12, page walk 1";
+pub const READER_VERSION: &str = "pdf-extract 0.12.1, page walk 1";
 
 /// What a person sees when the PDF library asserts on a file (a font with an unusual encoding, odd
 /// colour spaces, a page with no MediaBox).
@@ -301,10 +301,10 @@ mod tests {
     fn the_reader_version_names_the_library_in_cargo_lock() {
         let lock = include_str!("../../Cargo.lock");
         assert!(
-            lock.contains("name = \"pdf-extract\"\nversion = \"0.7.12\""),
+            lock.contains("name = \"pdf-extract\"\nversion = \"0.12.1\""),
             "the PDF library changed: update READER_VERSION so earlier failures are tried again"
         );
-        assert!(READER_VERSION.starts_with("pdf-extract 0.7.12"));
+        assert!(READER_VERSION.starts_with("pdf-extract 0.12.1"));
     }
 
     #[test]

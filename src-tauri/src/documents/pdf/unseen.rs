@@ -41,7 +41,7 @@ fn is_as_listed(doc: &Document, bytes: &[u8]) -> bool {
         XrefEntry::Normal { generation, .. } => doc.objects.contains_key(&(*number, *generation)),
         _ => true,
     });
-    let mut packed = doc.objects.iter().filter_map(|(id, object)| Some((id, object.as_stream().ok()?))).filter(|(_, stream)| stream.dict.type_is(b"ObjStm"));
+    let mut packed = doc.objects.iter().filter_map(|(id, object)| Some((id, object.as_stream().ok()?))).filter(|(_, stream)| stream.dict.has_type(b"ObjStm"));
     let packed = packed.all(|(id, stream)| {
         let here = |number| matches!(listed.get(number), Some(XrefEntry::Compressed { container, .. }) if *container == id.0);
         // Of two objects with one number in a stream only one is left.
