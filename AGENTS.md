@@ -56,3 +56,8 @@ Use this context plus the README and supporting docs to resume the next active t
 - Inherit global git, review/fix, testing, docs, skill-use, and reporting gates from `~/.codex/AGENTS.md` and active session instructions.
 - Use `.codex/verify.commands` and `.codex/scripts/run_verify_commands.sh` as this repo-local verification authority when present.
 - Add repo-specific constraints here only when this project has instructions that differ from global Codex defaults.
+
+## Change log
+
+- A change that users should read about adds its own note and leaves `CHANGELOG.md` alone. `python3 scripts/changelog.py path fixed` prints the file name for your branch; write the entry there as it should read in the log. See `changes/README.md`.
+- At release, `python3 scripts/changelog.py build --dry-run` shows the section, and `build` writes it under `[Unreleased]`.
