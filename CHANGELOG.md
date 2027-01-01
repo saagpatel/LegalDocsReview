@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The default OpenAI model is `gpt-6-luna` instead of `gpt-4o`, which OpenAI shuts down on January 14, 2027. Reasoning is turned off for it. No call to the real model has been made yet
+
 ### Added
 
 - Deleting a document asks first and says what goes with it
