@@ -10,6 +10,7 @@ use super::provider::AiProvider;
 use super::types::*;
 
 const API_URL: &str = "https://api.openai.com/v1/chat/completions";
+const DEFAULT_MODEL: &str = "gpt-6-luna";
 
 pub struct OpenAiProvider {
     pub(super) client: Client,
@@ -22,8 +23,10 @@ struct OpenAiRequest {
     model: String,
     messages: Vec<OpenAiMessage>,
     temperature: f64,
-    max_tokens: i32,
+    max_completion_tokens: i32,
     response_format: Option<ResponseFormat>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -57,12 +60,12 @@ impl OpenAiProvider {
         Self {
             client: client_for(API_URL, ONLINE_ANSWER),
             api_key,
-            model: model.unwrap_or_else(|| "gpt-4o".to_string()),
+            model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
         }
     }
 
-    async fn call_api(&self, system: &str, prompt: &str, max_tokens: i32, json_mode: bool) -> AppResult<String> {
-        let request = OpenAiRequest {
+    fn request(&self, system: &str, prompt: &str, max_tokens: i32, json_mode: bool) -> OpenAiRequest {
+        OpenAiRequest {
             model: self.model.clone(),
             messages: vec![
                 OpenAiMessage {
@@ -75,7 +78,7 @@ impl OpenAiProvider {
                 },
             ],
             temperature: if json_mode { 0.1 } else { 0.3 },
-            max_tokens,
+            max_completion_tokens: max_tokens,
             response_format: if json_mode {
                 Some(ResponseFormat {
                     r#type: "json_object".to_string(),
@@ -83,7 +86,14 @@ impl OpenAiProvider {
             } else {
                 None
             },
-        };
+            // The default model reasons unless told not to, refuses `temperature` while it does, and
+            // spends the token limit on it. A model chosen by hand keeps its own default.
+            reasoning_effort: (self.model == DEFAULT_MODEL).then_some("none"),
+        }
+    }
+
+    async fn call_api(&self, system: &str, prompt: &str, max_tokens: i32, json_mode: bool) -> AppResult<String> {
+        let request = self.request(system, prompt, max_tokens, json_mode);
 
         let since = Instant::now();
         let response = self
@@ -157,5 +167,32 @@ impl AiProvider for OpenAiProvider {
             .map_err(|e| AppError::AiProvider(format!("Serialize error: {e}")))?;
         let prompt = prompts::summary_user_prompt(extraction, &extraction_json, &risk_json);
         self.call_api(&system, &prompt, 2048, false).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sent(model: Option<&str>) -> serde_json::Value {
+        let provider = OpenAiProvider::new("made-up".into(), model.map(str::to_string));
+        serde_json::to_value(provider.request("system", "user", 64, true)).unwrap()
+    }
+
+    #[test]
+    fn the_default_model_is_asked_not_to_reason() {
+        let body = sent(None);
+        assert_eq!(body["model"], "gpt-6-luna");
+        assert_eq!(body["reasoning_effort"], "none");
+        assert_eq!(body["temperature"], 0.1);
+        assert_eq!(body["max_completion_tokens"], 64);
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn a_model_chosen_by_hand_keeps_its_own_reasoning() {
+        let body = sent(Some("another-model"));
+        assert_eq!(body["model"], "another-model");
+        assert!(body.get("reasoning_effort").is_none());
     }
 }
